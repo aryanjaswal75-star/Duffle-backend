@@ -1,29 +1,34 @@
 import 'dotenv/config.js';
 import express from 'express';
-import pkg from 'pg';
+import { createClient } from '@supabase/supabase-js';
 import { v4 as uuidv4 } from 'uuid';
 
-const { Pool } = pkg;
 const app = express();
 app.use(express.json());
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-});
+// =======================
+// Supabase Client
+// =======================
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_KEY
+);
 
 // =======================
 // Helper: Log admin actions
 // =======================
+async function logAdminAction(actor, action, meta = {}) {
+  await supabase.from('admin_audit').insert([
+    { id: uuidv4(), actor, action, meta }
+  ]);
+}
+
+// =======================
+// Root
+// =======================
 app.get('/', (req, res) => {
   res.send('🚀 Server is running!');
 });
-
-async function logAdminAction(actor, action, meta = {}) {
-  await pool.query(
-    'INSERT INTO admin_audit(id, actor, action, meta, created_at) VALUES($1,$2,$3,$4,now())',
-    [uuidv4(), actor, action, meta]
-  );
-}
 
 // =======================
 // USERS
@@ -32,24 +37,13 @@ app.post('/users', async (req, res) => {
   try {
     const { id, email, name } = req.body;
 
-    await pool.query('BEGIN');
-
-    await pool.query(
-      'INSERT INTO users(id, email, name, created_at) VALUES($1,$2,$3,now()) ON CONFLICT (id) DO NOTHING',
-      [id, email, name]
-    );
-
-    await pool.query(
-      'INSERT INTO wallets(user_id, currency, balance, updated_at) VALUES($1,$2,$3,now()) ON CONFLICT(user_id, currency) DO NOTHING',
-      [id, 'INR', 0]
-    );
+    await supabase.from('users').upsert([{ id, email, name }], { onConflict: ['id'] });
+    await supabase.from('wallets').upsert([{ user_id: id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
     await logAdminAction(email, 'create_user', { id, name });
 
-    await pool.query('COMMIT');
     res.json({ success: true, message: 'User created with wallet' });
   } catch (err) {
-    await pool.query('ROLLBACK');
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -62,34 +56,36 @@ app.post('/transaction', async (req, res) => {
     const { user_id, type, amount, currency } = req.body;
     if (!['deposit', 'withdraw'].includes(type)) throw new Error('Invalid type');
 
-    await pool.query('BEGIN');
+    const { data: wallet } = await supabase
+      .from('wallets')
+      .select('*')
+      .eq('user_id', user_id)
+      .eq('currency', currency || 'INR')
+      .single();
 
-    const walletRes = await pool.query(
-      'SELECT * FROM wallets WHERE user_id=$1 AND currency=$2 FOR UPDATE',
-      [user_id, currency || 'INR']
-    );
-    if (!walletRes.rows[0]) throw new Error('Wallet not found');
-    const wallet = walletRes.rows[0];
+    if (!wallet) throw new Error('Wallet not found');
 
     const newBalance = type === 'deposit' ? wallet.balance + amount : wallet.balance - amount;
     if (newBalance < 0) throw new Error('Insufficient balance');
 
-    await pool.query('UPDATE wallets SET balance=$1, updated_at=now() WHERE id=$2', [
-      newBalance,
-      wallet.id,
-    ]);
+    await supabase
+      .from('wallets')
+      .update({ balance: newBalance })
+      .eq('id', wallet.id);
 
-    await pool.query(
-      'INSERT INTO transactions(id,user_id,type,amount,currency,status,created_at) VALUES($1,$2,$3,$4,$5,$6,now())',
-      [uuidv4(), user_id, type, amount, currency || 'INR', 'completed']
-    );
+    await supabase.from('transactions').insert([{
+      id: uuidv4(),
+      user_id,
+      type,
+      amount,
+      currency: currency || 'INR',
+      status: 'completed'
+    }]);
 
     await logAdminAction(user_id, type, { amount, currency });
 
-    await pool.query('COMMIT');
     res.json({ success: true, balance: newBalance });
   } catch (err) {
-    await pool.query('ROLLBACK');
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -100,15 +96,11 @@ app.post('/transaction', async (req, res) => {
 app.post('/buy', async (req, res) => {
   try {
     const { user_id, symbol, amount } = req.body;
-
-    await pool.query('BEGIN');
-    await pool.query('SELECT buy_token_by_amount($1,$2,$3)', [user_id, symbol, amount]);
+    await supabase.rpc('buy_token_by_amount', { p_user_id: user_id, p_symbol: symbol, p_amount: amount });
     await logAdminAction(user_id, 'buy_token', { symbol, amount });
-    await pool.query('COMMIT');
 
     res.json({ success: true, message: 'Token bought successfully' });
   } catch (err) {
-    await pool.query('ROLLBACK');
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -119,15 +111,11 @@ app.post('/buy', async (req, res) => {
 app.post('/sell', async (req, res) => {
   try {
     const { user_id, symbol, quantity } = req.body;
-
-    await pool.query('BEGIN');
-    await pool.query('SELECT sell_token($1,$2,$3)', [user_id, symbol, quantity]);
+    await supabase.rpc('sell_token', { p_user_id: user_id, p_symbol: symbol, p_quantity: quantity });
     await logAdminAction(user_id, 'sell_token', { symbol, quantity });
-    await pool.query('COMMIT');
 
     res.json({ success: true, message: 'Token sold successfully' });
   } catch (err) {
-    await pool.query('ROLLBACK');
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -138,8 +126,9 @@ app.post('/sell', async (req, res) => {
 app.post('/apply_review_premium', async (req, res) => {
   try {
     const { user_id } = req.body;
-    await pool.query('SELECT apply_review_premium($1)', [user_id]);
+    await supabase.rpc('apply_review_premium', { p_user_id: user_id });
     await logAdminAction(user_id, 'apply_review_premium');
+
     res.json({ success: true, message: 'Review premium applied' });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
@@ -152,8 +141,9 @@ app.post('/apply_review_premium', async (req, res) => {
 app.post('/apply_referral_premium', async (req, res) => {
   try {
     const { referrer_id, referee_id } = req.body;
-    await pool.query('SELECT apply_referral_premium($1,$2)', [referrer_id, referee_id]);
+    await supabase.rpc('apply_referral_premium', { p_referrer_id: referrer_id, p_referee_id: referee_id });
     await logAdminAction(referrer_id, 'apply_referral_premium', { referee_id });
+
     res.json({ success: true, message: 'Referral premium applied' });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
@@ -161,20 +151,16 @@ app.post('/apply_referral_premium', async (req, res) => {
 });
 
 // =======================
-// PURCHASE PAID PLAN (₹99 / 30 days)
+// PURCHASE PAID PLAN
 // =======================
 app.post('/purchase_paid_plan', async (req, res) => {
   try {
     const { user_id, amount } = req.body;
     if (!amount || amount !== 99) throw new Error('Invalid amount. Only ₹99 is accepted');
 
-    await pool.query('BEGIN');
-    await pool.query('SELECT purchase_paid_plan($1,$2)', [user_id, amount]);
-    await pool.query('COMMIT');
-
+    await supabase.rpc('purchase_paid_plan', { p_user_id: user_id, p_amount: amount });
     res.json({ success: true, message: 'Paid plan purchased successfully. 30 days premium applied.' });
   } catch (err) {
-    await pool.query('ROLLBACK');
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -186,19 +172,21 @@ app.get('/balance/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
 
-    const walletRes = await pool.query('SELECT currency, balance FROM wallets WHERE user_id=$1', [user_id]);
-    const userRes = await pool.query('SELECT is_premium, premium_expiry FROM users WHERE id=$1', [user_id]);
-    const userPremium = userRes.rows[0] || { is_premium: false, premium_expiry: null };
+    const { data: wallets } = await supabase.from('wallets').select('currency, balance').eq('user_id', user_id);
+    const { data: users } = await supabase.from('users').select('is_premium, premium_expiry').eq('id', user_id);
+    const userPremium = users[0] || { is_premium: false, premium_expiry: null };
 
-    const tradesRes = await pool.query(
-      "SELECT symbol, SUM(quantity) AS total_qty, SUM(total_amount) AS total_spent " +
-      "FROM trades WHERE user_id=$1 AND status='active' GROUP BY symbol", [user_id]
-    );
+    const { data: trades } = await supabase
+      .from('trades')
+      .select('symbol, SUM(quantity) as total_qty, SUM(total_amount) as total_spent')
+      .eq('user_id', user_id)
+      .eq('status', 'active')
+      .group('symbol');
 
     const holdings = [];
-    for (const trade of tradesRes.rows) {
-      const tokenRes = await pool.query('SELECT price FROM tokens WHERE symbol=$1', [trade.symbol]);
-      const currentPrice = tokenRes.rows[0]?.price || 0;
+    for (const trade of trades) {
+      const { data: token } = await supabase.from('tokens').select('price').eq('symbol', trade.symbol).single();
+      const currentPrice = token?.price || 0;
       holdings.push({
         symbol: trade.symbol,
         quantity: +trade.total_qty,
@@ -210,7 +198,7 @@ app.get('/balance/:user_id', async (req, res) => {
 
     res.json({
       success: true,
-      wallets: walletRes.rows,
+      wallets,
       holdings,
       premium: { isPremium: userPremium.is_premium, expiry: userPremium.premium_expiry },
     });
@@ -225,11 +213,13 @@ app.get('/balance/:user_id', async (req, res) => {
 app.get('/transactions/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
-    const txRes = await pool.query(
-      'SELECT id, type, amount, currency, status, created_at FROM transactions WHERE user_id=$1 ORDER BY created_at DESC',
-      [user_id]
-    );
-    res.json({ success: true, transactions: txRes.rows });
+    const { data: tx } = await supabase
+      .from('transactions')
+      .select('id, type, amount, currency, status, created_at')
+      .eq('user_id', user_id)
+      .order('created_at', { ascending: false });
+
+    res.json({ success: true, transactions: tx });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
@@ -240,36 +230,28 @@ app.get('/transactions/:user_id', async (req, res) => {
 // =======================
 app.get('/admin_audit', async (req, res) => {
   try {
-    const resLogs = await pool.query('SELECT * FROM admin_audit ORDER BY created_at DESC LIMIT 100');
-    res.json({ success: true, logs: resLogs.rows });
+    const { data: logs } = await supabase.from('admin_audit').select('*').order('created_at', { ascending: false }).limit(100);
+    res.json({ success: true, logs });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
 // =======================
-// PUBLIC TOKENS (SHOW USER PREMIUM INFO)
+// PUBLIC TOKENS
 // =======================
 app.get('/public_tokens/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
-    const userRes = await pool.query('SELECT is_premium, premium_expiry FROM users WHERE id=$1', [user_id]);
-    const userPremium = userRes.rows[0] || { is_premium: false, premium_expiry: null };
 
-    const tokensRes = await pool.query(
-      `
-      SELECT t.symbol, t.name, t.price, t.max_buy_limit,
-        COALESCE(SUM(CASE WHEN tr.side='buy' THEN tr.quantity ELSE -tr.quantity END),0) AS user_quantity
-      FROM tokens t
-      LEFT JOIN trades tr ON tr.symbol = t.symbol AND tr.user_id=$1 AND tr.status='active'
-      GROUP BY t.symbol, t.name, t.price, t.max_buy_limit
-      ORDER BY t.symbol
-      `, [user_id]
-    );
+    const { data: users } = await supabase.from('users').select('is_premium, premium_expiry').eq('id', user_id);
+    const userPremium = users[0] || { is_premium: false, premium_expiry: null };
+
+    const { data: tokens } = await supabase.rpc('get_public_tokens', { p_user_id: user_id });
 
     res.json({
       success: true,
-      tokens: tokensRes.rows,
+      tokens,
       premium: { isPremium: userPremium.is_premium, expiry: userPremium.premium_expiry },
     });
   } catch (err) {
