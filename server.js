@@ -14,6 +14,10 @@ const pool = new Pool({
 // =======================
 // Helper: Log admin actions
 // =======================
+app.get('/', (req, res) => {
+  res.send('🚀 Server is running!');
+});
+
 async function logAdminAction(actor, action, meta = {}) {
   await pool.query(
     'INSERT INTO admin_audit(id, actor, action, meta, created_at) VALUES($1,$2,$3,$4,now())',
