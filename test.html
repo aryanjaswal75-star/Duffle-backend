@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Backend Test Dashboard</title>
+  <style>
+    body { font-family: Arial; padding: 20px; }
+    input, button { padding: 8px; margin: 5px; width: 300px; }
+    button { width: 200px; cursor: pointer; }
+    pre { background: #f4f4f4; padding: 10px; }
+  </style>
+</head>
+<body>
+
+<h1>🚀 Backend Test Dashboard</h1>
+<p>Enter your Render server URL:</p>
+<input id="baseUrl" value="https://duffle-backend.onrender.com" />
+
+<hr>
+
+<h2>Create User</h2>
+<input id="userId" placeholder="User UUID">
+<input id="email" placeholder="Email">
+<input id="name" placeholder="Name">
+<button onclick="createUser()">Create User</button>
+
+<hr>
+
+<h2>Deposit / Withdraw</h2>
+<input id="txUserId" placeholder="User UUID">
+<input id="txAmount" placeholder="Amount">
+<select id="txType">
+  <option value="deposit">Deposit</option>
+  <option value="withdraw">Withdraw</option>
+</select>
+<button onclick="makeTransaction()">Submit</button>
+
+<hr>
+
+<h2>Buy Token</h2>
+<input id="buyUserId" placeholder="User UUID">
+<input id="buySymbol" placeholder="Token Symbol (e.g., BTC)">
+<input id="buyAmount" placeholder="Amount INR">
+<button onclick="buyToken()">Buy</button>
+
+<hr>
+
+<h2>Sell Token</h2>
+<input id="sellUserId" placeholder="User UUID">
+<input id="sellSymbol" placeholder="Token Symbol">
+<input id="sellQty" placeholder="Quantity">
+<button onclick="sellToken()">Sell</button>
+
+<hr>
+
+<h2>Apply Review Premium (1 Year)</h2>
+<input id="reviewUserId" placeholder="User UUID">
+<button onclick="reviewPremium()">Apply Review Premium</button>
+
+<hr>
+
+<h2>Apply Referral Premium (3 Days)</h2>
+<input id="referrer" placeholder="Referrer ID">
+<input id="referee" placeholder="Referee ID">
+<button onclick="referralPremium()">Apply Referral Premium</button>
+
+<hr>
+
+<h2>Purchase Paid Plan (₹99)</h2>
+<input id="paidUserId" placeholder="User UUID">
+<button onclick="paidPlan()">Purchase</button>
+
+<hr>
+
+<h2>Get Balance + Holdings</h2>
+<input id="balanceUserId" placeholder="User UUID">
+<button onclick="getBalance()">Get Balance</button>
+
+<hr>
+
+<h2>Get Transaction History</h2>
+<input id="txListUserId" placeholder="User UUID">
+<button onclick="getTransactions()">Get Transactions</button>
+
+<hr>
+
+<h2>Get Tokens (Public)</h2>
+<input id="tokensUserId" placeholder="User UUID">
+<button onclick="getTokens()">Get Tokens</button>
+
+<hr>
+
+<h2>Admin Logs</h2>
+<button onclick="getAudit()">Get Admin Logs</button>
+
+<hr>
+<h2>Output</h2>
+<pre id="output"></pre>
+
+<script>
+async function api(url, method="GET", body=null) {
+  const baseUrl = document.getElementById("baseUrl").value;
+  try {
+    const res = await fetch(baseUrl + url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : null
+    });
+    const data = await res.json();
+    document.getElementById("output").innerText = JSON.stringify(data, null, 2);
+  } catch (err) {
+    document.getElementById("output").innerText = err.toString();
+  }
+}
+
+// API WRAPPERS
+function createUser() {
+  api("/users", "POST", {
+    id: document.getElementById("userId").value,
+    email: document.getElementById("email").value,
+    name: document.getElementById("name").value
+  });
+}
+
+function makeTransaction() {
+  api("/transaction", "POST", {
+    user_id: document.getElementById("txUserId").value,
+    type: document.getElementById("txType").value,
+    amount: Number(document.getElementById("txAmount").value),
+    currency: "INR"
+  });
+}
+
+function buyToken() {
+  api("/buy", "POST", {
+    user_id: document.getElementById("buyUserId").value,
+    symbol: document.getElementById("buySymbol").value,
+    amount: Number(document.getElementById("buyAmount").value)
+  });
+}
+
+function sellToken() {
+  api("/sell", "POST", {
+    user_id: document.getElementById("sellUserId").value,
+    symbol: document.getElementById("sellSymbol").value,
+    quantity: Number(document.getElementById("sellQty").value)
+  });
+}
+
+function reviewPremium() {
+  api("/apply_review_premium", "POST", {
+    user_id: document.getElementById("reviewUserId").value
+  });
+}
+
+function referralPremium() {
+  api("/apply_referral_premium", "POST", {
+    referrer_id: document.getElementById("referrer").value,
+    referee_id: document.getElementById("referee").value
+  });
+}
+
+function paidPlan() {
+  api("/purchase_paid_plan", "POST", {
+    user_id: document.getElementById("paidUserId").value,
+    amount: 99
+  });
+}
+
+function getBalance() {
+  api("/balance/" + document.getElementById("balanceUserId").value);
+}
+
+function getTransactions() {
+  api("/transactions/" + document.getElementById("txListUserId").value);
+}
+
+function getTokens() {
+  api("/public_tokens/" + document.getElementById("tokensUserId").value);
+}
+
+function getAudit() {
+  api("/admin_audit");
+}
+</script>
+
+</body>
+</html>
