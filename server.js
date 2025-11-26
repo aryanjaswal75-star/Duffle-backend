@@ -18,17 +18,13 @@ process.env.SUPABASE_SERVICE_KEY
 // Helper: Log admin actions
 // =======================
 async function logAdminAction(actor, action, meta = {}) {
-await supabase.from('admin_audit').insert([
-{ id: uuidv4(), actor, action, meta }
-]);
+await supabase.from('admin_audit').insert([{ id: uuidv4(), actor, action, meta }]);
 }
 
 // =======================
 // Root
 // =======================
-app.get('/', (req, res) => {
-res.send('🚀 Server is running!');
-});
+app.get('/', (req, res) => res.send('🚀 Server is running!'));
 
 // =======================
 // USERS
@@ -65,18 +61,14 @@ const { data: wallet } = await supabase
   .select('*')
   .eq('user_id', user_id)
   .eq('currency', currency || 'INR')
-  .single();
+  .maybeSingle();
 
 if (!wallet) throw new Error('Wallet not found');
 
 const newBalance = type === 'deposit' ? wallet.balance + amount : wallet.balance - amount;
 if (newBalance < 0) throw new Error('Insufficient balance');
 
-await supabase
-  .from('wallets')
-  .update({ balance: newBalance })
-  .eq('id', wallet.id);
-
+await supabase.from('wallets').update({ balance: newBalance }).eq('id', wallet.id);
 await supabase.from('transactions').insert([{
   id: uuidv4(),
   user_id,
@@ -194,17 +186,8 @@ try {
 const { user_id } = req.params;
 
 ```
-const { data: wallets } = await supabase
-  .from('wallets')
-  .select('currency, balance')
-  .eq('user_id', user_id);
-
-const { data: userPremium } = await supabase
-  .from('users')
-  .select('is_premium, premium_expiry')
-  .eq('id', user_id)
-  .single();
-
+const { data: wallets } = await supabase.from('wallets').select('currency, balance').eq('user_id', user_id);
+const { data: userPremium } = await supabase.from('users').select('is_premium, premium_expiry').eq('id', user_id).maybeSingle();
 const premiumInfo = userPremium || { is_premium: false, premium_expiry: null };
 
 const { data: trades } = await supabase
@@ -216,12 +199,7 @@ const { data: trades } = await supabase
 
 const holdings = [];
 for (const trade of trades || []) {
-  const { data: token } = await supabase
-    .from('tokens')
-    .select('price')
-    .eq('symbol', trade.symbol)
-    .single();
-
+  const { data: token } = await supabase.from('tokens').select('price').eq('symbol', trade.symbol).maybeSingle();
   const currentPrice = token?.price || 0;
   holdings.push({
     symbol: trade.symbol,
@@ -234,7 +212,7 @@ for (const trade of trades || []) {
 
 res.json({
   success: true,
-  wallets,
+  wallets: wallets || [],
   holdings,
   premium: { isPremium: premiumInfo.is_premium, expiry: premiumInfo.premium_expiry },
 });
@@ -251,16 +229,8 @@ res.status(400).json({ success: false, error: err.message });
 app.get('/transactions/:user_id', async (req, res) => {
 try {
 const { user_id } = req.params;
-const { data: tx } = await supabase
-.from('transactions')
-.select('id, type, amount, currency, status, created_at')
-.eq('user_id', user_id)
-.order('created_at', { ascending: false });
-
-```
+const { data: tx } = await supabase.from('transactions').select('id, type, amount, currency, status, created_at').eq('user_id', user_id).order('created_at', { ascending: false });
 res.json({ success: true, transactions: tx || [] });
-```
-
 } catch (err) {
 res.status(400).json({ success: false, error: err.message });
 }
@@ -271,16 +241,8 @@ res.status(400).json({ success: false, error: err.message });
 // =======================
 app.get('/admin_audit', async (req, res) => {
 try {
-const { data: logs } = await supabase
-.from('admin_audit')
-.select('*')
-.order('created_at', { ascending: false })
-.limit(100);
-
-```
+const { data: logs } = await supabase.from('admin_audit').select('*').order('created_at', { ascending: false }).limit(100);
 res.json({ success: true, logs: logs || [] });
-```
-
 } catch (err) {
 res.status(400).json({ success: false, error: err.message });
 }
@@ -294,12 +256,7 @@ try {
 const { user_id } = req.params;
 
 ```
-const { data: userPremium } = await supabase
-  .from('users')
-  .select('is_premium, premium_expiry')
-  .eq('id', user_id)
-  .single();
-
+const { data: userPremium } = await supabase.from('users').select('is_premium, premium_expiry').eq('id', user_id).maybeSingle();
 const premiumInfo = userPremium || { is_premium: false, premium_expiry: null };
 
 const { data: tokens } = await supabase.rpc('get_public_tokens', { p_user_id: user_id });
