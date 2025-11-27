@@ -337,12 +337,12 @@ app.get('/public_tokens/:user_id', async (req, res) => {
     let { user_id } = req.params;
 
     // If user_id is invalid or placeholder, send null
-    if (!user_id || user_id === "<user_id>") {
+    if (!user_id || user_id.trim() === "<user_id>") {
       user_id = null;
     }
 
     const { data: tokens, error } = await supabase.rpc("get_public_tokens", {
-      p_user_id_text: user_id ?? '',
+      p_user_id_text: user_id,
     });
 
     if (error) throw error;
