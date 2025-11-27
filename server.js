@@ -32,14 +32,11 @@ async function logAdminAction(actor, action, meta = {}) {
   }
 }
 
-// =======================
-// Root
-// =======================
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
 
-// ====================================================================================
+// =====================================================================
 // USERS
-// ====================================================================================
+// =====================================================================
 app.post('/users', async (req, res) => {
   try {
     const { id, email, name } = req.body;
@@ -71,9 +68,9 @@ app.post('/users', async (req, res) => {
   }
 });
 
-// ====================================================================================
+// =====================================================================
 // DEPOSIT / WITHDRAW
-// ====================================================================================
+// =====================================================================
 app.post('/transaction', async (req, res) => {
   try {
     const { user_id, type, amount, currency } = req.body;
@@ -127,9 +124,9 @@ app.post('/transaction', async (req, res) => {
   }
 });
 
-// ====================================================================================
-// BUY TOKEN — FIXED
-// ====================================================================================
+// =====================================================================
+// BUY TOKEN
+// =====================================================================
 app.post('/buy', async (req, res) => {
   try {
     const { user_id, symbol, amount } = req.body;
@@ -143,10 +140,7 @@ app.post('/buy', async (req, res) => {
       p_amount: amount,
     });
 
-    if (error) {
-      console.error("❌ RPC BUY ERROR:", error.message);
-      throw error;
-    }
+    if (error) throw error;
 
     await logAdminAction(user_id, "buy_token", { symbol, amount });
 
@@ -157,9 +151,9 @@ app.post('/buy', async (req, res) => {
   }
 });
 
-// ====================================================================================
-// SELL TOKEN — FIXED
-// ====================================================================================
+// =====================================================================
+// SELL TOKEN
+// =====================================================================
 app.post('/sell', async (req, res) => {
   try {
     const { user_id, symbol, quantity } = req.body;
@@ -167,16 +161,13 @@ app.post('/sell', async (req, res) => {
     if (!user_id || !symbol || !quantity)
       throw new Error("Missing user_id, symbol, or quantity");
 
-    const { data, error } = await supabase.rpc("sell_token", {
+    const { error } = await supabase.rpc("sell_token", {
       p_user_id: user_id,
       p_symbol: symbol,
       p_quantity: quantity,
     });
 
-    if (error) {
-      console.error("❌ RPC SELL ERROR:", error.message);
-      throw error;
-    }
+    if (error) throw error;
 
     await logAdminAction(user_id, "sell_token", { symbol, quantity });
 
@@ -187,9 +178,9 @@ app.post('/sell', async (req, res) => {
   }
 });
 
-// ====================================================================================
+// =====================================================================
 // APPLY REVIEW PREMIUM
-// ====================================================================================
+// =====================================================================
 app.post('/apply_review_premium', async (req, res) => {
   try {
     const { user_id } = req.body;
@@ -209,9 +200,9 @@ app.post('/apply_review_premium', async (req, res) => {
   }
 });
 
-// ====================================================================================
+// =====================================================================
 // APPLY REFERRAL PREMIUM
-// ====================================================================================
+// =====================================================================
 app.post('/apply_referral_premium', async (req, res) => {
   try {
     const { referrer_id, referee_id } = req.body;
@@ -232,9 +223,9 @@ app.post('/apply_referral_premium', async (req, res) => {
   }
 });
 
-// ====================================================================================
+// =====================================================================
 // PURCHASE PAID PLAN
-// ====================================================================================
+// =====================================================================
 app.post('/purchase_paid_plan', async (req, res) => {
   try {
     const { user_id, amount } = req.body;
@@ -255,9 +246,9 @@ app.post('/purchase_paid_plan', async (req, res) => {
   }
 });
 
-// ====================================================================================
-// BALANCE & HOLDINGS
-// ====================================================================================
+// =====================================================================
+// BALANCE & HOLDINGS — FIXED (NO .group())
+// =====================================================================
 app.get('/balance/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
@@ -273,28 +264,38 @@ app.get('/balance/:user_id', async (req, res) => {
       .eq("id", user_id)
       .maybeSingle();
 
-    const { data: trades } = await supabase
+    const { data: rawTrades } = await supabase
       .from("trades")
-      .select("symbol, SUM(quantity) as total_qty, SUM(total_amount) as total_spent")
+      .select("symbol, quantity, total_amount")
       .eq("user_id", user_id)
-      .eq("status", "active")
-      .group("symbol");
+      .eq("status", "active");
+
+    // ---- FIX GROUPING ----
+    const grouped = {};
+
+    for (const t of rawTrades || []) {
+      if (!grouped[t.symbol]) {
+        grouped[t.symbol] = { qty: 0, spent: 0 };
+      }
+      grouped[t.symbol].qty += Number(t.quantity);
+      grouped[t.symbol].spent += Number(t.total_amount);
+    }
 
     const holdings = [];
 
-    for (const t of trades || []) {
+    for (const symbol in grouped) {
       const { data: token } = await supabase
         .from("tokens")
         .select("price")
-        .eq("symbol", t.symbol)
+        .eq("symbol", symbol)
         .maybeSingle();
 
       holdings.push({
-        symbol: t.symbol,
-        quantity: +t.total_qty,
-        totalSpent: +t.total_spent,
+        symbol,
+        quantity: grouped[symbol].qty,
+        totalSpent: grouped[symbol].spent,
         currentPrice: token?.price || 0,
-        value: +(t.total_qty * (token?.price || 0)).toFixed(2),
+        value: +(grouped[symbol].qty * (token?.price || 0)).toFixed(2),
       });
     }
 
@@ -310,9 +311,9 @@ app.get('/balance/:user_id', async (req, res) => {
   }
 });
 
-// ====================================================================================
+// =====================================================================
 // ADMIN AUDIT
-// ====================================================================================
+// =====================================================================
 app.get('/admin_audit', async (req, res) => {
   try {
     const { data: logs } = await supabase
@@ -328,9 +329,9 @@ app.get('/admin_audit', async (req, res) => {
   }
 });
 
-// ====================================================================================
+// =====================================================================
 // PUBLIC TOKENS
-// ====================================================================================
+// =====================================================================
 app.get('/public_tokens/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
@@ -348,8 +349,8 @@ app.get('/public_tokens/:user_id', async (req, res) => {
   }
 });
 
-// ====================================================================================
+// =====================================================================
 // START SERVER
-// ====================================================================================
+// =====================================================================
 const PORT = process.env.PORT || 10000;
 app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
