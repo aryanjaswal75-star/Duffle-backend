@@ -45,9 +45,11 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // ------------------------------------------------------
 app.post('/users', async (req, res) => {
   try {
-    const { id, email, name } = req.body;
-    if (!id || !email) return res.status(400).json({ success: false, error: "Missing id or email" });
-    if (!uuidValidate(id)) return res.status(400).json({ success: false, error: "Invalid UUID for id" });
+    const { email, name } = req.body;
+    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
+
+    // Generate UUID server-side
+    const id = uuidv4();
 
     const { error: userErr } = await supabase
       .from('users')
@@ -62,7 +64,7 @@ app.post('/users', async (req, res) => {
     if (walletErr) throw walletErr;
 
     await logAdminAction(email, 'create_user', { id, name });
-    res.json({ success: true, message: 'User created with wallet' });
+    res.json({ success: true, message: 'User created with wallet', user_id: id });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
