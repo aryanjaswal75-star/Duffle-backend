@@ -127,8 +127,8 @@ app.post('/transaction', async (req, res) => {
 app.post('/buy', async (req, res) => {
   try {
     const { user_id, symbol, amount } = req.body;
-    if (!user_id || !symbol || !amount)
-      throw new Error("Missing user_id, symbol, or amount");
+    if (!user_id || !symbol || amount === undefined || amount <= 0)
+      throw new Error("Missing or invalid user_id, symbol, or amount");
 
     const { error } = await supabase.rpc("buy_token_by_amount", {
       p_user_id: user_id,
@@ -152,8 +152,9 @@ app.post('/buy', async (req, res) => {
 app.post('/sell', async (req, res) => {
   try {
     const { user_id, symbol, quantity } = req.body;
-    if (!user_id || !symbol || !quantity)
-      throw new Error("Missing user_id, symbol, or quantity");
+    if (!user_id || !symbol || quantity === undefined || quantity <= 0)
+      throw new Error("Missing or invalid user_id, symbol, or quantity");
+
 
     const { error } = await supabase.rpc("sell_token", {
       p_user_id: user_id,
