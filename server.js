@@ -305,21 +305,47 @@ app.get('/public-tokens/:user_id', async (req, res) => {
       user_id = null;
     }
 
-    // First try calling your RPC (if it's working)
+    // First try calling your RPC
     try {
       const { data: tokens, error } = await supabase.rpc('get_public_tokens', { p_user_id_text: user_id });
       if (!error) {
         return res.json({ success: true, tokens });
       }
-      // if rpc returns error — we'll handle below with fallback
-      console.warn('RPC get_public_tokens error, falling back to server-side query:', error.message || error);
+      console.warn('RPC get_public_tokens error, falling back:', error.message || error);
     } catch (rpcErr) {
-      console.warn('RPC call failed; falling back to server-side query:', rpcErr?.message || rpcErr);
+      console.warn('RPC call failed, falling back:', rpcErr?.message || rpcErr);
     }
 
-    // Fallback: safe server-side query that computes user_quantity
-    // If user_id is null, user_quantity will be 0
-    const userIdUuid = user_id ? user_id : null;
+    // Fallback: server-side query
+    const { data: tokens, error } = await supabase
+      .from('tokens')
+      .select(`
+        symbol,
+        name,
+        price,
+        trades!left(user_id, quantity, status)
+      `);
+
+    if (error) throw error;
+
+    // Map user_quantity
+    const formatted = tokens.map(t => {
+      const userTrades = t.trades?.filter(tr => tr.user_id === user_id && tr.status === 'active') || [];
+      const userQuantity = userTrades.reduce((sum, tr) => sum + Number(tr.quantity), 0);
+      return {
+        symbol: t.symbol,
+        name: t.name,
+        price: Number(t.price),
+        user_quantity: userQuantity
+      };
+    });
+
+    res.json({ success: true, tokens: formatted });
+  } catch (err) {
+    console.error('❌ PUBLIC TOKENS ERROR:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
     // get tokens
     const { data: tokensList, error: tokensErr } = await supabase
