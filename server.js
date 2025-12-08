@@ -140,7 +140,7 @@ app.post('/sell', async (req, res) => {
     const { error } = await supabase.rpc("sell_token", {
       p_user_id: user_id,
       p_symbol: symbol,
-      p_sell_qty: quantity,   // ✅ Must match SQL parameter
+      p_quantity: quantity,
     });
     if (error) throw error;
 
@@ -151,7 +151,6 @@ app.post('/sell', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message || String(err) });
   }
 });
-
 
 // ---------------------
 // PURCHASE / REVIEW / REFERRAL (unchanged)
