@@ -120,7 +120,6 @@ app.post('/transaction', async (req, res) => {
   }
 });
 
-
 // ------------------------------------------------------
 // BUY
 // ------------------------------------------------------
@@ -130,6 +129,19 @@ app.post('/buy', async (req, res) => {
     if (!user_id || !symbol || amount === undefined || amount <= 0)
       throw new Error("Missing or invalid user_id, symbol, or amount");
 
+    // Fetch token to check threshold exists
+    const { data: token, error: tokenErr } = await supabase
+      .from('tokens')
+      .select('symbol, price, threshold, max_buy_limit, increase_percentage')
+      .eq('symbol', symbol)
+      .maybeSingle();
+
+    if (!token) throw new Error("Token not found");
+    if (tokenErr) throw tokenErr;
+
+    if (token.threshold <= 0) throw new Error("Threshold reached");
+
+    // Call RPC
     const { error } = await supabase.rpc("buy_token_by_amount", {
       p_user_id: user_id,
       p_symbol: symbol,
@@ -155,6 +167,15 @@ app.post('/sell', async (req, res) => {
     if (!user_id || !symbol || quantity === undefined || quantity <= 0)
       throw new Error("Missing or invalid user_id, symbol, or quantity");
 
+    // Optional: fetch token to validate it exists
+    const { data: token, error: tokenErr } = await supabase
+      .from('tokens')
+      .select('symbol, price')
+      .eq('symbol', symbol)
+      .maybeSingle();
+
+    if (!token) throw new Error("Token not found");
+    if (tokenErr) throw tokenErr;
 
     const { error } = await supabase.rpc("sell_token", {
       p_user_id: user_id,
