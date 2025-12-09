@@ -43,29 +43,40 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // ------------------------------------------------------
 // USERS
 // ------------------------------------------------------
+// ------------------------------------------------------
+// USERS (CREATE)
+// ------------------------------------------------------
 app.post('/users', async (req, res) => {
   try {
-    const { email, name } = req.body;
+    let { id, email, name } = req.body;
+
+    // Email is mandatory
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    const id = uuidv4(); // generate UUID automatically
+    // Generate UUID if not provided
+    if (!id) id = uuidv4();
 
+    // Upsert user
     const { error: userErr } = await supabase
       .from('users')
-      .insert([{ id, email, name }]);
+      .upsert([{ id, email, name }], { onConflict: ['id'] });
     if (userErr) throw userErr;
 
+    // Upsert wallet
     const { error: walletErr } = await supabase
       .from('wallets')
-      .insert([{ user_id: id, currency: 'INR', balance: 0 }]);
+      .upsert([{ user_id: id, currency: 'INR', balance: 0 }], {
+        onConflict: ['user_id', 'currency'],
+      });
     if (walletErr) throw walletErr;
 
     await logAdminAction(email, 'create_user', { id, name });
-    res.json({ success: true, message: 'User created with wallet', user_id: id });
+    res.json({ success: true, message: 'User created with wallet', id });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+
 
 // ------------------------------------------------------
 // TRANSACTION: deposit / withdraw
