@@ -44,11 +44,16 @@ async function ensureUserAndWallet(user_id) {
 
   // 1) Check auth.users - make sure the user actually exists in Supabase Auth
   //    (we query the auth.users view/table). This requires service role access.
-  const { data: authUser, error: authErr } = await supabase
-    .from('auth.users')
-    .select('id')
-    .eq('id', user_id)
-    .maybeSingle();
+  const { data: authData, error: authErr } = await supabase.auth.admin.getUserById(user_id);
+
+if (authErr) {
+  throw new Error(`Failed to verify auth user: ${authErr.message}`);
+}
+
+if (!authData || !authData.user) {
+  throw new Error("Auth user not found. The user must sign up via Supabase Auth.");
+}
+
 
   if (authErr) {
     // If reading auth.users fails for any reason, surface the error
