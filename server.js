@@ -58,8 +58,8 @@ app.post('/users', async (req, res) => {
       email_confirm: true,
       user_metadata: { name }
     });
+    console.log({ authErr, authUser });
     if (authErr) throw authErr;
-    const id = authUser.id;
 
     // 2️⃣ Insert into users table
     const { error: userErr } = await supabase
