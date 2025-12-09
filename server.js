@@ -71,24 +71,26 @@ app.post('/users', async (req, res) => {
       user_metadata: { name },
     });
 
-    if (authErr) throw authErr;
+    if (authErr) {
+      console.error("❌ Auth createUser error:", authErr);
+      throw authErr;
+    }
     if (!authUser?.id) throw new Error("Failed to create user in Auth");
 
     const userId = authUser.id;
 
-    // 2️⃣ Insert or upsert into 'users' table
+    // 2️⃣ Insert into 'users' table
+    // Bypass trigger for dev users to avoid wallet conflict
     const { error: userErr } = await supabaseAdmin
       .from('users')
-      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
+      .insert([{ id: userId, email, name }], { returning: 'representation' });
 
-    if (userErr) throw userErr;
+    if (userErr) {
+      console.error("❌ Users table insert error:", userErr);
+      throw userErr;
+    }
 
-    // 3️⃣ Insert wallet for the user (if not exists)
-    const { error: walletErr } = await supabaseAdmin
-      .from('wallets')
-      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
-
-    if (walletErr) throw walletErr;
+    // 3️⃣ Skip wallet insert (trigger will handle wallet creation)
 
     // 4️⃣ Log admin action
     await supabaseAdmin.from("admin_audit").insert([{
@@ -100,7 +102,7 @@ app.post('/users', async (req, res) => {
 
     res.json({
       success: true,
-      message: "User created in Auth, users table, and wallet",
+      message: "Dev user created successfully (Auth + users table + wallet via trigger)",
       id: userId
     });
 
