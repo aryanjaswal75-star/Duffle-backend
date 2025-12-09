@@ -48,10 +48,10 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // ------------------------------------------------------
 app.post('/users', async (req, res) => {
   try {
-    let { email, name, password } = req.body;
+    const { email, name, password } = req.body;
     if (!email || !password) return res.status(400).json({ success: false, error: "Missing email or password" });
 
-    // 1️⃣ Create in Supabase Auth
+    // Create user in Auth
     const { data: authUser, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password,
@@ -61,13 +61,15 @@ app.post('/users', async (req, res) => {
     console.log({ authErr, authUser });
     if (authErr) throw authErr;
 
-    // 2️⃣ Insert into users table
+    const id = authUser.id; // ✅ assign ID
+
+    // Upsert into users table
     const { error: userErr } = await supabase
       .from('users')
       .upsert([{ id, email, name }], { onConflict: ['id'] });
     if (userErr) throw userErr;
 
-    // 3️⃣ Insert wallet
+    // Upsert wallet
     const { error: walletErr } = await supabase
       .from('wallets')
       .upsert([{ user_id: id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
