@@ -33,65 +33,24 @@ async function logAdminAction(actor, action, meta = {}) {
 }
 
 // =======================
-// Helper: ensure auth user, users row and wallet exist
-//  - verifies auth.users has the id
-//  - inserts users row if missing
-//  - upserts wallet if missing
+// Helper: ensure user & wallet exist (UPDATES/UPSERTS public.users and wallets)
+// IMPORTANT: This does NOT query auth.users to avoid schema cache problems.
+// If you want to verify auth.users exists, you'll need service-role admin APIs and ensure auth schema is accessible.
 // =======================
 async function ensureUserAndWallet(user_id) {
-  // Validate UUID
   if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-  // 1) Check auth.users - make sure the user actually exists in Supabase Auth
-  //    (we query the auth.users view/table). This requires service role access.
-  const { data: authData, error: authErr } = await supabase.auth.admin.getUserById(user_id);
-
-if (authErr) {
-  throw new Error(`Failed to verify auth user: ${authErr.message}`);
-}
-
-if (!authData || !authData.user) {
-  throw new Error("Auth user not found. The user must sign up via Supabase Auth.");
-}
-
-
-  if (authErr) {
-    // If reading auth.users fails for any reason, surface the error
-    throw new Error(`Failed to verify auth user: ${authErr.message || authErr}`);
-  }
-  if (!authUser) {
-    // If there's no auth user, creating a users row is unsafe because your
-    // users.id references auth.users(id) in the schema.
-    throw new Error("Auth user not found. The user must have signed up via Supabase Auth.");
-  }
-
-  // 2) Ensure there's a row in public.users
-  const { data: userRow, error: userErr } = await supabase
+  // Upsert public.users row if missing (safe because schema no longer references auth.users)
+  const { error: upsertUserErr } = await supabase
     .from('users')
-    .select('id')
-    .eq('id', user_id)
-    .maybeSingle();
+    .upsert([{ id: user_id }], { onConflict: ['id'] });
+  if (upsertUserErr) throw upsertUserErr;
 
-  if (userErr) throw userErr;
-
-  if (!userRow) {
-    // Insert a minimal users row. This will succeed because auth.users contains the id.
-    const { error: insertUserErr } = await supabase
-      .from('users')
-      .insert([{ id: user_id, email: '', name: '' }]);
-    if (insertUserErr) {
-      // If duplicate key or fk error occurs, forward readable message
-      throw new Error(`Failed to create users row: ${insertUserErr.message || insertUserErr}`);
-    }
-  }
-
-  // 3) Ensure wallet exists (upsert is safe to call repeatedly)
+  // Upsert wallet (unique index prevents duplicates)
   const { error: walletErr } = await supabase
     .from('wallets')
-    .upsert([{ user_id, currency: 'INR', balance: 0 }], { onConflict: ['user_id','currency'] });
+    .upsert([{ user_id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
   if (walletErr) throw walletErr;
-
-  // done
 }
 
 // =======================
@@ -100,7 +59,7 @@ if (!authData || !authData.user) {
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
 
 // =======================
-// USERS & WALLET CREATION (manual endpoint - only use if auth user exists)
+// USERS & WALLET CREATION (manual endpoint - only use if you want to create user row)
 // =======================
 app.post('/users', async (req, res) => {
   try {
@@ -109,22 +68,15 @@ app.post('/users', async (req, res) => {
       return res.status(400).json({ success: false, error: "Invalid or missing user_id" });
     }
 
-    // Ensure auth user exists first (prevents FK problems)
-    const { data: authUser } = await supabase.from('auth.users').select('id').eq('id', user_id).maybeSingle();
-    if (!authUser) {
-      return res.status(400).json({ success: false, error: "Auth user not found. User must exist in Supabase Auth." });
-    }
-
-    // Upsert user row in public.users
+    // Upsert users and wallet (no auth.users check here)
     const { error: userErr } = await supabase
       .from('users')
       .upsert([{ id: user_id, email: email || '', name: name || '' }], { onConflict: ['id'] });
     if (userErr) throw userErr;
 
-    // Upsert wallet
     const { error: walletErr } = await supabase
       .from('wallets')
-      .upsert([{ user_id, currency: 'INR', balance: 0 }], { onConflict: ['user_id','currency'] });
+      .upsert([{ user_id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
     if (walletErr) throw walletErr;
 
     await logAdminAction(email || user_id, 'create_user', { user_id, name });
@@ -146,10 +98,9 @@ app.post('/transaction', async (req, res) => {
 
     currency = currency || 'INR';
 
-    // Ensure auth user & users row & wallet exist
+    // Ensure user and wallet exist before changes
     await ensureUserAndWallet(user_id);
 
-    // fetch wallet
     let { data: wallet, error: walletFetchErr } = await supabase
       .from("wallets")
       .select("*")
@@ -157,7 +108,7 @@ app.post('/transaction', async (req, res) => {
       .eq("currency", currency)
       .maybeSingle();
     if (walletFetchErr) throw walletFetchErr;
-    if (!wallet) throw new Error("Wallet not found after ensure step");
+    if (!wallet) throw new Error("Wallet not found");
 
     const newBalance = type === 'deposit' ? Number(wallet.balance) + Number(amount) : Number(wallet.balance) - Number(amount);
     if (newBalance < 0) throw new Error("Insufficient balance");
@@ -186,7 +137,8 @@ app.post('/transaction', async (req, res) => {
 });
 
 // =======================
-// BUY TOKENS (fixed: ensures user & wallet exist before rpc)
+// BUY TOKENS
+// IMPORTANT: ensureUserAndWallet BEFORE calling RPC (this is the fix for trades FK error)
 // =======================
 app.post('/buy', async (req, res) => {
   try {
@@ -194,10 +146,10 @@ app.post('/buy', async (req, res) => {
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
     if (!symbol || amount === undefined || amount === null || amount <= 0) throw new Error("Invalid symbol or amount");
 
-    // THIS IS THE CRUCIAL FIX: ensure auth user / users row / wallet exist BEFORE calling RPC
+    // ensure users row and wallet exist so buy RPC can insert into trades reliably
     await ensureUserAndWallet(user_id);
 
-    // Now call the RPC safely
+    // call RPC
     const { error } = await supabase.rpc('buy_token_by_amount', { p_user_id: user_id, p_symbol: symbol, p_amount: amount });
     if (error) throw error;
 
@@ -262,45 +214,35 @@ app.get('/token-price/:symbol', async (req, res) => {
 });
 
 // =======================
-// GET BALANCE
+// BALANCE / TRANSACTIONS / ADMIN_AUDIT endpoints (unchanged)
 // =======================
 app.get('/balance/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
-
     const { data: wallets, error } = await supabase.from("wallets").select("*").eq("user_id", user_id);
     if (error) throw error;
-
     res.json({ success: true, wallets });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
 
-// =======================
-// GET TRANSACTIONS
-// =======================
 app.get('/transactions/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
-
     const { data, error } = await supabase.from('transactions')
       .select('*')
       .eq('user_id', user_id)
       .order('created_at', { ascending: false });
     if (error) throw error;
-
     res.json({ success: true, transactions: data });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
 
-// =======================
-// ADMIN AUDIT
-// =======================
 app.get('/admin_audit', async (req, res) => {
   try {
     const { data, error } = await supabase.from("admin_audit").select('*').order('created_at', { ascending: false });
@@ -312,7 +254,7 @@ app.get('/admin_audit', async (req, res) => {
 });
 
 // =======================
-// PREMIUM / REFERRAL RPC ENDPOINTS (keeps same behavior but uses ensureUserAndWallet where needed)
+// PREMIUM / REFERRAL / RAZORPAY endpoints (use ensureUserAndWallet where needed)
 // =======================
 app.post('/apply-review-premium', async (req, res) => {
   try {
@@ -356,9 +298,7 @@ app.post('/apply-referral-premium', async (req, res) => {
   }
 });
 
-// =======================
-// RAZORPAY PAYMENTS
-// =======================
+// Razorpay
 app.post('/razorpay/create', async (req, res) => {
   try {
     const { user_id, razorpay_order_id, amount } = req.body;
