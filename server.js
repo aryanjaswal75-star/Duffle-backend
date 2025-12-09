@@ -46,39 +46,67 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // ------------------------------------------------------
 // USERS (CREATE)
 // ------------------------------------------------------
+// =======================
+// CREATE USER ENDPOINT
+// =======================
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
-    if (!email || !password) return res.status(400).json({ success: false, error: "Missing email or password" });
 
-    // Create user in Auth
-    const { data: authUser, error: authErr } = await supabase.auth.admin.createUser({
+    if (!email || !password) {
+      return res.status(400).json({ success: false, error: "Missing email or password" });
+    }
+
+    // Use service role key to bypass RLS
+    const supabaseAdmin = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_SERVICE_KEY
+    );
+
+    // 1️⃣ Create user in Supabase Auth
+    const { data: authUser, error: authErr } = await supabaseAdmin.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
-      user_metadata: { name }
+      user_metadata: { name },
     });
-    console.log({ authErr, authUser });
+
     if (authErr) throw authErr;
+    if (!authUser?.id) throw new Error("Failed to create user in Auth");
 
-    const id = authUser.id; // ✅ assign ID
+    const userId = authUser.id;
 
-    // Upsert into users table
-    const { error: userErr } = await supabase
+    // 2️⃣ Insert or upsert into 'users' table
+    const { error: userErr } = await supabaseAdmin
       .from('users')
-      .upsert([{ id, email, name }], { onConflict: ['id'] });
+      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
+
     if (userErr) throw userErr;
 
-    // Upsert wallet
-    const { error: walletErr } = await supabase
+    // 3️⃣ Insert wallet for the user (if not exists)
+    const { error: walletErr } = await supabaseAdmin
       .from('wallets')
-      .upsert([{ user_id: id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+
     if (walletErr) throw walletErr;
 
-    await logAdminAction(email, 'create_user', { id, name });
-    res.json({ success: true, message: 'User created in Auth, users table, and wallet', id });
+    // 4️⃣ Log admin action
+    await supabaseAdmin.from("admin_audit").insert([{
+      id: uuidv4(),
+      actor: email,
+      action: 'create_user',
+      meta: { id: userId, name }
+    }]);
+
+    res.json({
+      success: true,
+      message: "User created in Auth, users table, and wallet",
+      id: userId
+    });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    console.error("❌ /users error:", err);
+    res.status(400).json({ success: false, error: err?.message || "Database error creating new user" });
   }
 });
 
