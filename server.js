@@ -155,56 +155,63 @@ app.post('/transaction', async (req, res) => {
 // ------------------------------------------------------
 app.post('/buy', async (req, res) => {
   try {
-    const { user_id, symbol, amount, email, name } = req.body;
-    if (!user_id || !symbol || amount === undefined || amount <= 0)
-      throw new Error("Missing or invalid user_id, symbol, or amount");
-    if (!uuidValidate(user_id)) throw new Error("Invalid UUID for user_id");
+    const { email, user_id, name, symbol, amount } = req.body;
 
-    // 1️⃣ Ensure user exists in Auth
-    let { data: authUser, error: authErr } = await supabase.auth.admin.getUserById(user_id);
+    if (!symbol || amount === undefined || amount <= 0)
+      throw new Error("Missing or invalid symbol or amount");
 
+    if (!user_id && !email) throw new Error("Missing user_id or email to create user");
+
+    let authUser;
+
+    // 1️⃣ Check if user exists in Supabase Auth
+    if (user_id) {
+      const { data, error } = await supabase.auth.admin.getUserById(user_id);
+      if (error) throw error;
+      authUser = data;
+    }
+
+    // 2️⃣ If user not found in Auth, create it using email
     if (!authUser) {
-      if (!email) throw new Error("Missing email to create Auth user");
-      const { data, error } = await supabase.auth.admin.createUser({
-        id: user_id, // preserve UUID
+      if (!email) throw new Error("Cannot create Auth user without email");
+      const { data: newAuthUser, error: createErr } = await supabase.auth.admin.createUser({
         email,
-        password: "TempPassword123!", // temp password
+        password: "TempPassword123!", // you can change this or require from client
         email_confirm: true,
         user_metadata: { name: name || "" },
       });
-      if (error) throw error;
-      authUser = data;
-      console.log("✅ Auth user created:", authUser.id);
+      if (createErr) throw createErr;
+      authUser = newAuthUser;
     }
 
-    // 2️⃣ Ensure user exists in users table
+    const finalUserId = authUser.id;
+
+    // 3️⃣ Ensure user exists in users table
     const { data: user } = await supabase.from('users')
       .select('*')
-      .eq('id', user_id)
+      .eq('id', finalUserId)
       .maybeSingle();
 
     if (!user) {
       await supabase.from('users').insert([{
-        id: user_id,
+        id: finalUserId,
         email: authUser.email,
         name: authUser.user_metadata?.name || ''
       }]);
-      console.log("✅ User row created in 'users' table");
     }
 
-    // 3️⃣ Ensure wallet exists
+    // 4️⃣ Ensure wallet exists
     const { data: wallet } = await supabase.from('wallets')
       .select('*')
-      .eq('user_id', user_id)
+      .eq('user_id', finalUserId)
       .eq('currency', 'INR')
       .maybeSingle();
 
     if (!wallet) {
-      await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
-      console.log("✅ Wallet created");
+      await supabase.from('wallets').insert([{ user_id: finalUserId, currency: 'INR', balance: 0 }]);
     }
 
-    // 4️⃣ Check token exists
+    // 5️⃣ Check token exists
     const { data: token, error: tokenErr } = await supabase
       .from('tokens')
       .select('symbol, price, threshold, max_buy_limit, increase_percentage')
@@ -215,17 +222,17 @@ app.post('/buy', async (req, res) => {
     if (tokenErr) throw tokenErr;
     if (token.threshold <= 0) throw new Error("Threshold reached");
 
-    // 5️⃣ Call RPC to buy token
-    const { error } = await supabase.rpc("buy_token_by_amount", {
-      p_user_id: user_id,
+    // 6️⃣ Call RPC to buy token
+    const { error: rpcError } = await supabase.rpc("buy_token_by_amount", {
+      p_user_id: finalUserId,
       p_symbol: symbol,
       p_amount: amount,
     });
-    if (error) throw error;
+    if (rpcError) throw rpcError;
 
-    await logAdminAction(user_id, "buy_token", { symbol, amount });
+    await logAdminAction(finalUserId, "buy_token", { symbol, amount });
 
-    res.json({ success: true, message: "Token bought successfully" });
+    res.json({ success: true, message: "Token bought successfully", user_id: finalUserId });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
@@ -236,56 +243,63 @@ app.post('/buy', async (req, res) => {
 // ------------------------------------------------------
 app.post('/sell', async (req, res) => {
   try {
-    const { user_id, symbol, quantity, email, name } = req.body;
-    if (!user_id || !symbol || quantity === undefined || quantity <= 0)
-      throw new Error("Missing or invalid user_id, symbol, or quantity");
-    if (!uuidValidate(user_id)) throw new Error("Invalid UUID for user_id");
+    const { email, user_id, name, symbol, quantity } = req.body;
 
-    // 1️⃣ Ensure user exists in Auth
-    let { data: authUser, error: authErr } = await supabase.auth.admin.getUserById(user_id);
+    if (!symbol || quantity === undefined || quantity <= 0)
+      throw new Error("Missing or invalid symbol or quantity");
 
+    if (!user_id && !email) throw new Error("Missing user_id or email to create user");
+
+    let authUser;
+
+    // 1️⃣ Check if user exists in Supabase Auth
+    if (user_id) {
+      const { data, error } = await supabase.auth.admin.getUserById(user_id);
+      if (error) throw error;
+      authUser = data;
+    }
+
+    // 2️⃣ If user not found in Auth, create it using email
     if (!authUser) {
-      if (!email) throw new Error("Missing email to create Auth user");
-      const { data, error } = await supabase.auth.admin.createUser({
-        id: user_id,
+      if (!email) throw new Error("Cannot create Auth user without email");
+      const { data: newAuthUser, error: createErr } = await supabase.auth.admin.createUser({
         email,
         password: "TempPassword123!",
         email_confirm: true,
         user_metadata: { name: name || "" },
       });
-      if (error) throw error;
-      authUser = data;
-      console.log("✅ Auth user created:", authUser.id);
+      if (createErr) throw createErr;
+      authUser = newAuthUser;
     }
 
-    // 2️⃣ Ensure user exists in users table
+    const finalUserId = authUser.id;
+
+    // 3️⃣ Ensure user exists in users table
     const { data: user } = await supabase.from('users')
       .select('*')
-      .eq('id', user_id)
+      .eq('id', finalUserId)
       .maybeSingle();
 
     if (!user) {
       await supabase.from('users').insert([{
-        id: user_id,
+        id: finalUserId,
         email: authUser.email,
         name: authUser.user_metadata?.name || ''
       }]);
-      console.log("✅ User row created in 'users' table");
     }
 
-    // 3️⃣ Ensure wallet exists
+    // 4️⃣ Ensure wallet exists
     const { data: wallet } = await supabase.from('wallets')
       .select('*')
-      .eq('user_id', user_id)
+      .eq('user_id', finalUserId)
       .eq('currency', 'INR')
       .maybeSingle();
 
     if (!wallet) {
-      await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
-      console.log("✅ Wallet created");
+      await supabase.from('wallets').insert([{ user_id: finalUserId, currency: 'INR', balance: 0 }]);
     }
 
-    // 4️⃣ Check token exists
+    // 5️⃣ Check token exists
     const { data: token, error: tokenErr } = await supabase
       .from('tokens')
       .select('symbol, price')
@@ -295,17 +309,17 @@ app.post('/sell', async (req, res) => {
     if (!token) throw new Error("Token not found");
     if (tokenErr) throw tokenErr;
 
-    // 5️⃣ Call RPC to sell token
-    const { error } = await supabase.rpc("sell_token", {
-      p_user_id: user_id,
+    // 6️⃣ Call RPC to sell token
+    const { error: rpcError } = await supabase.rpc("sell_token", {
+      p_user_id: finalUserId,
       p_symbol: symbol,
       p_sell_qty: quantity,
     });
-    if (error) throw error;
+    if (rpcError) throw rpcError;
 
-    await logAdminAction(user_id, "sell_token", { symbol, quantity });
+    await logAdminAction(finalUserId, "sell_token", { symbol, quantity });
 
-    res.json({ success: true, message: "Token sold successfully" });
+    res.json({ success: true, message: "Token sold successfully", user_id: finalUserId });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
