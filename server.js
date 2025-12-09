@@ -40,27 +40,51 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // =======================
 // USERS
 // =======================
+// updated /users route (replace your existing one)
 app.post('/users', async (req, res) => {
   try {
-    const { email, name } = req.body;
+    const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    const id = uuidv4(); // Generate UUID server-side
+    // Create the auth user first (returns the auth user's id)
+    const { data: authUser, error: authErr } = await supabase.auth.admin.createUser({
+      email,
+      password: password || Math.random().toString(36).slice(-12), // generate a temporary password if not provided
+      user_metadata: { name }
+    });
 
+    if (authErr) {
+      // If the user already exists, try to look it up instead of failing
+      if (authErr.message && authErr.message.includes('already')) {
+        const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
+        if (fetchErr || !existing?.users?.length) throw authErr;
+        authUser = existing.users[0];
+      } else {
+        throw authErr;
+      }
+    }
+
+    const userId = authUser.id;
+
+    // Now insert into public.users (will satisfy the FK constraint)
     const { error: userErr } = await supabase
       .from('users')
-      .upsert([{ id, email, name }], { onConflict: ['id'] });
+      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
+
     if (userErr) throw userErr;
 
+    // Create wallet if not exists (this will succeed)
     const { error: walletErr } = await supabase
       .from('wallets')
-      .upsert([{ user_id: id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
     if (walletErr) throw walletErr;
 
-    await logAdminAction(email, 'create_user', { id, name });
-    res.json({ success: true, message: 'User created with wallet', user_id: id });
+    await logAdminAction(email, 'create_user', { id: userId, name });
+    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    console.error('Create user error:', err);
+    res.status(400).json({ success: false, error: err?.message || err });
   }
 });
 
