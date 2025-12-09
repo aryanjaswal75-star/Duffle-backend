@@ -2,271 +2,305 @@
 import 'dotenv/config.js';
 import express from 'express';
 import cors from 'cors';
-import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
+import { v4 as uuidv4, validate as uuidValidate } from 'uuid';
 
 const app = express();
 app.use(express.json());
 app.use(cors());
 
-// ===============================
-// Supabase Client (Service Role)
-// ===============================
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_KEY,
-  {
-    auth: { autoRefreshToken: false }
-  }
-);
-
-// =================================
-// VERIFY USER JWT MIDDLEWARE
-// =================================
-async function verifyUser(req, res, next) {
-  const token = req.headers.authorization?.replace("Bearer ", "");
-
-  if (!token) return res.status(401).json({ success: false, error: "Missing token" });
-
-  const { data, error } = await supabase.auth.getUser(token);
-
-  if (error || !data.user)
-    return res.status(401).json({ success: false, error: "Invalid token" });
-
-  req.user = data.user;
-  next();
+// =======================
+// ENV CHECK
+// =======================
+if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_KEY) {
+  console.error("❌ ERROR: Missing SUPABASE_URL or SUPABASE_SERVICE_KEY");
 }
 
-// ======================================================
-// AUTH: SIGNUP USER
-// ======================================================
-app.post('/signup', async (req, res) => {
+// =======================
+// Supabase Client
+// =======================
+const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+
+// =======================
+// Helper: Log admin actions
+// =======================
+async function logAdminAction(actor, action, meta = {}) {
   try {
-    const { email, password, name, referral_code } = req.body;
+    await supabase.from("admin_audit").insert([{ id: uuidv4(), actor, action, meta }]);
+  } catch (err) {
+    console.error("❌ Admin Log Error:", err?.message || err);
+  }
+}
 
-    const { data, error } = await supabase.auth.admin.createUser({
-      email: email,
-      password: password,
-      email_confirm: true
-    });
+// =======================
+// HEALTH CHECK
+// =======================
+app.get('/', (req, res) => res.send('🚀 Server is running!'));
 
-    if (error) return res.status(400).json({ success: false, error: error.message });
+// =======================
+// USERS
+// =======================
+app.post('/users', async (req, res) => {
+  try {
+    const { email, name } = req.body;
+    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    // insert into users table
-    await supabase.from("users").insert({
-      id: data.user.id,
-      email,
-      name
-    });
+    const id = uuidv4(); // Generate UUID server-side
 
-    // if user entered referral code
-    if (referral_code) {
-      await supabase.from("referrals").insert({
-        referrer_id: referral_code,
-        referee_id: data.user.id
-      });
+    const { error: userErr } = await supabase
+      .from('users')
+      .upsert([{ id, email, name }], { onConflict: ['id'] });
+    if (userErr) throw userErr;
+
+    const { error: walletErr } = await supabase
+      .from('wallets')
+      .upsert([{ user_id: id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+    if (walletErr) throw walletErr;
+
+    await logAdminAction(email, 'create_user', { id, name });
+    res.json({ success: true, message: 'User created with wallet', user_id: id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+
+// =======================
+// TRANSACTION: deposit / withdraw
+// =======================
+app.post('/transaction', async (req, res) => {
+  try {
+    let { user_id, type, amount, currency } = req.body;
+    if (!type || !amount) throw new Error("Missing type or amount");
+    if (!['deposit', 'withdraw'].includes(type)) throw new Error("Invalid transaction type");
+
+    // Generate UUID if missing or invalid
+    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+
+    // Ensure wallet exists
+    let { data: wallet } = await supabase
+      .from("wallets")
+      .select("*")
+      .eq("user_id", user_id)
+      .eq("currency", currency || "INR")
+      .maybeSingle();
+
+    if (!wallet) {
+      const { data: newWallet, error: newWalletErr } = await supabase
+        .from("wallets")
+        .insert([{ user_id, currency: currency || 'INR', balance: 0 }])
+        .select()
+        .maybeSingle();
+      if (newWalletErr) throw newWalletErr;
+      wallet = newWallet;
     }
 
-    res.json({ success: true, user_id: data.user.id });
+    const newBalance = type === 'deposit'
+      ? Number(wallet.balance) + Number(amount)
+      : Number(wallet.balance) - Number(amount);
+
+    if (newBalance < 0) throw new Error("Insufficient balance");
+
+    const { error: updateErr } = await supabase
+      .from("wallets")
+      .update({ balance: newBalance })
+      .eq("id", wallet.id);
+    if (updateErr) throw updateErr;
+
+    await supabase.from("transactions").insert([{
+      id: uuidv4(),
+      user_id,
+      type,
+      amount,
+      currency: currency || "INR",
+      status: "completed",
+    }]);
+
+    await logAdminAction(user_id, type, { amount, currency });
+
+    res.json({ success: true, balance: newBalance, user_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
   }
-  catch (err) {
+});
+
+// =======================
+// BUY
+// =======================
+app.post('/buy', async (req, res) => {
+  try {
+    let { user_id, symbol, amount } = req.body;
+    if (!symbol || amount === undefined || amount <= 0) throw new Error("Missing or invalid symbol or amount");
+
+    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+
+    // Ensure user exists
+    const { data: user } = await supabase.from('users').select('*').eq('id', user_id).maybeSingle();
+    if (!user) await supabase.from('users').insert([{ id: user_id, email: '', name: '' }]);
+
+    // Ensure wallet exists
+    const { data: wallet } = await supabase.from('wallets').select('*').eq('user_id', user_id).eq('currency', 'INR').maybeSingle();
+    if (!wallet) await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
+
+    // Check token exists
+    const { data: token, error: tokenErr } = await supabase
+      .from('tokens')
+      .select('symbol, price, threshold')
+      .eq('symbol', symbol)
+      .maybeSingle();
+    if (!token) throw new Error("Token not found");
+    if (tokenErr) throw tokenErr;
+    if (token.threshold <= 0) throw new Error("Threshold reached");
+
+    const { error } = await supabase.rpc("buy_token_by_amount", { p_user_id: user_id, p_symbol: symbol, p_amount: amount });
+    if (error) throw error;
+
+    await logAdminAction(user_id, "buy_token", { symbol, amount });
+
+    res.json({ success: true, message: "Token bought successfully", user_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+
+// =======================
+// SELL
+// =======================
+app.post('/sell', async (req, res) => {
+  try {
+    let { user_id, symbol, quantity } = req.body;
+    if (!symbol || quantity === undefined || quantity <= 0) throw new Error("Missing or invalid symbol or quantity");
+
+    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+
+    // Ensure user exists
+    const { data: user } = await supabase.from('users').select('*').eq('id', user_id).maybeSingle();
+    if (!user) await supabase.from('users').insert([{ id: user_id, email: '', name: '' }]);
+
+    // Ensure wallet exists
+    const { data: wallet } = await supabase.from('wallets').select('*').eq('user_id', user_id).eq('currency', 'INR').maybeSingle();
+    if (!wallet) await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
+
+    const { data: token, error: tokenErr } = await supabase
+      .from('tokens')
+      .select('symbol, price')
+      .eq('symbol', symbol)
+      .maybeSingle();
+    if (!token) throw new Error("Token not found");
+    if (tokenErr) throw tokenErr;
+
+    const { error } = await supabase.rpc("sell_token", { p_user_id: user_id, p_symbol: symbol, p_sell_qty: quantity });
+    if (error) throw error;
+
+    await logAdminAction(user_id, "sell_token", { symbol, quantity });
+
+    res.json({ success: true, message: "Token sold successfully", user_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+
+// =======================
+// PUBLIC TOKENS
+// =======================
+app.get('/public-tokens/:user_id', async (req, res) => {
+  try {
+    let { user_id } = req.params;
+    if (!user_id || user_id === 'guest' || user_id === '<user_id>') user_id = null;
+
+    const { data: rpcData, error: rpcError } = await supabase.rpc("get_public_tokens", { p_user_id_text: user_id });
+    if (!rpcError) return res.json({ success: true, tokens: rpcData });
+
+    const { data: tokens, error } = await supabase.from('tokens').select('symbol, name, price');
+    if (error) throw error;
+
+    if (!user_id) return res.json({ success: true, tokens: tokens.map(t => ({ ...t, user_quantity: 0 })) });
+
+    const { data: holdings } = await supabase
+      .from('trades')
+      .select('symbol, quantity')
+      .eq('user_id', user_id)
+      .eq('status', 'active');
+
+    const map = {};
+    (holdings || []).forEach(h => { map[h.symbol] = (map[h.symbol] || 0) + Number(h.quantity); });
+
+    res.json({ success: true, tokens: tokens.map(t => ({ ...t, user_quantity: map[t.symbol] || 0 })) });
+  } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// ======================================================
-// GET USER PROFILE
-// ======================================================
-app.get('/me', verifyUser, async (req, res) => {
-  const { data, error } = await supabase
-    .from("users")
-    .select('*')
-    .eq("id", req.user.id)
-    .single();
-
-  if (error) return res.json({ success: false, error: error.message });
-
-  res.json({ success: true, user: data });
+app.get('/public_tokens/:user_id', (req, res) => {
+  req.url = req.url.replace('/public_tokens', '/public-tokens');
+  app._router.handle(req, res);
 });
 
-// ======================================================
-// GET WALLET BALANCE
-// ======================================================
-app.get('/wallet', verifyUser, async (req, res) => {
-  const { data, error } = await supabase
-    .from("wallets")
-    .select("*")
-    .eq("user_id", req.user.id);
-
-  if (error) return res.json({ success: false, error: error.message });
-
-  res.json({ success: true, wallets: data });
-});
-
-// ======================================================
-// CREATE RAZORPAY ORDER (server side only)
-// ======================================================
-app.post('/razorpay/order', verifyUser, async (req, res) => {
+// =======================
+// TOKEN PRICE
+// =======================
+app.get('/token-price/:symbol', async (req, res) => {
   try {
-    const { amount } = req.body;
-
-    const order_id = crypto.randomBytes(12).toString("hex");
-
-    const { error } = await supabase.from("razorpay_payments").insert({
-      user_id: req.user.id,
-      razorpay_order_id: order_id,
-      amount,
-      status: "created"
-    });
-
-    if (error) return res.json({ success: false, error: error.message });
-
-    res.json({
-      success: true,
-      order_id,
-      amount
-    });
-  }
-  catch (err) {
-    res.json({ success: false, error: err.message });
+    const { symbol } = req.params;
+    const { data, error } = await supabase.from('tokens').select('symbol, name, price').eq('symbol', symbol).maybeSingle();
+    if (!data) return res.status(404).json({ success: false, error: "Token not found" });
+    if (error) throw error;
+    res.json({ success: true, ...data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
-// ======================================================
-// VERIFY RAZORPAY PAYMENT + CREDIT WALLET
-// ======================================================
-app.post('/razorpay/verify', verifyUser, async (req, res) => {
+// =======================
+// BALANCE
+// =======================
+app.get('/balance/:user_id', async (req, res) => {
   try {
-    const { razorpay_order_id, razorpay_payment_id } = req.body;
+    let { user_id } = req.params;
+    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+
+    const { data: wallets } = await supabase.from("wallets").select("*").eq("user_id", user_id);
+    res.json({ success: true, wallets });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// =======================
+// TRANSACTIONS
+// =======================
+app.get('/transactions/:user_id', async (req, res) => {
+  try {
+    let { user_id } = req.params;
+    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
 
     const { data, error } = await supabase
-      .from("razorpay_payments")
-      .select("*")
-      .eq("razorpay_order_id", razorpay_order_id)
-      .single();
+      .from('transactions')
+      .select('*')
+      .eq('user_id', user_id)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
 
-    if (error || !data)
-      return res.json({ success: false, error: "Order not found" });
-
-    await supabase
-      .from("razorpay_payments")
-      .update({
-        status: "paid",
-        razorpay_payment_id
-      })
-      .eq("id", data.id);
-
-    res.json({ success: true, message: "Payment verified & wallet credited" });
-  }
-  catch (err) {
-    res.json({ success: false, error: err.message });
+    res.json({ success: true, transactions: data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
-// ======================================================
-// BUY TOKEN
-// ======================================================
-app.post('/buy', verifyUser, async (req, res) => {
+// =======================
+// ADMIN AUDIT
+// =======================
+app.get('/admin_audit', async (req, res) => {
   try {
-    const { symbol, amount } = req.body;
-
-    const { error } = await supabase.rpc('buy_token_by_amount', {
-      p_user_id: req.user.id,
-      p_symbol: symbol,
-      p_amount: amount
-    });
-
-    if (error) return res.json({ success: false, error: error.message });
-
-    res.json({ success: true, message: "Token purchased successfully" });
-  }
-  catch (err) {
-    res.json({ success: false, error: err.message });
+    const { data, error } = await supabase.from("admin_audit").select('*').order('created_at', { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, logs: data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
-// ======================================================
-// SELL TOKEN
-// ======================================================
-app.post('/sell', verifyUser, async (req, res) => {
-  try {
-    const { symbol, quantity } = req.body;
-
-    const { error } = await supabase.rpc("sell_token", {
-      p_user_id: req.user.id,
-      p_symbol: symbol,
-      p_sell_qty: quantity
-    });
-
-    if (error) return res.json({ success: false, error: error.message });
-
-    res.json({ success: true, message: "Token sold successfully" });
-  }
-  catch (err) {
-    res.json({ success: false, error: err.message });
-  }
-});
-
-// ======================================================
-// CLAIM REVIEW PREMIUM
-// ======================================================
-app.post('/premium/review', verifyUser, async (req, res) => {
-  const { error } = await supabase.rpc("apply_review_premium", {
-    p_user_id: req.user.id
-  });
-
-  if (error) return res.json({ success: false, error: error.message });
-
-  res.json({ success: true, message: "Review Premium Applied" });
-});
-
-// ======================================================
-// PURCHASE PAID PLAN (₹99)
-// ======================================================
-app.post('/premium/paid', verifyUser, async (req, res) => {
-  const { error } = await supabase.rpc("purchase_paid_plan", {
-    p_user_id: req.user.id,
-    p_amount: 99
-  });
-
-  if (error) return res.json({ success: false, error: error.message });
-
-  res.json({ success: true, message: "Premium Plan Activated (30 days)" });
-});
-
-// ======================================================
-// GET TRADES
-// ======================================================
-app.get('/trades', verifyUser, async (req, res) => {
-  const { data, error } = await supabase
-    .from("trades")
-    .select("*")
-    .eq("user_id", req.user.id)
-    .order("created_at", { ascending: false });
-
-  if (error) return res.json({ success: false, error: error.message });
-
-  res.json({ success: true, trades: data });
-});
-
-// ======================================================
-// GET TRANSACTIONS
-// ======================================================
-app.get('/transactions', verifyUser, async (req, res) => {
-  const { data, error } = await supabase
-    .from("transactions")
-    .select("*")
-    .eq("user_id", req.user.id)
-    .order("created_at", { ascending: false });
-
-  if (error) return res.json({ success: false, error: error.message });
-
-  res.json({ success: true, transactions: data });
-});
-
-// ======================================================
+// =======================
 // START SERVER
-// ======================================================
-app.listen(3000, () => {
-  console.log("Server running on port 3000");
-});
+// =======================
+const PORT = process.env.PORT || 10000;
+app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
