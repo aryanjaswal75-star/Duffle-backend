@@ -150,17 +150,32 @@ app.post('/transaction', async (req, res) => {
 // ------------------------------------------------------
 // BUY
 // ------------------------------------------------------
+// ------------------------------------------------------
+// BUY
+// ------------------------------------------------------
 app.post('/buy', async (req, res) => {
   try {
-    const { user_id, symbol, amount } = req.body;
+    const { user_id, symbol, amount, email, name } = req.body;
     if (!user_id || !symbol || amount === undefined || amount <= 0)
       throw new Error("Missing or invalid user_id, symbol, or amount");
     if (!uuidValidate(user_id)) throw new Error("Invalid UUID for user_id");
 
-    // 1️⃣ Check if user exists in auth.users
-    const { data: authUser, error: authErr } = await supabase.auth.admin.getUserById(user_id);
-    if (authErr) throw authErr;
-    if (!authUser) throw new Error("User does not exist in auth.users");
+    // 1️⃣ Ensure user exists in Auth
+    let { data: authUser, error: authErr } = await supabase.auth.admin.getUserById(user_id);
+
+    if (!authUser) {
+      if (!email) throw new Error("Missing email to create Auth user");
+      const { data, error } = await supabase.auth.admin.createUser({
+        id: user_id, // preserve UUID
+        email,
+        password: "TempPassword123!", // temp password
+        email_confirm: true,
+        user_metadata: { name: name || "" },
+      });
+      if (error) throw error;
+      authUser = data;
+      console.log("✅ Auth user created:", authUser.id);
+    }
 
     // 2️⃣ Ensure user exists in users table
     const { data: user } = await supabase.from('users')
@@ -174,6 +189,7 @@ app.post('/buy', async (req, res) => {
         email: authUser.email,
         name: authUser.user_metadata?.name || ''
       }]);
+      console.log("✅ User row created in 'users' table");
     }
 
     // 3️⃣ Ensure wallet exists
@@ -185,6 +201,7 @@ app.post('/buy', async (req, res) => {
 
     if (!wallet) {
       await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
+      console.log("✅ Wallet created");
     }
 
     // 4️⃣ Check token exists
@@ -219,15 +236,27 @@ app.post('/buy', async (req, res) => {
 // ------------------------------------------------------
 app.post('/sell', async (req, res) => {
   try {
-    const { user_id, symbol, quantity } = req.body;
+    const { user_id, symbol, quantity, email, name } = req.body;
     if (!user_id || !symbol || quantity === undefined || quantity <= 0)
       throw new Error("Missing or invalid user_id, symbol, or quantity");
     if (!uuidValidate(user_id)) throw new Error("Invalid UUID for user_id");
 
-    // 1️⃣ Check if user exists in auth.users
-    const { data: authUser, error: authErr } = await supabase.auth.admin.getUserById(user_id);
-    if (authErr) throw authErr;
-    if (!authUser) throw new Error("User does not exist in auth.users");
+    // 1️⃣ Ensure user exists in Auth
+    let { data: authUser, error: authErr } = await supabase.auth.admin.getUserById(user_id);
+
+    if (!authUser) {
+      if (!email) throw new Error("Missing email to create Auth user");
+      const { data, error } = await supabase.auth.admin.createUser({
+        id: user_id,
+        email,
+        password: "TempPassword123!",
+        email_confirm: true,
+        user_metadata: { name: name || "" },
+      });
+      if (error) throw error;
+      authUser = data;
+      console.log("✅ Auth user created:", authUser.id);
+    }
 
     // 2️⃣ Ensure user exists in users table
     const { data: user } = await supabase.from('users')
@@ -241,6 +270,7 @@ app.post('/sell', async (req, res) => {
         email: authUser.email,
         name: authUser.user_metadata?.name || ''
       }]);
+      console.log("✅ User row created in 'users' table");
     }
 
     // 3️⃣ Ensure wallet exists
@@ -252,6 +282,46 @@ app.post('/sell', async (req, res) => {
 
     if (!wallet) {
       await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
+      console.log("✅ Wallet created");
+    }
+
+    // 4️⃣ Check token exists
+    const { data: token, error: tokenErr } = await supabase
+      .from('tokens')
+      .select('symbol, price')
+      .eq('symbol', symbol)
+      .maybeSingle();
+
+    if (!token) throw new Error("Token not found");
+    if (tokenErr) throw tokenErr;
+
+    // 5️⃣ Call RPC to sell token
+    const { error } = await supabase.rpc("sell_token", {
+      p_user_id: user_id,
+      p_symbol: symbol,
+      p_sell_qty: quantity,
+    });
+    if (error) throw error;
+
+    await logAdminAction(user_id, "sell_token", { symbol, quantity });
+
+    res.json({ success: true, message: "Token sold successfully" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+
+
+    // 3️⃣ Ensure wallet exists
+    const { data: wallet } = await supabase.from('wallets')
+      .select('*')
+      .eq('user_id', user_id)
+      .eq('currency', 'INR')
+      .maybeSingle();
+
+    if (!wallet) {
+      await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
+      console.log("✅ Wallet created");
     }
 
     // 4️⃣ Check token exists
