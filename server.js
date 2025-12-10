@@ -437,31 +437,6 @@ app.post('/premium/referral', async (req, res) => {
 // =======================
 // RAZORPAY CREDIT WALLET
 // =======================
-app.post('/razorpay/credit', async (req, res) => {
-  try {
-    let { razorpay_payment_id } = req.body;
-    if (!razorpay_payment_id) throw new Error("Invalid razorpay_payment_id");
-
-    // Find the DB record by Razorpay payment ID
-    const { data: payment, error: findError } = await supabase
-      .from('razorpay_payments')
-      .select('id')
-      .eq('razorpay_payment_id', razorpay_payment_id)
-      .single();
-
-    if (findError || !payment) throw new Error("Payment not found");
-
-    const { error } = await supabase.rpc("credit_wallet_after_razorpay", { p_payment_id: payment.id });
-    if (error) throw error;
-
-    await logAdminAction("system", "credit_wallet_after_razorpay", { razorpay_payment_id });
-
-    res.json({ success: true, message: "Wallet credited", razorpay_payment_id });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
-});
-
 app.post('/razorpay/webhook', async (req, res) => {
   try {
     const { payload } = req.body;
