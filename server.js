@@ -93,6 +93,37 @@ app.post('/users', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message || err });
   }
 });
+// =======================
+// TRADES LOG
+// =======================
+app.get('/trades/:user_id', async (req, res) => {
+  try {
+    let { user_id } = req.params;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    const { data, error } = await supabase
+      .from('trades')
+      .select(`
+        id,
+        symbol,
+        side,
+        quantity,
+        price,
+        fee,
+        total_amount,
+        status,
+        created_at
+      `)
+      .eq('user_id', user_id)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    res.json({ success: true, trades: data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
 
 // =======================
 // TRANSACTION: deposit / withdraw
@@ -326,6 +357,192 @@ app.get('/admin_audit', async (req, res) => {
     res.json({ success: true, logs: data });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
+  }
+});
+// =======================
+// APPLY REVIEW PREMIUM
+// =======================
+app.post('/premium/review', async (req, res) => {
+  try {
+    let { user_id } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    const { error } = await supabase.rpc("apply_review_premium", { p_user_id: user_id });
+    if (error) throw error;
+
+    await logAdminAction(user_id, "apply_review_premium");
+
+    res.json({ success: true, message: "Review premium applied", user_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+// =======================
+// APPLY PAID PLAN
+// =======================
+app.post('/premium/paid', async (req, res) => {
+  try {
+    let { user_id, days } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    if (!days || days <= 0) throw new Error("Invalid number of days");
+
+    const { error } = await supabase.rpc("apply_paid_plan", { p_user_id: user_id, p_days: days });
+    if (error) throw error;
+
+    await logAdminAction(user_id, "apply_paid_plan", { days });
+
+    res.json({ success: true, message: `Paid plan applied for ${days} days`, user_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+// =======================
+// PURCHASE PAID PLAN
+// =======================
+app.post('/premium/purchase', async (req, res) => {
+  try {
+    let { user_id, amount } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    if (!amount || amount <= 0) throw new Error("Invalid amount");
+
+    const { error } = await supabase.rpc("purchase_paid_plan", { p_user_id: user_id, p_amount: amount });
+    if (error) throw error;
+
+    await logAdminAction(user_id, "purchase_paid_plan", { amount });
+
+    res.json({ success: true, message: "Paid plan purchased successfully", user_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+// =======================
+// APPLY REFERRAL PREMIUM
+// =======================
+app.post('/premium/referral', async (req, res) => {
+  try {
+    let { referrer_id, referee_id } = req.body;
+    if (!referrer_id || !uuidValidate(referrer_id)) throw new Error("Invalid referrer_id");
+    if (!referee_id || !uuidValidate(referee_id)) throw new Error("Invalid referee_id");
+
+    const { error } = await supabase.rpc("apply_referral_premium", { p_referrer: referrer_id, p_referee: referee_id });
+    if (error) throw error;
+
+    await logAdminAction(referrer_id, "apply_referral_premium", { referee_id });
+
+    res.json({ success: true, message: "Referral premium applied", referrer_id, referee_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+// =======================
+// RAZORPAY CREDIT WALLET
+// =======================
+app.post('/razorpay/credit', async (req, res) => {
+  try {
+    let { payment_id } = req.body;
+    if (!payment_id || !uuidValidate(payment_id)) throw new Error("Invalid payment_id");
+
+    const { error } = await supabase.rpc("credit_wallet_after_razorpay", { p_payment_id: payment_id });
+    if (error) throw error;
+
+    await logAdminAction("system", "credit_wallet_after_razorpay", { payment_id });
+
+    res.json({ success: true, message: "Wallet credited after Razorpay payment", payment_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+app.post('/razorpay/webhook', async (req, res) => {
+  try {
+    const { payload } = req.body;
+    // Verify signature here if needed
+    const paymentId = payload?.payment?.entity?.id;
+    if (!paymentId) throw new Error("Invalid Razorpay webhook payload");
+
+    // Update razorpay_payments.status to 'paid'
+    await supabase.from('razorpay_payments')
+      .update({ status: 'paid' })
+      .eq('razorpay_payment_id', paymentId);
+
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+// =======================
+// USER PORTFOLIO
+// =======================
+app.get('/portfolio/:user_id', async (req, res) => {
+  try {
+    let { user_id } = req.params;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    // 1️⃣ Wallets
+    const { data: wallets, error: walletErr } = await supabase
+      .from('wallets')
+      .select('*')
+      .eq('user_id', user_id);
+    if (walletErr) throw walletErr;
+
+    // 2️⃣ Active Trades
+    const { data: trades, error: tradesErr } = await supabase
+      .from('trades')
+      .select('symbol, side, quantity, price, total_amount')
+      .eq('user_id', user_id)
+      .eq('status', 'active');
+    if (tradesErr) throw tradesErr;
+
+    // 3️⃣ Aggregate trades per token
+    const tokenMap = {};
+    trades.forEach(tr => {
+      if (!tokenMap[tr.symbol]) tokenMap[tr.symbol] = { bought: 0, sold: 0, net_qty: 0, avg_price: 0 };
+      
+      if (tr.side === 'buy') {
+        tokenMap[tr.symbol].bought += Number(tr.quantity);
+        tokenMap[tr.symbol].avg_price += Number(tr.price) * Number(tr.quantity);
+      }
+      if (tr.side === 'sell') {
+        tokenMap[tr.symbol].sold += Number(tr.quantity);
+      }
+    });
+
+    // Calculate net quantity and weighted avg price
+    Object.keys(tokenMap).forEach(symbol => {
+      const t = tokenMap[symbol];
+      t.net_qty = t.bought - t.sold;
+      t.avg_price = t.bought ? +(t.avg_price / t.bought).toFixed(2) : 0;
+    });
+
+    // 4️⃣ Current token prices
+    const { data: tokenPrices } = await supabase
+      .from('tokens')
+      .select('symbol, price');
+
+    // Map current prices
+    const priceMap = {};
+    (tokenPrices || []).forEach(t => priceMap[t.symbol] = Number(t.price));
+
+    // 5️⃣ Calculate total value per token
+    const portfolio = Object.keys(tokenMap).map(symbol => ({
+      symbol,
+      net_quantity: tokenMap[symbol].net_qty,
+      avg_buy_price: tokenMap[symbol].avg_price,
+      current_price: priceMap[symbol] || 0,
+      total_value: +(tokenMap[symbol].net_qty * (priceMap[symbol] || 0)).toFixed(2)
+    }));
+
+    // 6️⃣ Total portfolio value
+    const totalPortfolioValue = portfolio.reduce((acc, t) => acc + t.total_value, 0);
+
+    res.json({
+      success: true,
+      wallets,
+      portfolio,
+      total_portfolio_value: totalPortfolioValue
+    });
+
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
   }
 });
 
