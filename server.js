@@ -424,7 +424,7 @@ app.post('/premium/referral', async (req, res) => {
     if (!referrer_id || !uuidValidate(referrer_id)) throw new Error("Invalid referrer_id");
     if (!referee_id || !uuidValidate(referee_id)) throw new Error("Invalid referee_id");
 
-    const { error } = await supabase.rpc("apply_referral_premium", { p_referrer: referrer_id, p_referee: referee_id });
+    const { error } = await supabase.rpc("apply_referral_premium_safe", { p_referrer: referrer_id, p_referee: referee_id });
     if (error) throw error;
 
     await logAdminAction(referrer_id, "apply_referral_premium", { referee_id });
