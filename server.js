@@ -530,6 +530,63 @@ app.get('/portfolio/:user_id', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+app.patch('/user/update-name', async (req, res) => {
+  try {
+    const { user_id, name } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    const { error } = await supabase
+      .from("users")
+      .update({ name })
+      .eq("id", user_id);
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Name updated" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+app.patch('/user/update-email', async (req, res) => {
+  try {
+    const { user_id, email } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    // Update Auth
+    const { error: authErr } = await supabase.auth.admin.updateUser(user_id, {
+      email
+    });
+    if (authErr) throw authErr;
+
+    // Update public.users
+    const { error } = await supabase
+      .from("users")
+      .update({ email })
+      .eq("id", user_id);
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Email updated" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+app.patch('/user/update-password', async (req, res) => {
+  try {
+    const { user_id, new_password } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    const { error } = await supabase.auth.admin.updateUser(user_id, {
+      password: new_password
+    });
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Password updated" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
 
 // =======================
 // START SERVER
