@@ -606,44 +606,87 @@ app.get('/portfolio/:user_id', async (req, res) => {
 // =======================
 app.patch('/user/update', async (req, res) => {
   try {
-    const { user_id, name, email, new_password } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    const token = req.headers.authorization?.replace("Bearer ", "");
+    if (!token) throw new Error("Missing access token");
 
-    const updates = {};
+    // 1️⃣ Get User Session From Token
+    const { data: sessionData, error: sessionError } =
+      await supabase.auth.getUser(token);
 
-    // Validate and prepare name update
-    if (name !== undefined) {
-      if (typeof name !== 'string' || name.trim() === '') throw new Error("Invalid name");
-      updates.name = name.trim();
-    }
+    if (sessionError || !sessionData?.user)
+      throw new Error("Invalid or expired session");
 
-    // Update public.users table
-    if (Object.keys(updates).length > 0) {
-      const { error: userErr } = await supabase
+    const user_id = sessionData.user.id;   // <--- AUTO FETCH USER ID
+
+    const { name, email, current_password, new_password } = req.body;
+
+    // ===============================
+    // 2️⃣ Update name in public.users
+    // ===============================
+    if (name) {
+      const { error: nameErr } = await supabase
         .from("users")
-        .update(updates)
+        .update({ name })
         .eq("id", user_id);
-      if (userErr) throw userErr;
+
+      if (nameErr) throw nameErr;
     }
 
-    // Update Auth (email & password) via Supabase v2 admin
-    if (email !== undefined || new_password !== undefined) {
-      // Supabase v2 admin update
-      const { data: adminUpdateData, error: adminUpdateErr } = await supabase.auth.admin.updateUserById(user_id, {
-        email: email?.trim(),
-        password: new_password
-      });
-      if (adminUpdateErr) throw adminUpdateErr;
+    // ======================================
+    // 3️⃣ Email change → requires password
+    // ======================================
+    if (email) {
+      if (!current_password)
+        throw new Error("Current password required to change email");
+
+      // Verify password
+      const { data: signInCheck, error: passErr } =
+        await supabase.auth.signInWithPassword({
+          email: sessionData.user.email,
+          password: current_password
+        });
+
+      if (passErr) throw new Error("Incorrect current password");
+
+      // Change email
+      const { error: emailErr } = await supabase.auth.updateUser(
+        { email }
+      );
+      if (emailErr) throw emailErr;
     }
 
-    await logAdminAction(user_id, "update_user", { name, email: email?.trim() ? true : undefined, password: new_password ? true : undefined });
+    // ======================================
+    // 4️⃣ Password change → also requires current password
+    // ======================================
+    if (new_password) {
+      if (!current_password)
+        throw new Error("Current password required to change password");
 
-    res.json({ success: true, message: "User updated successfully" });
+      const { data: signInCheck, error: passErr } =
+        await supabase.auth.signInWithPassword({
+          email: sessionData.user.email,
+          password: current_password
+        });
+
+      if (passErr) throw new Error("Incorrect current password");
+
+      const { error: newPassErr } =
+        await supabase.auth.updateUser({ password: new_password });
+
+      if (newPassErr) throw newPassErr;
+    }
+
+    res.json({
+      success: true,
+      message: "User updated successfully"
+    });
+
   } catch (err) {
     console.error("Update user error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // START SERVER
