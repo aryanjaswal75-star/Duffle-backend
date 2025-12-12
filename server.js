@@ -38,6 +38,74 @@ async function logAdminAction(actor, action, meta = {}) {
 // HEALTH CHECK
 // =======================
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
+// =======================
+// SIGNUP WITH EMAIL VERIFICATION
+// =======================
+app.post('/signup', async (req, res) => {
+  try {
+    const { email, name, password } = req.body;
+    if (!email || !password) throw new Error("Email and password are required");
+
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { name },
+        emailRedirectTo: "https://yourfrontend.com/verify-email" // 🔗 your frontend page to complete signup
+      }
+    });
+    if (error) throw error;
+
+    res.json({ success: true, message: "Verification email sent. Complete signup after verifying your email." });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+
+// =======================
+// COMPLETE SIGNUP AFTER EMAIL VERIFICATION
+// =======================
+app.post('/signup/complete', async (req, res) => {
+  try {
+    const { user_id, name } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    // Insert into public.users table
+    const { error: userErr } = await supabase
+      .from('users')
+      .upsert([{ id: user_id, name }], { onConflict: ['id'] });
+    if (userErr) throw userErr;
+
+    // Create wallet
+    const { error: walletErr } = await supabase
+      .from('wallets')
+      .upsert([{ user_id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+    if (walletErr) throw walletErr;
+
+    res.json({ success: true, message: "Signup complete. Wallet created.", user_id });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
+
+// =======================
+// FORGOT PASSWORD
+// =======================
+app.post('/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) throw new Error("Email is required");
+
+    const { data, error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: "https://yourfrontend.com/reset-password" // 🔗 your frontend page to reset password
+    });
+    if (error) throw error;
+
+    res.json({ success: true, message: "Password reset email sent" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message });
+  }
+});
 
 // =======================
 // USERS
