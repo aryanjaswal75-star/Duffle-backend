@@ -19,7 +19,9 @@ if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_KEY) {
 // =======================
 // Supabase Client
 // =======================
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, {
+  auth: { persistSession: false }
+});
 
 // =======================
 // Helper: Log admin actions
@@ -530,13 +532,13 @@ app.get('/portfolio/:user_id', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+
 // =======================
 // UPDATE USER (name, email, password)
 // =======================
 app.patch('/user/update', async (req, res) => {
   try {
     const { user_id, name, email, new_password } = req.body;
-
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
     const updates = {};
@@ -547,17 +549,7 @@ app.patch('/user/update', async (req, res) => {
       updates.name = name.trim();
     }
 
-    // Validate and prepare email update
-    if (email !== undefined) {
-      if (typeof email !== 'string' || email.trim() === '') throw new Error("Invalid email");
-    }
-
-    // Validate and prepare password update
-    if (new_password !== undefined) {
-      if (typeof new_password !== 'string' || new_password.length < 6) throw new Error("Invalid password (min 6 characters)");
-    }
-
-    // Update public.users table for name/email
+    // Update public.users table
     if (Object.keys(updates).length > 0) {
       const { error: userErr } = await supabase
         .from("users")
@@ -566,17 +558,17 @@ app.patch('/user/update', async (req, res) => {
       if (userErr) throw userErr;
     }
 
-    // Update Auth for email
-    if (email !== undefined) {
-      const { error: authEmailErr } = await supabase.auth.admin.updateUser(user_id, { email: email.trim() });
-      if (authEmailErr) throw authEmailErr;
+    // Update Auth (email & password) via Supabase v2 admin
+    if (email !== undefined || new_password !== undefined) {
+      // Supabase v2 admin update
+      const { data: adminUpdateData, error: adminUpdateErr } = await supabase.auth.admin.updateUserById(user_id, {
+        email: email?.trim(),
+        password: new_password
+      });
+      if (adminUpdateErr) throw adminUpdateErr;
     }
 
-    // Update Auth for password
-    if (new_password !== undefined) {
-      const { error: authPassErr } = await supabase.auth.admin.updateUser(user_id, { password: new_password });
-      if (authPassErr) throw authPassErr;
-    }
+    await logAdminAction(user_id, "update_user", { name, email: email?.trim() ? true : undefined, password: new_password ? true : undefined });
 
     res.json({ success: true, message: "User updated successfully" });
   } catch (err) {
@@ -584,7 +576,6 @@ app.patch('/user/update', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 // =======================
 // START SERVER
