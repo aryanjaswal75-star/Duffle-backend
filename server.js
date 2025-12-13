@@ -93,6 +93,18 @@ app.post('/signup/complete', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+app.post('/login', async (req, res) => {
+  const { email, password } = req.body;
+
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email,
+    password
+  });
+
+  if (error) return res.status(401).json({ success:false, error:error.message });
+
+  res.json({ success:true, session:data.session, user:data.user });
+});
 
 // ======================================================
 // FORGOT PASSWORD
