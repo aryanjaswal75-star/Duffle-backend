@@ -41,26 +41,51 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // =======================
 // SIGNUP WITH EMAIL VERIFICATION
 // =======================
-app.post('/signup', async (req, res) => {
+app.post('/auth/signup', async (req, res) => {
   try {
-    const { email, name, password } = req.body;
-    if (!email || !password) throw new Error("Email and password are required");
+    const { email, password, name } = req.body;
+    if (!email || !password || !name)
+      throw new Error("Email, password and name are required");
 
-    const { data, error } = await supabase.auth.signUp({
+    // Create auth user
+    const { data, error } = await supabase.auth.admin.createUser({
       email,
       password,
-      options: {
-        data: { name },
-        emailRedirectTo: "https://yourfrontend.com/verify-email" // 🔗 your frontend page to complete signup
-      }
+      email_confirm: true,
+      user_metadata: { name }
     });
     if (error) throw error;
 
-    res.json({ success: true, message: "Verification email sent. Complete signup after verifying your email." });
+    const user_id = data.user.id;
+
+    // Insert public user
+    await supabase.from('users').insert([{
+      id: user_id,
+      email,
+      name
+    }]);
+
+    // Create wallet
+    await supabase.from('wallets').insert([{
+      user_id,
+      currency: 'INR',
+      balance: 0
+    }]);
+
+    res.json({
+      success: true,
+      message: "Signup successful",
+      user_id
+    });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
   }
 });
+
 
 // =======================
 // COMPLETE SIGNUP AFTER EMAIL VERIFICATION
