@@ -51,6 +51,7 @@ app.post('/users', async (req, res) => {
     let { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
+      email_confirm: true,
       user_metadata: { name }
     });
 
@@ -174,33 +175,37 @@ app.post('/forgot-password', async (req, res) => {
 // =======================
 app.post('/reset-password', async (req, res) => {
   try {
-    const { access_token, new_password } = req.body;
+    const { access_token, refresh_token, new_password } = req.body;
 
     if (!access_token || !new_password) {
       throw new Error("Missing token or password");
     }
 
-    const supabaseUser = createClient(
+    const supabaseClient = createClient(
       process.env.SUPABASE_URL,
-      access_token
+      process.env.SUPABASE_ANON_KEY
     );
 
-    const { error } = await supabaseUser.auth.updateUser({
+    // 🔑 Set session from reset link
+    const { error: sessionErr } =
+      await supabaseClient.auth.setSession({
+        access_token,
+        refresh_token
+      });
+
+    if (sessionErr) throw sessionErr;
+
+    // 🔐 Update password
+    const { error } = await supabaseClient.auth.updateUser({
       password: new_password
     });
 
     if (error) throw error;
 
-    res.json({
-      success: true,
-      message: "Password reset successful"
-    });
+    res.json({ success: true, message: "Password reset successful" });
 
   } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
