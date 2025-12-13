@@ -708,7 +708,7 @@ app.get('/portfolio/:user_id', async (req, res) => {
 // =======================
 // UPDATE PROFILE (SECURE)
 // =======================
-app.post('/user/update-secure', async (req, res) => {
+app.post('/user/update-info-secure', async (req, res) => {
   try {
     const {
       user_id,
@@ -718,18 +718,18 @@ app.post('/user/update-secure', async (req, res) => {
       new_password
     } = req.body;
 
-    if (!user_id || !email || !current_password) {
-      throw new Error("user_id, email, and current_password are required");
+    if (!email || !current_password) {
+      throw new Error("email and current_password required");
     }
 
-    // 1️⃣ Re-authenticate user (VERIFY PASSWORD)
-    const userClient = createClient(
+    // 1️⃣ Verify current password
+    const verifyClient = createClient(
       process.env.SUPABASE_URL,
       process.env.SUPABASE_ANON_KEY
     );
 
     const { data: loginData, error: loginErr } =
-      await userClient.auth.signInWithPassword({
+      await verifyClient.auth.signInWithPassword({
         email,
         password: current_password
       });
@@ -738,45 +738,40 @@ app.post('/user/update-secure', async (req, res) => {
       throw new Error("Current password is incorrect");
     }
 
-    const accessToken = loginData.session.access_token;
-
     // 2️⃣ Authenticated client
     const authClient = createClient(
       process.env.SUPABASE_URL,
-      accessToken
+      loginData.session.access_token
     );
 
-    // 3️⃣ Update EMAIL / PASSWORD
-    if (email || new_password) {
-      const updatePayload = {};
-      if (email) updatePayload.email = email;
-      if (new_password) updatePayload.password = new_password;
-
-      const { error: authErr } =
-        await authClient.auth.updateUser(updatePayload);
-
-      if (authErr) throw authErr;
+    // 3️⃣ Update PASSWORD (NO VERIFICATION)
+    if (new_password) {
+      const { error } = await authClient.auth.updateUser({
+        password: new_password
+      });
+      if (error) throw error;
     }
 
-    // 4️⃣ Update NAME (public.users)
+    // 4️⃣ Update EMAIL (VERIFICATION IS FORCED BY SUPABASE)
+    if (email && email !== loginData.user.email) {
+      const { error } = await authClient.auth.updateUser({ email });
+      if (error) throw error;
+    }
+
+    // 5️⃣ Update NAME (NO AUTH ISSUES)
     if (name) {
-      const { error: nameErr } = await supabase
-        .from('users')
+      const { error } = await supabase
+        .from("users")
         .update({ name })
-        .eq('id', user_id);
+        .eq("id", user_id);
 
-      if (nameErr) throw nameErr;
+      if (error) throw error;
     }
-
-    await logAdminAction(user_id, "update_profile_secure", {
-      name,
-      email_changed: !!email,
-      password_changed: !!new_password
-    });
 
     res.json({
       success: true,
-      message: "Profile updated successfully"
+      message:
+        "Name/password updated immediately. Email change requires verification (Supabase rule)."
     });
 
   } catch (err) {
@@ -786,6 +781,7 @@ app.post('/user/update-secure', async (req, res) => {
     });
   }
 });
+
 
 // =======================
 // START SERVER
