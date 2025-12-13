@@ -602,48 +602,49 @@ app.get('/portfolio/:user_id', async (req, res) => {
 });
 
 // =======================
-// UPDATE USER (name, email, password)
+// UPDATE USER INFO WITH PASSWORD
 // =======================
-app.patch('/user/update', async (req, res) => {
+app.patch('/user/update/password', async (req, res) => {
   try {
-    const { user_id, name, email, new_password } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    const { email, current_password, new_password, name } = req.body;
+    if (!email || !current_password) throw new Error("Email and current password are required");
+    if (!new_password && !name) throw new Error("Nothing to update");
 
+    // Step 1: Verify current password by logging in
+    const { data: loginData, error: loginErr } = await supabase.auth.signInWithPassword({
+      email,
+      password: current_password
+    });
+    if (loginErr || !loginData?.user) throw new Error("Invalid email or password");
+
+    const user_id = loginData.user.id;
     const updates = {};
 
-    // Validate and prepare name update
-    if (name !== undefined) {
-      if (typeof name !== 'string' || name.trim() === '') throw new Error("Invalid name");
-      updates.name = name.trim();
-    }
-
-    // Update public.users table
+    // Step 2: Update name in public.users
+    if (name) updates.name = name.trim();
     if (Object.keys(updates).length > 0) {
-      const { error: userErr } = await supabase
-        .from("users")
-        .update(updates)
-        .eq("id", user_id);
+      const { error: userErr } = await supabase.from('users').update(updates).eq('id', user_id);
       if (userErr) throw userErr;
     }
 
-    // Update Auth (email & password) via Supabase v2 admin
-    if (email !== undefined || new_password !== undefined) {
-      // Supabase v2 admin update
-      const { data: adminUpdateData, error: adminUpdateErr } = await supabase.auth.admin.updateUserById(user_id, {
-        email: email?.trim(),
+    // Step 3: Update email/password in Supabase Auth
+    if (new_password || email) {
+      const { data: authUpdateData, error: authUpdateErr } = await supabase.auth.admin.updateUserById(user_id, {
+        email: email.trim(),
         password: new_password
       });
-      if (adminUpdateErr) throw adminUpdateErr;
+      if (authUpdateErr) throw authUpdateErr;
     }
 
-    await logAdminAction(user_id, "update_user", { name, email: email?.trim() ? true : undefined, password: new_password ? true : undefined });
+    await logAdminAction(user_id, "update_user_by_password", { name, password: new_password ? true : undefined });
 
-    res.json({ success: true, message: "User updated successfully" });
+    res.json({ success: true, message: "User info updated successfully" });
+
   } catch (err) {
-    console.error("Update user error:", err);
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({ success: false, error: err?.message });
   }
 });
+
 
 // =======================
 // START SERVER
