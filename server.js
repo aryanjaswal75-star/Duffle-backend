@@ -87,38 +87,6 @@ app.post('/signup/complete', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
-// =======================
-// LOGIN
-// =======================
-app.post('/login', async (req, res) => {
-  try {
-    const { email, password } = req.body;
-    if (!email || !password) throw new Error("Email and password are required");
-
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error || !data?.user) throw new Error("Invalid email or password");
-
-    // Fetch public user info
-    const { data: publicUser } = await supabase
-      .from('users')
-      .select('*')
-      .eq('id', data.user.id)
-      .maybeSingle();
-
-    res.json({
-      success: true,
-      user_id: data.user.id,
-      email: data.user.email,
-      name: publicUser?.name || null,
-      message: "Login successful"
-    });
-
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
-});
-
-
 
 // =======================
 // FORGOT PASSWORD
@@ -140,69 +108,61 @@ app.post('/forgot-password', async (req, res) => {
 });
 
 // =======================
-// CREATE USER (SAFE)
+// USERS
 // =======================
+// updated /users route (replace your existing one)
 app.post('/users', async (req, res) => {
   try {
-    const { email, name, password, referral_code_provided } = req.body;
+    const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    let authUser;
+    // Create the auth user first
+    let authUser = null;
+    let { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+      email,
+      password: password || Math.random().toString(36).slice(-12),
+      user_metadata: { name }
+    });
 
-    // 1️⃣ Try creating auth user
-    try {
-      const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
-        email,
-        password: password || Math.random().toString(36).slice(-12),
-        user_metadata: { name }
-      });
-
-      if (authErr) throw authErr;
-      authUser = createData.user;
-
-    } catch (err) {
-      // If email already exists, fetch existing user
-      if (err.message?.includes("already")) {
+    if (authErr) {
+      // If email already exists, fetch the existing auth user instead of failing
+      if (authErr.message && authErr.message.includes('already')) {
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
-        if (fetchErr || !existing?.users?.length) throw err;
+        if (fetchErr || !existing?.users?.length) throw authErr;
+
         authUser = existing.users[0];
       } else {
-        throw err;
+        throw authErr;
       }
+    } else {
+      authUser = createData.user;
     }
 
     const userId = authUser.id;
 
-    // 2️⃣ Insert or update public.users safely
-    const { error: userErr } = await supabase.from('users').upsert([{
-      id: userId,
-      email,
-      name,
-      referral_code_provided: referral_code_provided || null
-    }], { onConflict: ['id'] });
+    // Insert into public.users table
+    const { error: userErr } = await supabase
+      .from('users')
+      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
     if (userErr) throw userErr;
 
-    // 3️⃣ Ensure wallet exists safely
-    await supabase.from('wallets').upsert([{
-      user_id: userId,
-      currency: 'INR',
-      balance: 0
-    }], { onConflict: ['user_id', 'currency'] });
+    // Create wallet if not exists
+    const { error: walletErr } = await supabase
+      .from('wallets')
+      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
-    // 4️⃣ Safe: call trigger logic is already handled by DB (handle_new_user_safe)
-    // No need to manually apply referral/premium in server.js
+    if (walletErr) throw walletErr;
 
-    await logAdminAction(email, 'create_user', { id: userId, name, referral_code_provided: !!referral_code_provided });
+    await logAdminAction(email, 'create_user', { id: userId, name });
 
-    res.json({ success: true, message: 'User created/updated safely', user_id: userId });
+    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
 
   } catch (err) {
     console.error('Create user error:', err);
-    res.status(400).json({ success: false, error: err?.message || "Database error creating new user" });
+    res.status(400).json({ success: false, error: err?.message || err });
   }
 });
-
 // =======================
 // TRADES LOG
 // =======================
@@ -642,49 +602,48 @@ app.get('/portfolio/:user_id', async (req, res) => {
 });
 
 // =======================
-// UPDATE USER INFO WITH PASSWORD
+// UPDATE USER (name, email, password)
 // =======================
-app.patch('/user/update/password', async (req, res) => {
+app.patch('/user/update', async (req, res) => {
   try {
-    const { email, current_password, new_password, name } = req.body;
-    if (!email || !current_password) throw new Error("Email and current password are required");
-    if (!new_password && !name) throw new Error("Nothing to update");
+    const { user_id, name, email, new_password } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // Step 1: Verify current password by logging in
-    const { data: loginData, error: loginErr } = await supabase.auth.signInWithPassword({
-      email,
-      password: current_password
-    });
-    if (loginErr || !loginData?.user) throw new Error("Invalid email or password");
-
-    const user_id = loginData.user.id;
     const updates = {};
 
-    // Step 2: Update name in public.users
-    if (name) updates.name = name.trim();
+    // Validate and prepare name update
+    if (name !== undefined) {
+      if (typeof name !== 'string' || name.trim() === '') throw new Error("Invalid name");
+      updates.name = name.trim();
+    }
+
+    // Update public.users table
     if (Object.keys(updates).length > 0) {
-      const { error: userErr } = await supabase.from('users').update(updates).eq('id', user_id);
+      const { error: userErr } = await supabase
+        .from("users")
+        .update(updates)
+        .eq("id", user_id);
       if (userErr) throw userErr;
     }
 
-    // Step 3: Update email/password in Supabase Auth
-    if (new_password || email) {
-      const { data: authUpdateData, error: authUpdateErr } = await supabase.auth.admin.updateUserById(user_id, {
-        email: email.trim(),
+    // Update Auth (email & password) via Supabase v2 admin
+    if (email !== undefined || new_password !== undefined) {
+      // Supabase v2 admin update
+      const { data: adminUpdateData, error: adminUpdateErr } = await supabase.auth.admin.updateUserById(user_id, {
+        email: email?.trim(),
         password: new_password
       });
-      if (authUpdateErr) throw authUpdateErr;
+      if (adminUpdateErr) throw adminUpdateErr;
     }
 
-    await logAdminAction(user_id, "update_user_by_password", { name, password: new_password ? true : undefined });
+    await logAdminAction(user_id, "update_user", { name, email: email?.trim() ? true : undefined, password: new_password ? true : undefined });
 
-    res.json({ success: true, message: "User info updated successfully" });
-
+    res.json({ success: true, message: "User updated successfully" });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    console.error("Update user error:", err);
+    res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 // =======================
 // START SERVER
