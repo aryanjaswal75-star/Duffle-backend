@@ -39,51 +39,10 @@ async function logAdminAction(actor, action, meta = {}) {
 // HEALTH CHECK
 // =======================
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
-// =======================
-// SIGNUP
-// =======================
-app.post('/auth/signup', async (req, res) => {
-  try {
-    const { name, email, password, confirm_password } = req.body;
-    if (!name || !email || !password || !confirm_password) throw new Error("All fields required");
-    if (password !== confirm_password) throw new Error("Passwords do not match");
-
-    const { data: existingUser } = await supabase.from('users').select('*').eq('email', email).single();
-    if (existingUser) throw new Error("Email already registered");
-
-    const userId = uuidv4();
-    await supabase.from('users').insert([{ id: userId, name, email, password, is_verified: false }]);
-
-    // Generate verification token
-    const token = uuidv4();
-    const expiresAt = new Date(Date.now() + 24*60*60*1000); // 24h
-    await supabase.from('user_verifications').insert([{ user_id: userId, token, expires_at: expiresAt }]);
-
-    // Send verification email
-    await sendEmail(email, 'Verify Your Account', `Click here to verify: ${process.env.FRONTEND_URL}/verify/${token}`);
-
-    res.json({ success: true, message: "Signup successful, please verify your email" });
-
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-
-// Verification endpoint
-app.get('/auth/verify/:token', async (req, res) => {
-  try {
-    const { token } = req.params;
-    const { data: record } = await supabase.from('user_verifications').select('*').eq('token', token).single();
-    if (!record || new Date(record.expires_at) < new Date()) throw new Error("Invalid or expired link");
-
-    await supabase.from('users').update({ is_verified: true }).eq('id', record.user_id);
-    await supabase.from('user_verifications').delete().eq('id', record.id);
-
-    res.send("✅ Email verified successfully!");
-  } catch (err) {
-    res.status(400).send(err.message);
-  }
-});
+{
+    "success": false,
+    "error": "Database error creating new user"
+}
 // =======================
 // LOGIN
 // =======================
