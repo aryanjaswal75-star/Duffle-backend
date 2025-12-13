@@ -112,6 +112,43 @@ app.post('/signup/complete', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+app.post('/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    if (!email || !password)
+      throw new Error("Email and password required");
+
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password
+    });
+
+    if (error) throw error;
+
+    const user = data.user;
+    const session = data.session;
+
+    // Get public profile
+    const { data: profile } = await supabase
+      .from('users')
+      .select('id, name, email')
+      .eq('id', user.id)
+      .single();
+
+    res.json({
+      success: true,
+      access_token: session.access_token,
+      refresh_token: session.refresh_token,
+      user: profile
+    });
+
+  } catch (err) {
+    res.status(401).json({
+      success: false,
+      error: err.message
+    });
+  }
+});
 
 // =======================
 // FORGOT PASSWORD
