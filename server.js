@@ -142,50 +142,57 @@ app.post('/users', async (req, res) => {
     const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    // Create the auth user first
-    let authUser = null;
-    let { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+    let authUser;
+
+    // 1️⃣ Try to create Auth user
+    const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
       user_metadata: { name }
     });
 
     if (authErr) {
-      // If email already exists, fetch the existing auth user instead of failing
-      if (authErr.message && authErr.message.includes('already')) {
+      if (authErr.message.includes('already')) {
+        // If user already exists, fetch it
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
         if (fetchErr || !existing?.users?.length) throw authErr;
-
         authUser = existing.users[0];
 
-        // 🔹 Update password for existing user
+        // Update password if provided
         if (password) {
           await supabase.auth.admin.updateUserById(authUser.id, { password });
         }
       } else {
         throw authErr;
       }
-
     } else {
       authUser = createData.user;
     }
 
     const userId = authUser.id;
 
-    // Insert into public.users table
+    // 2️⃣ Insert or update public.users
     const { error: userErr } = await supabase
       .from('users')
-      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
-
+      .upsert([{ id: userId, email, name }], { onConflict: ['id', 'email'] }); // conflict on both id & email
     if (userErr) throw userErr;
 
-    // Create wallet if not exists
-    const { error: walletErr } = await supabase
+    // 3️⃣ Create wallet if not exists
+    const { data: existingWallet } = await supabase
       .from('wallets')
-      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+      .select('*')
+      .eq('user_id', userId)
+      .eq('currency', 'INR')
+      .maybeSingle();
 
-    if (walletErr) throw walletErr;
+    if (!existingWallet) {
+      const { error: walletErr } = await supabase
+        .from('wallets')
+        .insert([{ user_id: userId, currency: 'INR', balance: 0 }]);
+      if (walletErr) throw walletErr;
+    }
 
+    // 4️⃣ Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
     res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
@@ -195,6 +202,7 @@ app.post('/users', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message || err });
   }
 });
+
 // =======================
 // TRADES LOG
 // =======================
