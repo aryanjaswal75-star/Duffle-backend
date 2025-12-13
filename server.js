@@ -4,6 +4,7 @@ import express from 'express';
 import cors from 'cors';
 import { createClient } from '@supabase/supabase-js';
 import { v4 as uuidv4, validate as uuidValidate } from 'uuid';
+import nodemailer from 'nodemailer';
 
 const app = express();
 app.use(express.json());
@@ -44,40 +45,45 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 app.post('/auth/signup', async (req, res) => {
   try {
     const { name, email, password, confirm_password } = req.body;
-    if (!name || !email || !password || !confirm_password)
-      throw new Error("All fields are required");
-
+    if (!name || !email || !password || !confirm_password) throw new Error("All fields required");
     if (password !== confirm_password) throw new Error("Passwords do not match");
 
-    // Check if email already exists in Auth
-    const { data: existingUsers } = await supabase.auth.admin.listUsers({ search: email });
-    if (existingUsers.users.length > 0) throw new Error("Email already registered");
+    const { data: existingUser } = await supabase.from('users').select('*').eq('email', email).single();
+    if (existingUser) throw new Error("Email already registered");
 
-    // 1️⃣ Create Auth user
-    const { data: authData, error: authErr } = await supabase.auth.admin.createUser({
-      email,
-      password,
-      user_metadata: { name },
-      email_confirm: true
-    });
-    if (authErr) throw authErr;
+    const userId = uuidv4();
+    await supabase.from('users').insert([{ id: userId, name, email, password, is_verified: false }]);
 
-    const userId = authData.user.id;
+    // Generate verification token
+    const token = uuidv4();
+    const expiresAt = new Date(Date.now() + 24*60*60*1000); // 24h
+    await supabase.from('user_verifications').insert([{ user_id: userId, token, expires_at: expiresAt }]);
 
-    // 2️⃣ Insert into public.users
-    const { error: userErr } = await supabase.from('users').insert([{ id: userId, name, email }]);
-    if (userErr) throw userErr;
+    // Send verification email
+    await sendEmail(email, 'Verify Your Account', `Click here to verify: ${process.env.FRONTEND_URL}/verify/${token}`);
 
-    // 3️⃣ Create wallet
-    const { error: walletErr } = await supabase.from('wallets').insert([{ user_id: userId, currency: 'INR', balance: 0 }]);
-    if (walletErr) throw walletErr;
+    res.json({ success: true, message: "Signup successful, please verify your email" });
 
-    res.json({ success: true, message: "Signup successful. Please verify your email.", user_id: userId });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
+// Verification endpoint
+app.get('/auth/verify/:token', async (req, res) => {
+  try {
+    const { token } = req.params;
+    const { data: record } = await supabase.from('user_verifications').select('*').eq('token', token).single();
+    if (!record || new Date(record.expires_at) < new Date()) throw new Error("Invalid or expired link");
+
+    await supabase.from('users').update({ is_verified: true }).eq('id', record.user_id);
+    await supabase.from('user_verifications').delete().eq('id', record.id);
+
+    res.send("✅ Email verified successfully!");
+  } catch (err) {
+    res.status(400).send(err.message);
+  }
+});
 // =======================
 // LOGIN
 // =======================
@@ -86,44 +92,65 @@ app.post('/auth/login', async (req, res) => {
     const { email, password } = req.body;
     if (!email || !password) throw new Error("Email and password are required");
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw new Error("Invalid email or password");
+    // Fetch user from Supabase
+    const { data: user } = await supabase.from('users').select('*').eq('email', email).single();
+    if (!user) throw new Error("Invalid email or password");
 
-    const { user, session } = data;
+    // Compare password (if using bcrypt)
+    const isValid = await bcrypt.compare(password, user.password);
+    if (!isValid) throw new Error("Invalid email or password");
 
-    // Get public profile
-    const { data: profile, error: profileErr } = await supabase.from('users').select('id, name, email').eq('id', user.id).single();
-    if (profileErr) throw profileErr;
-
+    // Login succeeds regardless of is_verified
     res.json({
       success: true,
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
-      user: profile
+      user: { id: user.id, name: user.name, email: user.email }
     });
+
   } catch (err) {
     res.status(401).json({ success: false, error: err.message });
   }
 });
 
-// =======================
-// FORGOT PASSWORD
-// =======================
+// Request password reset
 app.post('/auth/forgot-password', async (req, res) => {
   try {
     const { email } = req.body;
-    if (!email) throw new Error("Email required");
+    const { data: user } = await supabase.from('users').select('*').eq('email', email).single();
+    if (!user) throw new Error("Email not found");
 
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: "https://yourfrontend.com/reset-password"
-    });
-    if (error) throw error;
+    const token = uuidv4();
+    const expiresAt = new Date(Date.now() + 1*60*60*1000); // 1h
+    await supabase.from('password_resets').insert([{ user_id: user.id, token, expires_at: expiresAt }]);
 
-    res.json({ success: true, message: "Password reset link sent to email." });
+    await sendEmail(email, 'Reset Your Password', `Click here to reset: ${process.env.FRONTEND_URL}/reset-password/${token}`);
+    res.json({ success: true, message: "Password reset link sent to your email" });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
+// Reset password endpoint
+app.post('/auth/reset-password/:token', async (req, res) => {
+  try {
+    const { token } = req.params;
+    const { new_password } = req.body;
+
+    const { data: record } = await supabase.from('password_resets')
+      .select('*')
+      .eq('token', token)
+      .eq('used', false)
+      .single();
+    if (!record || new Date(record.expires_at) < new Date()) throw new Error("Invalid or expired link");
+
+    await supabase.from('users').update({ password: new_password }).eq('id', record.user_id);
+    await supabase.from('password_resets').update({ used: true }).eq('id', record.id);
+
+    res.json({ success: true, message: "Password reset successfully" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 
 // =======================
 // UPDATE USER
