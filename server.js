@@ -128,43 +128,53 @@ app.post('/auth/forgot-password', async (req, res) => {
 // =======================
 // UPDATE USER
 // =======================
-app.patch('/user/update', async (req, res) => {
+app.patch('/auth/update', async (req, res) => {
   try {
     const { email, current_password, name, new_email, new_password } = req.body;
+
     if (!email || !current_password) throw new Error("Email and current password are required");
 
-    // Verify credentials
-    const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({
+    // 1️⃣ Login user to verify current password
+    const { data: loginData, error: loginErr } = await supabase.auth.signInWithPassword({
       email,
       password: current_password
     });
-    if (authErr || !authData.user) throw new Error("Incorrect email or password");
+    if (loginErr) throw new Error("Invalid email or password");
 
-    const user_id = authData.user.id;
+    const user = loginData.user;
+    const user_id = user.id;
 
-    // Update name
+    // 2️⃣ Update name
     if (name) {
-      await supabase.from('users').update({ name }).eq('id', user_id);
+      const { error: nameErr } = await supabase.from('users').update({ name }).eq('id', user_id);
+      if (nameErr) throw nameErr;
+
       await supabase.auth.updateUser({ data: { name } });
     }
 
-    // Update email
+    // 3️⃣ Update email
     if (new_email) {
-      await supabase.auth.updateUser({ email: new_email });
-      await supabase.from('users').update({ email: new_email }).eq('id', user_id);
+      // Update email in Auth
+      const { error: emailErr } = await supabase.auth.updateUser({ email: new_email });
+      if (emailErr) throw emailErr;
+
+      // Update email in public.users
+      const { error: userEmailErr } = await supabase.from('users').update({ email: new_email }).eq('id', user_id);
+      if (userEmailErr) throw userEmailErr;
     }
 
-    // Update password
+    // 4️⃣ Update password
     if (new_password) {
-      await supabase.auth.updateUser({ password: new_password });
+      const { error: pwErr } = await supabase.auth.updateUser({ password: new_password });
+      if (pwErr) throw pwErr;
     }
 
     res.json({ success: true, message: "User updated successfully", user_id });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 // =======================
 // USERS
