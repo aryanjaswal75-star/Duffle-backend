@@ -157,9 +157,15 @@ app.post('/users', async (req, res) => {
         if (fetchErr || !existing?.users?.length) throw authErr;
 
         authUser = existing.users[0];
+
+        // 🔹 Update password for existing user
+        if (password) {
+          await supabase.auth.admin.updateUserById(authUser.id, { password });
+        }
       } else {
         throw authErr;
       }
+
     } else {
       authUser = createData.user;
     }
