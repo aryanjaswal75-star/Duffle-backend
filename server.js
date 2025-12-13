@@ -143,6 +143,10 @@ app.post('/forgot-password', async (req, res) => {
 // USERS
 // =======================
 // updated /users route (replace your existing one)
+// =======================
+// USERS
+// =======================
+// updated /users route (replace your existing one)
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
@@ -195,9 +199,6 @@ app.post('/users', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message || err });
   }
 });
-
-
-
 
 // =======================
 // TRADES LOG
