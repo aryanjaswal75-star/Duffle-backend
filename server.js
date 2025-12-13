@@ -672,108 +672,76 @@ app.patch('/user/update', async (req, res) => {
     if (!token) throw new Error("Missing access token");
 
     // 1️⃣ Get user from token
-    const { data: sessionData, error: sessionErr } =
-      await supabase.auth.getUser(token);
-
-    if (sessionErr || !sessionData?.user)
-      throw new Error("Invalid or expired session");
+    const { data: sessionData, error: sessionErr } = await supabase.auth.getUser(token);
+    if (sessionErr || !sessionData?.user) throw new Error("Invalid or expired session");
 
     const user = sessionData.user;
     const user_id = user.id;
 
-    const {
-      name,
-      email,
-      current_password,
-      new_password
-    } = req.body;
+    const { name, email, new_password, current_password } = req.body;
 
     // ---------------------------
-    // 2️⃣ Update name in database
+    // 2️⃣ Update name
     // ---------------------------
     if (name) {
       const { error: nameErr } = await supabase
         .from("users")
         .update({ name })
         .eq("id", user_id);
-
       if (nameErr) throw nameErr;
 
-      // also update metadata
-      await supabase.auth.updateUser({
-        data: { name }
-      });
+      await supabase.auth.updateUser({ data: { name } });
     }
 
     // -------------------------------------------
-    // 3️⃣ EMAIL CHANGE → needs current_password
+    // 3️⃣ Update email (requires current_password)
     // -------------------------------------------
     if (email) {
-      if (!current_password)
-        throw new Error("Current password required to change email");
+      if (!current_password) throw new Error("Current password required to change email");
 
-      // verify current password
-      const { error: passErr } =
-        await supabase.auth.signInWithPassword({
-          email: user.email,
-          password: current_password
-        });
-
-      if (passErr) throw new Error("Incorrect current password");
-
-      // update email (no verification required)
-      const { error: emailErr } = await supabase.auth.updateUser({
-        email
+      // Verify current password
+      const { error: verifyErr } = await supabase.auth.signInWithPassword({
+        email: user.email,
+        password: current_password
       });
+      if (verifyErr) throw new Error("Incorrect current password");
+
+      // Update email in Auth
+      const { error: emailErr } = await supabase.auth.updateUser({ email });
       if (emailErr) throw emailErr;
 
-      // update public.users table
+      // Update email in public.users
       const { error: userEmailErr } = await supabase
         .from("users")
         .update({ email })
         .eq("id", user_id);
-
       if (userEmailErr) throw userEmailErr;
     }
 
     // ------------------------------------------
-    // 4️⃣ PASSWORD CHANGE (requires current_password)
+    // 4️⃣ Update password (requires current_password)
     // ------------------------------------------
     if (new_password) {
-      if (!current_password)
-        throw new Error("Current password required to change password");
+      if (!current_password) throw new Error("Current password required to change password");
 
-      // verify old password
-      const { error: passErr } =
-        await supabase.auth.signInWithPassword({
-          email: user.email,
-          password: current_password
-        });
-
-      if (passErr) throw new Error("Incorrect current password");
-
-      // update password
-      const { error: pwErr } = await supabase.auth.updateUser({
-        password: new_password
+      // Verify current password
+      const { error: verifyPassErr } = await supabase.auth.signInWithPassword({
+        email: user.email,
+        password: current_password
       });
+      if (verifyPassErr) throw new Error("Incorrect current password");
 
+      // Update password
+      const { error: pwErr } = await supabase.auth.updateUser({ password: new_password });
       if (pwErr) throw pwErr;
     }
 
-    res.json({
-      success: true,
-      message: "User updated successfully",
-      user_id
-    });
+    res.json({ success: true, message: "User updated successfully", user_id });
 
   } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err?.message
-    });
+    res.status(400).json({ success: false, error: err?.message });
   }
 });
-
 
 
 // =======================
