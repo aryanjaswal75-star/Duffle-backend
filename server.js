@@ -174,37 +174,42 @@ app.post('/forgot-password', async (req, res) => {
 // =======================
 app.post('/reset-password', async (req, res) => {
   try {
-    const { access_token, refresh_token, new_password } = req.body;
+    const { access_token, new_password } = req.body;
 
     if (!access_token || !new_password) {
-      throw new Error("Missing token or password");
+      throw new Error("access_token and new_password required");
     }
 
-    const supabaseClient = createClient(
+    // Create client using ANON KEY
+    const client = createClient(
       process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY
+      process.env.SUPABASE_ANON_KEY,
+      {
+        global: {
+          headers: {
+            Authorization: `Bearer ${access_token}`
+          }
+        }
+      }
     );
 
-    // 🔑 Set session from reset link
-    const { error: sessionErr } =
-      await supabaseClient.auth.setSession({
-        access_token,
-        refresh_token
-      });
-
-    if (sessionErr) throw sessionErr;
-
-    // 🔐 Update password
-    const { error } = await supabaseClient.auth.updateUser({
+    // Update password
+    const { error } = await client.auth.updateUser({
       password: new_password
     });
 
     if (error) throw error;
 
-    res.json({ success: true, message: "Password reset successful" });
+    res.json({
+      success: true,
+      message: "Password reset successful"
+    });
 
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
