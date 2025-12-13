@@ -95,17 +95,29 @@ app.post('/login', async (req, res) => {
     const { email, password } = req.body;
     if (!email || !password) throw new Error("Email and password are required");
 
-    // Supabase sign in
+    // Supabase Auth login
     const { data, error } = await supabase.auth.signInWithPassword({
       email,
       password
     });
-    if (error || !data?.user) throw new Error("Invalid email or password");
+
+    if (error) throw new Error("Invalid email or password");
+    if (!data?.user) throw new Error("User not found");
+
+    // Optional: fetch public user data
+    const { data: publicUser, error: userErr } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', data.user.id)
+      .maybeSingle();
+
+    if (userErr) throw userErr;
 
     res.json({
       success: true,
       user_id: data.user.id,
       email: data.user.email,
+      name: publicUser?.name || null,
       message: "Login successful"
     });
 
@@ -113,6 +125,7 @@ app.post('/login', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+
 
 // =======================
 // FORGOT PASSWORD
