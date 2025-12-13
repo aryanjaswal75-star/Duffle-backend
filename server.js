@@ -44,6 +44,77 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
     "error": "Database error creating new user"
 }
 // =======================
+// SIGNUP / CREATE USER
+// =======================
+app.post('/auth/signup', async (req, res) => {
+  try {
+    const { name, email, password, confirm_password } = req.body;
+
+    // 1️⃣ Basic validation
+    if (!name || !email || !password || !confirm_password)
+      return res.status(400).json({ success: false, error: "All fields are required" });
+
+    if (password !== confirm_password)
+      return res.status(400).json({ success: false, error: "Passwords do not match" });
+
+    // 2️⃣ Check if user already exists
+    const { data: existingUser, error: checkErr } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', email)
+      .single();
+
+    if (checkErr && checkErr.code !== 'PGRST116') {
+      console.error("Supabase check error:", checkErr);
+      return res.status(500).json({ success: false, error: "Database error checking user" });
+    }
+
+    if (existingUser)
+      return res.status(400).json({ success: false, error: "Email already registered" });
+
+    // 3️⃣ Create Auth user
+    const { data: authData, error: authErr } = await supabase.auth.admin.createUser({
+      email,
+      password,
+      user_metadata: { name }
+    });
+
+    if (authErr) {
+      console.error("Supabase Auth Error:", authErr);
+      return res.status(500).json({ success: false, error: authErr.message || "Error creating auth user" });
+    }
+
+    const userId = authData.user.id;
+
+    // 4️⃣ Insert into public.users table
+    const { error: userErr } = await supabase
+      .from('users')
+      .insert([{ id: userId, name, email, is_verified: false }]);
+
+    if (userErr) {
+      console.error("Supabase users table error:", userErr);
+      return res.status(500).json({ success: false, error: "Database error creating new user" });
+    }
+
+    // 5️⃣ Create wallet
+    const { error: walletErr } = await supabase
+      .from('wallets')
+      .insert([{ user_id: userId, currency: 'INR', balance: 0 }]);
+
+    if (walletErr) {
+      console.error("Supabase wallets error:", walletErr);
+      return res.status(500).json({ success: false, error: "Database error creating wallet" });
+    }
+
+    res.json({ success: true, message: "User created successfully", user_id: userId });
+
+  } catch (err) {
+    console.error("Signup endpoint error:", err);
+    res.status(500).json({ success: false, error: err.message || err });
+  }
+});
+
+// =======================
 // LOGIN
 // =======================
 app.post('/auth/login', async (req, res) => {
