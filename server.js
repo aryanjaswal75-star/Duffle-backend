@@ -94,6 +94,185 @@ app.post('/users', async (req, res) => {
   }
 });
 // =======================
+// SIGNUP COMPLETE
+// =======================
+app.post('/signup-complete', async (req, res) => {
+  try {
+    const { user_id, name, password } = req.body;
+
+    if (!user_id || !uuidValidate(user_id)) {
+      throw new Error("Invalid user_id");
+    }
+
+    // 1️⃣ Update password (optional)
+    if (password) {
+      const { error: passErr } = await supabase.auth.admin.updateUserById(
+        user_id,
+        { password }
+      );
+      if (passErr) throw passErr;
+    }
+
+    // 2️⃣ Update public.users
+    const { error: userErr } = await supabase
+      .from('users')
+      .upsert([{ id: user_id, name }], { onConflict: ['id'] });
+
+    if (userErr) throw userErr;
+
+    // 3️⃣ Ensure wallet exists
+    await supabase
+      .from('wallets')
+      .upsert(
+        [{ user_id, currency: 'INR', balance: 0 }],
+        { onConflict: ['user_id', 'currency'] }
+      );
+
+    await logAdminAction(user_id, "signup_complete", { name });
+
+    res.json({
+      success: true,
+      message: "Signup completed successfully",
+      user_id
+    });
+
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
+  }
+});
+// =======================
+// FORGOT PASSWORD
+// =======================
+app.post('/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email) throw new Error("Email required");
+
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${process.env.FRONTEND_URL}/reset-password`
+    });
+
+    if (error) throw error;
+
+    res.json({
+      success: true,
+      message: "Password reset link sent"
+    });
+
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
+  }
+});
+// =======================
+// RESET PASSWORD (FROM LINK)
+// =======================
+app.post('/reset-password', async (req, res) => {
+  try {
+    const { access_token, refresh_token, new_password } = req.body;
+
+    if (!access_token || !new_password) {
+      throw new Error("Missing token or password");
+    }
+
+    const supabaseClient = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_ANON_KEY
+    );
+
+    // 🔑 Set session from reset link
+    const { error: sessionErr } =
+      await supabaseClient.auth.setSession({
+        access_token,
+        refresh_token
+      });
+
+    if (sessionErr) throw sessionErr;
+
+    // 🔐 Update password
+    const { error } = await supabaseClient.auth.updateUser({
+      password: new_password
+    });
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Password reset successful" });
+
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// =======================
+// LOGIN (EMAIL + PASSWORD)
+// =======================
+app.post('/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      throw new Error("Email and password are required");
+    }
+
+    // 1️⃣ Authenticate user
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email,
+      password
+    });
+
+    if (error) throw error;
+
+    const user = data.user;
+    const session = data.session;
+
+    if (!user || !session) {
+      throw new Error("Login failed");
+    }
+
+    // 2️⃣ Fetch user profile from public.users
+    const { data: profile, error: profileErr } = await supabase
+      .from('users')
+      .select('*')
+      .eq('id', user.id)
+      .single();
+
+    if (profileErr) throw profileErr;
+
+    // 3️⃣ Fetch wallet
+    const { data: wallets } = await supabase
+      .from('wallets')
+      .select('*')
+      .eq('user_id', user.id);
+
+    res.json({
+      success: true,
+      message: "Login successful",
+      user: {
+        id: user.id,
+        email: user.email,
+        name: profile.name,
+        is_premium: profile.is_premium,
+        premium_expiry: profile.premium_expiry
+      },
+      wallets,
+      access_token: session.access_token,
+      refresh_token: session.refresh_token
+    });
+
+  } catch (err) {
+    res.status(401).json({
+      success: false,
+      error: err.message
+    });
+  }
+});
+
+// =======================
 // TRADES LOG
 // =======================
 app.get('/trades/:user_id', async (req, res) => {
@@ -530,6 +709,83 @@ app.get('/portfolio/:user_id', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+// =======================
+// UPDATE PROFILE (SECURE)
+// =======================
+app.post('/user/update-info-secure', async (req, res) => {
+  try {
+    const {
+      user_id,
+      email,
+      name,
+      current_password,
+      new_password
+    } = req.body;
+
+    if (!email || !current_password) {
+      throw new Error("email and current_password required");
+    }
+
+    // 1️⃣ Verify current password
+    const verifyClient = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_ANON_KEY
+    );
+
+    const { data: loginData, error: loginErr } =
+      await verifyClient.auth.signInWithPassword({
+        email,
+        password: current_password
+      });
+
+    if (loginErr || !loginData?.session) {
+      throw new Error("Current password is incorrect");
+    }
+
+    // 2️⃣ Authenticated client
+    const authClient = createClient(
+      process.env.SUPABASE_URL,
+      loginData.session.access_token
+    );
+
+    // 3️⃣ Update PASSWORD (NO VERIFICATION)
+    if (new_password) {
+      const { error } = await authClient.auth.updateUser({
+        password: new_password
+      });
+      if (error) throw error;
+    }
+
+    // 4️⃣ Update EMAIL (VERIFICATION IS FORCED BY SUPABASE)
+    if (email && email !== loginData.user.email) {
+      const { error } = await authClient.auth.updateUser({ email });
+      if (error) throw error;
+    }
+
+    // 5️⃣ Update NAME (NO AUTH ISSUES)
+    if (name) {
+      const { error } = await supabase
+        .from("users")
+        .update({ name })
+        .eq("id", user_id);
+
+      if (error) throw error;
+    }
+
+    res.json({
+      success: true,
+      message:
+        "Name/password updated immediately. Email change requires verification (Supabase rule)."
+    });
+
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
+  }
+});
+
 
 // =======================
 // START SERVER
