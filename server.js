@@ -143,35 +143,26 @@ app.post('/forgot-password', async (req, res) => {
 // USERS
 // =======================
 // updated /users route (replace your existing one)
-// =======================
-// USERS (robust create/update)
-// =======================
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
+    // Create the auth user first
     let authUser = null;
-
-    // 1️⃣ Try to create Auth user
-    const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+    let { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
       user_metadata: { name }
     });
 
     if (authErr) {
-      // 2️⃣ If user already exists, fetch existing auth user
-      if (authErr.message?.includes('already')) {
+      // If email already exists, fetch the existing auth user instead of failing
+      if (authErr.message && authErr.message.includes('already')) {
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
         if (fetchErr || !existing?.users?.length) throw authErr;
-        authUser = existing.users[0];
 
-        // 🔹 Update password if provided
-        if (password) {
-          const { error: updatePwdErr } = await supabase.auth.admin.updateUserById(authUser.id, { password });
-          if (updatePwdErr) console.warn("⚠️ Could not update password:", updatePwdErr.message);
-        }
+        authUser = existing.users[0];
       } else {
         throw authErr;
       }
@@ -181,34 +172,30 @@ app.post('/users', async (req, res) => {
 
     const userId = authUser.id;
 
-    // 3️⃣ Upsert into public.users
+    // Insert into public.users table
     const { error: userErr } = await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
-    if (userErr) {
-      console.warn("⚠️ USERS TABLE UPSET ERROR (ignored if conflict):", userErr.message);
-    }
+    if (userErr) throw userErr;
 
-    // 4️⃣ Upsert wallet
+    // Create wallet if not exists
     const { error: walletErr } = await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
-    if (walletErr) {
-      console.warn("⚠️ WALLET TABLE UPSET ERROR (ignored if conflict):", walletErr.message);
-    }
+    if (walletErr) throw walletErr;
 
-    // 5️⃣ Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    res.json({ success: true, message: 'Auth user + public user + wallet ensured', user_id: userId });
+    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
 
   } catch (err) {
     console.error('Create user error:', err);
     res.status(400).json({ success: false, error: err?.message || err });
   }
 });
+
 
 
 // =======================
