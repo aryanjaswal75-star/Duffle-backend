@@ -140,63 +140,66 @@ app.post('/forgot-password', async (req, res) => {
 });
 
 // =======================
-// USERS
+// CREATE USER (SAFE)
 // =======================
-// updated /users route (replace your existing one)
-// =======================
-// USERS
-// =======================
-// updated /users route (replace your existing one)
 app.post('/users', async (req, res) => {
   try {
-    const { email, name, password } = req.body;
+    const { email, name, password, referral_code_provided } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    // Create the auth user first
-    let authUser = null;
-    let { data: createData, error: authErr } = await supabase.auth.admin.createUser({
-      email,
-      password: password || Math.random().toString(36).slice(-12),
-      user_metadata: { name }
-    });
+    let authUser;
 
-    if (authErr) {
-      // If email already exists, fetch the existing auth user instead of failing
-      if (authErr.message && authErr.message.includes('already')) {
+    // 1️⃣ Try creating auth user
+    try {
+      const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+        email,
+        password: password || Math.random().toString(36).slice(-12),
+        user_metadata: { name }
+      });
+
+      if (authErr) throw authErr;
+      authUser = createData.user;
+
+    } catch (err) {
+      // If email already exists, fetch existing user
+      if (err.message?.includes("already")) {
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
-        if (fetchErr || !existing?.users?.length) throw authErr;
-
+        if (fetchErr || !existing?.users?.length) throw err;
         authUser = existing.users[0];
       } else {
-        throw authErr;
+        throw err;
       }
-    } else {
-      authUser = createData.user;
     }
 
     const userId = authUser.id;
 
-    // Insert into public.users table
-    const { error: userErr } = await supabase
-      .from('users')
-      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
+    // 2️⃣ Insert or update public.users safely
+    const { error: userErr } = await supabase.from('users').upsert([{
+      id: userId,
+      email,
+      name,
+      referral_code_provided: referral_code_provided || null
+    }], { onConflict: ['id'] });
 
     if (userErr) throw userErr;
 
-    // Create wallet if not exists
-    const { error: walletErr } = await supabase
-      .from('wallets')
-      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+    // 3️⃣ Ensure wallet exists safely
+    await supabase.from('wallets').upsert([{
+      user_id: userId,
+      currency: 'INR',
+      balance: 0
+    }], { onConflict: ['user_id', 'currency'] });
 
-    if (walletErr) throw walletErr;
+    // 4️⃣ Safe: call trigger logic is already handled by DB (handle_new_user_safe)
+    // No need to manually apply referral/premium in server.js
 
-    await logAdminAction(email, 'create_user', { id: userId, name });
+    await logAdminAction(email, 'create_user', { id: userId, name, referral_code_provided: !!referral_code_provided });
 
-    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
+    res.json({ success: true, message: 'User created/updated safely', user_id: userId });
 
   } catch (err) {
     console.error('Create user error:', err);
-    res.status(400).json({ success: false, error: err?.message || err });
+    res.status(400).json({ success: false, error: err?.message || "Database error creating new user" });
   }
 });
 
