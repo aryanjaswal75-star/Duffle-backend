@@ -51,12 +51,13 @@ app.post('/users', async (req, res) => {
     const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    // Create the auth user first
     let authUser = null;
-    let { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+
+    const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
-      user_metadata: { name }
+      user_metadata: { name },
+      email_confirm: true
     });
 
     if (authErr) {
@@ -64,31 +65,23 @@ app.post('/users', async (req, res) => {
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
         if (fetchErr || !existing?.users?.length) throw authErr;
         authUser = existing.users[0];
-      } else {
-        throw authErr;
-      }
-    } else {
-      authUser = createData.user;
-    }
+      } else throw authErr;
+    } else authUser = createData.user;
 
     const userId = authUser.id;
 
-    // Insert into public.users table
-    const { error: userErr } = await supabase
+    await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
-    if (userErr) throw userErr;
 
-    // Create wallet if not exists
-    const { error: walletErr } = await supabase
+    await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
-    if (walletErr) throw walletErr;
 
     await logAdminAction(email, 'create_user', { id: userId, name });
+
     res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
   } catch (err) {
-    console.error('Create user error:', err);
     res.status(400).json({ success: false, error: err?.message || err });
   }
 });
@@ -106,16 +99,16 @@ app.post('/signup-complete', async (req, res) => {
       if (passErr) throw passErr;
     }
 
-    const { error: userErr } = await supabase
+    await supabase
       .from('users')
       .upsert([{ id: user_id, name }], { onConflict: ['id'] });
-    if (userErr) throw userErr;
 
     await supabase
       .from('wallets')
       .upsert([{ user_id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
     await logAdminAction(user_id, "signup_complete", { name });
+
     res.json({ success: true, message: "Signup completed successfully", user_id });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
