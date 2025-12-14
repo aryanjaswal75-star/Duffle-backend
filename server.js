@@ -51,6 +51,8 @@ app.post('/signup', async (req, res) => {
     const { email, name, password } = req.body;
     if (!email || !password) return res.status(400).json({ success: false, error: "Email and password required" });
 
+    let authUser; // ✅ Declare authUser here
+
     // 1️⃣ Create user via Supabase Admin
     const { data: createData, error: createErr } = await supabase.auth.admin.createUser({
       email,
