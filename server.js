@@ -178,44 +178,102 @@ app.post('/login', async (req, res) => {
 // =======================
 // SECURE UPDATE INFO (NAME + EMAIL IMMEDIATE)
 // =======================
+
 app.post('/user/update-info', async (req, res) => {
   try {
-    const { user_id, name, email } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
-    if (!name && !email) throw new Error("Nothing to update");
+    const {
+      user_id,
+      name,
+      email,
+      current_password,
+      new_password
+    } = req.body;
 
-    // 1️⃣ Update auth.users using SERVICE ROLE
+    if (!user_id || !uuidValidate(user_id)) {
+      throw new Error("Invalid user_id");
+    }
+
+    if (!name && !email && !new_password) {
+      throw new Error("Nothing to update");
+    }
+
+    // ======================
+    // 1️⃣ PASSWORD UPDATE (VERIFY OLD PASSWORD)
+    // ======================
+    if (new_password) {
+      if (!current_password) {
+        throw new Error("Current password required");
+      }
+
+      // Fetch user email
+      const { data: authUser } = await supabase.auth.admin.getUserById(user_id);
+      if (!authUser?.user?.email) {
+        throw new Error("User not found");
+      }
+
+      // Verify old password
+      const { error: signErr } = await supabaseAnon.auth.signInWithPassword({
+        email: authUser.user.email,
+        password: current_password
+      });
+      if (signErr) {
+        throw new Error("Current password is incorrect");
+      }
+
+      // Update password
+      const { error: passErr } =
+        await supabase.auth.admin.updateUserById(user_id, {
+          password: new_password
+        });
+      if (passErr) throw passErr;
+    }
+
+    // ======================
+    // 2️⃣ UPDATE AUTH USER (EMAIL / NAME)
+    // ======================
     const updates = {};
     if (email) updates.email = email;
     if (name) updates.user_metadata = { name };
 
-    const { data: authData, error: authErr } = await supabase.auth.admin.updateUserById(
-      user_id,
-      updates
-    );
-    if (authErr) throw authErr;
+    if (Object.keys(updates).length > 0) {
+      const { error: authErr } =
+        await supabase.auth.admin.updateUserById(user_id, updates);
+      if (authErr) throw authErr;
+    }
 
-    // 2️⃣ Update public.users using UPSERT
+    // ======================
+    // 3️⃣ UPDATE public.users
+    // ======================
     const publicUpdates = {};
     if (name) publicUpdates.name = name;
     if (email) publicUpdates.email = email;
 
-    const { error: userErr } = await supabase
-      .from('users')
-      .upsert([{ id: user_id, ...publicUpdates }], { onConflict: ['id'] });
-    if (userErr) throw userErr;
+    if (Object.keys(publicUpdates).length > 0) {
+      const { error } = await supabase
+        .from('users')
+        .upsert([{ id: user_id, ...publicUpdates }], { onConflict: ['id'] });
+      if (error) throw error;
+    }
 
-    // 3️⃣ Log admin action
-    await logAdminAction(user_id, 'update_user_info', { name, email });
+    await logAdminAction(user_id, 'update_user_info', {
+      name,
+      email,
+      password_changed: !!new_password
+    });
 
-    res.json({ success: true, message: "Name and email updated successfully", user_id });
+    res.json({
+      success: true,
+      message: "User info updated successfully",
+      user_id
+    });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
   }
 });
-
-
-
 
 // =======================
 // FORGOT PASSWORD
