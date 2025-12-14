@@ -176,16 +176,10 @@ app.post('/login', async (req, res) => {
 app.post('/user/update-info', async (req, res) => {
   try {
     const { user_id, name, email } = req.body;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    if (!name && !email) throw new Error("Nothing to update");
 
-    if (!user_id || !uuidValidate(user_id)) {
-      throw new Error("Invalid user_id");
-    }
-
-    if (!name && !email) {
-      throw new Error("Nothing to update");
-    }
-
-    // 1️⃣ Update auth.users using SERVICE ROLE (bypasses verification)
+    // 1️⃣ Update auth.users using SERVICE ROLE
     const updates = {};
     if (email) updates.email = email;
     if (name) updates.user_metadata = { name };
@@ -194,19 +188,16 @@ app.post('/user/update-info', async (req, res) => {
       user_id,
       updates
     );
-
     if (authErr) throw authErr;
 
-    // 2️⃣ Update public.users
+    // 2️⃣ Update public.users using UPSERT
     const publicUpdates = {};
     if (name) publicUpdates.name = name;
     if (email) publicUpdates.email = email;
 
     const { error: userErr } = await supabase
       .from('users')
-      .update(publicUpdates)
-      .eq('id', user_id);
-
+      .upsert([{ id: user_id, ...publicUpdates }], { onConflict: ['id'] });
     if (userErr) throw userErr;
 
     // 3️⃣ Log admin action
@@ -217,6 +208,7 @@ app.post('/user/update-info', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
