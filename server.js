@@ -59,39 +59,67 @@ app.post('/users', async (req, res) => {
 
     let authUser = null;
 
+    // 1️⃣ Try creating the user
     const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
       user_metadata: { name },
-      
     });
 
     if (authErr) {
+      // If user already exists, fetch the existing user
       if (authErr.message && authErr.message.includes('already')) {
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
         if (fetchErr || !existing?.users?.length) throw authErr;
         authUser = existing.users[0];
-      } else throw authErr;
-    } else authUser = createData.user;
+      } else {
+        throw authErr;
+      }
+    } else {
+      authUser = createData.user;
+    }
 
     const userId = authUser.id;
 
+    // 2️⃣ Generate email verification link
+    try {
+      const { data: linkData, error: linkErr } = await supabase.auth.admin.generateLink({
+        type: 'verifyEmail',
+        user_id: userId,
+        redirect_to: `${process.env.FRONTEND_URL}/verify-email`
+      });
+
+      if (linkErr) console.error("❌ Verification link error:", linkErr);
+      else console.log("✅ Email verification link:", linkData?.action_link);
+
+    } catch (err) {
+      console.error("❌ Error generating verification link:", err);
+    }
+
+    // 3️⃣ Upsert user into public.users
     await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
+    // 4️⃣ Upsert wallet
     await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
+    // 5️⃣ Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
+    res.json({
+      success: true,
+      message: 'Auth user + public user + wallet created',
+      user_id: userId,
+      email_verification_link: linkData?.action_link || null
+    });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message || err });
   }
 });
-
 
 // =======================
 
