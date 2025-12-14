@@ -389,65 +389,54 @@ app.post('/sell', async (req, res) => {
 app.post('/transaction', async (req, res) => {
   try {
     let { user_id, type, amount, currency } = req.body;
-
     if (!type || !amount) throw new Error("Missing type or amount");
     if (!['deposit', 'withdraw'].includes(type)) throw new Error("Invalid transaction type");
 
     // Generate UUID if missing or invalid
     if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
-    currency = currency || 'INR';
 
     // Ensure wallet exists
     let { data: wallet } = await supabase
       .from("wallets")
       .select("*")
       .eq("user_id", user_id)
-      .eq("currency", currency)
+      .eq("currency", currency || "INR")
       .maybeSingle();
 
     if (!wallet) {
       const { data: newWallet, error: newWalletErr } = await supabase
         .from("wallets")
-        .insert([{ user_id, currency, balance: 0 }])
+        .insert([{ user_id, currency: currency || 'INR', balance: 0 }])
         .select()
         .maybeSingle();
       if (newWalletErr) throw newWalletErr;
       wallet = newWallet;
     }
 
-    // Ensure balance is a number
-    const currentBalance = Number(wallet.balance || 0);
-    const txnAmount = Number(amount);
-
-    // Calculate new balance
     const newBalance = type === 'deposit'
-      ? currentBalance + txnAmount
-      : currentBalance - txnAmount;
+      ? Number(wallet.balance) + Number(amount)
+      : Number(wallet.balance) - Number(amount);
 
     if (newBalance < 0) throw new Error("Insufficient balance");
 
-    // Update wallet balance
     const { error: updateErr } = await supabase
       .from("wallets")
       .update({ balance: newBalance })
       .eq("id", wallet.id);
     if (updateErr) throw updateErr;
 
-    // Record transaction
     await supabase.from("transactions").insert([{
       id: uuidv4(),
       user_id,
       type,
-      amount: txnAmount,
-      currency,
+      amount,
+      currency: currency || "INR",
       status: "completed",
     }]);
 
-    // Log admin action
-    await logAdminAction(user_id, type, { amount: txnAmount, currency });
+    await logAdminAction(user_id, type, { amount, currency });
 
     res.json({ success: true, balance: newBalance, user_id });
-
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
