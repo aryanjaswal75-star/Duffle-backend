@@ -44,75 +44,55 @@ async function logAdminAction(actor, action, meta = {}) {
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
 
 // =======================
-// USERS
+// SIGNUP (CREATE USER + EMAIL VERIFICATION + WALLET)
 // =======================
-app.post('/users', async (req, res) => {
+app.post('/signup', async (req, res) => {
   try {
     const { email, name, password } = req.body;
-    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
+    if (!email || !password) return res.status(400).json({ success: false, error: "Email and password required" });
 
-    let authUser = null;
-
-    const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+    // 1️⃣ Create user via Supabase Admin
+    const { data: createData, error: createErr } = await supabase.auth.admin.createUser({
       email,
-      password: password || Math.random().toString(36).slice(-12),
-      user_metadata: { name },
+      password,
+      user_metadata: { name }
     });
 
-    if (authErr) {
-      if (authErr.message && authErr.message.includes('already')) {
+    if (createErr) {
+      // If user already exists, fetch existing user
+      if (createErr.message && createErr.message.includes('already')) {
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
-        if (fetchErr || !existing?.users?.length) throw authErr;
+        if (fetchErr || !existing?.users?.length) throw createErr;
         authUser = existing.users[0];
-      } else throw authErr;
-    } else authUser = createData.user;
+      } else throw createErr;
+    } else {
+      authUser = createData.user;
+    }
 
     const userId = authUser.id;
 
+    // 2️⃣ Send verification email
+    await supabase.auth.admin.sendVerificationEmail(userId);
+
+    // 3️⃣ Upsert public users table
     await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
+    // 4️⃣ Upsert wallet
     await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
+    // 5️⃣ Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
+    res.json({ success: true, message: 'User created. Verification email sent.', user_id: userId });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message || err });
   }
 });
 
-// =======================
-// SIGNUP COMPLETE
-// =======================
-app.post('/signup-complete', async (req, res) => {
-  try {
-    const { user_id, name, password } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
-
-    if (password) {
-      const { error: passErr } = await supabase.auth.admin.updateUserById(user_id, { password });
-      if (passErr) throw passErr;
-    }
-
-    await supabase
-      .from('users')
-      .upsert([{ id: user_id, name }], { onConflict: ['id'] });
-
-    await supabase
-      .from('wallets')
-      .upsert([{ user_id, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
-
-    await logAdminAction(user_id, "signup_complete", { name });
-
-    res.json({ success: true, message: "Signup completed successfully", user_id });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 // =======================
 // LOGIN (EMAIL + PASSWORD)
