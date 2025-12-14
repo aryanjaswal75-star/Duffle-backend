@@ -347,7 +347,9 @@ app.post('/transaction', async (req, res) => {
     if (!['deposit', 'withdraw'].includes(type)) throw new Error("Invalid transaction type");
 
     // Generate UUID if missing or invalid
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+    if (!user_id || !uuidValidate(user_id))
+      throw new Error("Invalid user_id");
+
 
     // Ensure wallet exists
     let { data: wallet } = await supabase
@@ -404,7 +406,9 @@ app.post('/buy', async (req, res) => {
     let { user_id, symbol, amount } = req.body;
     if (!symbol || amount === undefined || amount <= 0) throw new Error("Missing or invalid symbol or amount");
 
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+    if (!user_id || !uuidValidate(user_id))
+      throw new Error("Invalid user_id");
+
 
     // Ensure user exists
     const { data: user } = await supabase.from('users').select('*').eq('id', user_id).maybeSingle();
@@ -443,7 +447,9 @@ app.post('/sell', async (req, res) => {
     let { user_id, symbol, quantity } = req.body;
     if (!symbol || quantity === undefined || quantity <= 0) throw new Error("Missing or invalid symbol or quantity");
 
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+    if (!user_id || !uuidValidate(user_id))
+      throw new Error("Invalid user_id");
+
 
     // Ensure user exists
     const { data: user } = await supabase.from('users').select('*').eq('id', user_id).maybeSingle();
