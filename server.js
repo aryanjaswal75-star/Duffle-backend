@@ -170,36 +170,49 @@ app.post('/login', async (req, res) => {
 // =======================
 // UPDATE USER (NAME + EMAIL ONLY)
 // =======================
+// =======================
+// SECURE UPDATE INFO (NAME + EMAIL IMMEDIATE)
+// =======================
 app.post('/user/update-info', async (req, res) => {
   try {
-    const { user_id, email, name } = req.body;
+    const { user_id, name, email } = req.body;
 
     if (!user_id || !uuidValidate(user_id)) {
       throw new Error("Invalid user_id");
     }
 
-    // 🔹 AUTH UPDATE (email + metadata)
-    const { data, error: authErr } =
-      await supabase.auth.admin.updateUserById(user_id, {
-        email,
-        user_metadata: { name }
-      });
+    if (!name && !email) {
+      throw new Error("Nothing to update");
+    }
+
+    // 1️⃣ Update auth.users using SERVICE ROLE (bypasses verification)
+    const updates = {};
+    if (email) updates.email = email;
+    if (name) updates.user_metadata = { name };
+
+    const { data: authData, error: authErr } = await supabase.auth.admin.updateUserById(
+      user_id,
+      updates
+    );
 
     if (authErr) throw authErr;
 
-    // 🔹 PUBLIC USERS UPDATE
-    const { error: dbErr } = await supabase
+    // 2️⃣ Update public.users
+    const publicUpdates = {};
+    if (name) publicUpdates.name = name;
+    if (email) publicUpdates.email = email;
+
+    const { error: userErr } = await supabase
       .from('users')
-      .update({ email, name })
+      .update(publicUpdates)
       .eq('id', user_id);
 
-    if (dbErr) throw dbErr;
+    if (userErr) throw userErr;
 
-    res.json({
-      success: true,
-      message:
-        "Update requested. Email will change after verification."
-    });
+    // 3️⃣ Log admin action
+    await logAdminAction(user_id, 'update_user_info', { name, email });
+
+    res.json({ success: true, message: "Name and email updated successfully", user_id });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
