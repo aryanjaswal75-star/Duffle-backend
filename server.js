@@ -381,30 +381,6 @@ app.post('/sell', async (req, res) => {
 });
 
 // =======================
-// TRADES LOG
-// =======================
-app.get('/trades/:user_id', async (req, res) => {
-  try {
-    let { user_id } = req.params;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
-
-    const { data, error } = await supabase
-      .from('trades')
-      .select('id, symbol, side, quantity, price, fee, total_amount, status, created_at')
-      .eq('user_id', user_id)
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-
-    res.json({ success: true, trades: data });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
-});
-
-// =======================
-// TRANSACTION: deposit / withdraw
-// =======================
-// =======================
 // TRANSACTION: deposit / withdraw
 // =======================
 app.post('/transaction', async (req, res) => {
@@ -412,33 +388,49 @@ app.post('/transaction', async (req, res) => {
     let { user_id, type, amount, currency } = req.body;
     if (!type || !amount) throw new Error("Missing type or amount");
     if (!['deposit', 'withdraw'].includes(type)) throw new Error("Invalid transaction type");
+
+    // Generate UUID if missing or invalid
     if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
 
+    // Ensure wallet exists
     let { data: wallet } = await supabase
-      .from('wallets')
-      .select('*')
-      .eq('user_id', user_id)
-      .eq('currency', currency || 'INR')
+      .from("wallets")
+      .select("*")
+      .eq("user_id", user_id)
+      .eq("currency", currency || "INR")
       .maybeSingle();
 
     if (!wallet) {
-      const { data: newWallet } = await supabase
-        .from('wallets')
+      const { data: newWallet, error: newWalletErr } = await supabase
+        .from("wallets")
         .insert([{ user_id, currency: currency || 'INR', balance: 0 }])
         .select()
         .maybeSingle();
+      if (newWalletErr) throw newWalletErr;
       wallet = newWallet;
     }
 
-    const newBalance = type === 'deposit' ? Number(wallet.balance) + Number(amount) : Number(wallet.balance) - Number(amount);
+    const newBalance = type === 'deposit'
+      ? Number(wallet.balance) + Number(amount)
+      : Number(wallet.balance) - Number(amount);
+
     if (newBalance < 0) throw new Error("Insufficient balance");
 
-    await supabase
-      .from('wallets')
+    const { error: updateErr } = await supabase
+      .from("wallets")
       .update({ balance: newBalance })
-      .eq('id', wallet.id);
+      .eq("id", wallet.id);
+    if (updateErr) throw updateErr;
 
-    await supabase.from('transactions').insert([{ id: uuidv4(), user_id, type, amount, currency: currency || "INR", status: "completed" }]);
+    await supabase.from("transactions").insert([{
+      id: uuidv4(),
+      user_id,
+      type,
+      amount,
+      currency: currency || "INR",
+      status: "completed",
+    }]);
+
     await logAdminAction(user_id, type, { amount, currency });
 
     res.json({ success: true, balance: newBalance, user_id });
