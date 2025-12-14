@@ -167,76 +167,59 @@ app.post('/login', async (req, res) => {
 // =======================
 // SECURE UPDATE INFO
 // =======================
-app.post('/user/update-info-secure', async (req, res) => {
+app.post('/user/update-info', async (req, res) => {
   try {
-    const { user_id, email, name, current_password, new_password } = req.body;
+    const { name, email } = req.body;
 
-    if (!user_id || !uuidValidate(user_id)) {
-      throw new Error("Invalid user_id");
-    }
-    if (!email || !current_password) {
-      throw new Error("email and current_password required");
-    }
+    // 🔐 Access token from header
+    const authHeader = req.headers.authorization;
+    if (!authHeader) throw new Error("Missing Authorization header");
 
-    // 1️⃣ Verify current password
-    const verifyClient = createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY
-    );
+    const token = authHeader.replace("Bearer ", "");
 
-    const { data: loginData, error: loginErr } =
-      await verifyClient.auth.signInWithPassword({
-        email,
-        password: current_password
-      });
-
-    if (loginErr || !loginData?.session) {
-      throw new Error("Current password is incorrect");
-    }
-
-    // 2️⃣ Authenticated client
+    // ✅ Correct authenticated client
     const authClient = createClient(
       process.env.SUPABASE_URL,
-      loginData.session.access_token
+      process.env.SUPABASE_ANON_KEY,
+      {
+        global: {
+          headers: { Authorization: `Bearer ${token}` }
+        }
+      }
     );
 
-    // 3️⃣ Update password (instant)
-    if (new_password) {
-      const { error } = await authClient.auth.updateUser({
-        password: new_password
-      });
-      if (error) throw error;
-    }
+    // 1️⃣ Get logged-in user
+    const { data: userData, error: userErr } = await authClient.auth.getUser();
+    if (userErr || !userData.user) throw new Error("Unauthorized");
 
-    // 4️⃣ Update email (verification forced by Supabase)
-    if (email !== loginData.user.email) {
+    const user_id = userData.user.id;
+
+    // 2️⃣ Update EMAIL (Supabase handles verification)
+    if (email && email !== userData.user.email) {
       const { error } = await authClient.auth.updateUser({ email });
       if (error) throw error;
     }
 
-    // 5️⃣ UPSERT user row (🔥 THIS FIXES YOUR ISSUE)
-    const { error: userErr } = await supabase
-      .from('users')
-      .upsert(
-        [{
-          id: user_id,
-          email,
-          name
-        }],
-        { onConflict: ['id'] }
-      );
+    // 3️⃣ Update NAME (public table)
+    if (name) {
+      const { error } = await supabase
+        .from('users')
+        .update({ name })
+        .eq('id', user_id);
 
-    if (userErr) throw userErr;
+      if (error) throw error;
+    }
 
     res.json({
       success: true,
-      message:
-        "Name/password updated immediately. Email change requires verification."
+      message: "Name updated. Email verification sent if changed."
     });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 // =======================
