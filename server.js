@@ -267,41 +267,34 @@ app.post('/login', async (req, res) => {
       throw new Error("Login failed");
     }
 
-    // 2️⃣ Fetch user profile from public.users
+    // 2️⃣ Fetch user profile safely
     const { data: profile, error: profileErr } = await supabase
       .from('users')
       .select('*')
       .eq('id', user.id)
       .maybeSingle();
-    const { data: profile, error: profileErr } = await supabase
-  .from('users')
-  .select('*')
-  .eq('id', user.id)
-  .maybeSingle();
 
-if (profileErr) throw profileErr;
+    if (profileErr) throw profileErr;
 
-// 🧠 AUTO-HEAL: create public.users row if missing
-let safeProfile = profile;
+    // 🧠 AUTO-HEAL: create public.users row if missing
+    let safeProfile = profile;
 
-if (!safeProfile) {
-  const { data: created, error: createErr } = await supabase
-    .from('users')
-    .insert([{
-      id: user.id,
-      email: user.email,
-      name: user.user_metadata?.name || null
-    }])
-    .select()
-    .maybeSingle();
+    if (!safeProfile) {
+      const { data: created, error: createErr } = await supabase
+        .from('users')
+        .insert([{
+          id: user.id,
+          email: user.email,
+          name: user.user_metadata?.name || null
+        }])
+        .select()
+        .maybeSingle();
 
-  if (createErr) throw createErr;
-  safeProfile = created;
-}
+      if (createErr) throw createErr;
+      safeProfile = created;
+    }
 
-  
-
-    // 3️⃣ Fetch wallet
+    // 3️⃣ Fetch wallets
     const { data: wallets } = await supabase
       .from('wallets')
       .select('*')
@@ -313,9 +306,9 @@ if (!safeProfile) {
       user: {
         id: user.id,
         email: user.email,
-        name: profile.name,
-        is_premium: profile.is_premium,
-        premium_expiry: profile.premium_expiry
+        name: safeProfile.name,
+        is_premium: safeProfile.is_premium,
+        premium_expiry: safeProfile.premium_expiry
       },
       wallets,
       access_token: session.access_token,
@@ -329,6 +322,7 @@ if (!safeProfile) {
     });
   }
 });
+
 
 // =======================
 // TRADES LOG
@@ -560,7 +554,13 @@ app.get('/token-price/:symbol', async (req, res) => {
 app.get('/balance/:user_id', async (req, res) => {
   try {
     let { user_id } = req.params;
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+    if (!user_id || !uuidValidate(user_id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid user_id"
+        });
+      }  
+
 
     const { data: wallets } = await supabase.from("wallets").select("*").eq("user_id", user_id);
     res.json({ success: true, wallets });
