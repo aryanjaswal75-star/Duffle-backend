@@ -167,56 +167,52 @@ app.post('/login', async (req, res) => {
 // =======================
 // SECURE UPDATE INFO
 // =======================
+// =======================
+// UPDATE USER (NAME + EMAIL ONLY)
+// =======================
 app.post('/user/update-info', async (req, res) => {
   try {
-    const { name, email } = req.body;
+    const { user_id, email, name } = req.body;
 
-    // 🔐 Access token from header
-    const authHeader = req.headers.authorization;
-    if (!authHeader) throw new Error("Missing Authorization header");
+    if (!user_id || !uuidValidate(user_id)) {
+      throw new Error("Invalid user_id");
+    }
+    if (!email) {
+      throw new Error("Email is required");
+    }
 
-    const token = authHeader.replace("Bearer ", "");
-
-    // ✅ Correct authenticated client
-    const authClient = createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY,
+    // 1️⃣ Update Supabase Auth (email + metadata)
+    const { error: authErr } = await supabase.auth.admin.updateUserById(
+      user_id,
       {
-        global: {
-          headers: { Authorization: `Bearer ${token}` }
-        }
+        email,
+        user_metadata: { name }
       }
     );
+    if (authErr) throw authErr;
 
-    // 1️⃣ Get logged-in user
-    const { data: userData, error: userErr } = await authClient.auth.getUser();
-    if (userErr || !userData.user) throw new Error("Unauthorized");
+    // 2️⃣ Update public.users table
+    const { error: dbErr } = await supabase
+      .from('users')
+      .update({
+        email,
+        name
+      })
+      .eq('id', user_id);
 
-    const user_id = userData.user.id;
+    if (dbErr) throw dbErr;
 
-    // 2️⃣ Update EMAIL (Supabase handles verification)
-    if (email && email !== userData.user.email) {
-      const { error } = await authClient.auth.updateUser({ email });
-      if (error) throw error;
-    }
-
-    // 3️⃣ Update NAME (public table)
-    if (name) {
-      const { error } = await supabase
-        .from('users')
-        .update({ name })
-        .eq('id', user_id);
-
-      if (error) throw error;
-    }
+    await logAdminAction(user_id, "update_user_info", { email, name });
 
     res.json({
       success: true,
-      message: "Name updated. Email verification sent if changed."
+      message: "Name and email updated successfully"
     });
-
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
