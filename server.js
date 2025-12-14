@@ -47,52 +47,48 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // USERS
 // =======================
 // =======================
+// USERS
+// =======================
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
     let authUser = null;
-    let isNewUser = false;
 
-    // 1️⃣ Try creating the user in Supabase Auth
     const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
       user_metadata: { name },
-      email_confirm: false, // ensures verification email is sent
+      
     });
 
     if (authErr) {
-      // If user already exists in auth, fetch the existing one
       if (authErr.message && authErr.message.includes('already')) {
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
         if (fetchErr || !existing?.users?.length) throw authErr;
         authUser = existing.users[0];
       } else throw authErr;
-    } else {
-      authUser = createData.user;
-      isNewUser = true; // mark as new user
-    }
+    } else authUser = createData.user;
 
     const userId = authUser.id;
 
-    // 2️⃣ Check if user exists in public.users
-    const { data: existingUser } = await supabase
+    await supabase
       .from('users')
-      .select('id')
-      .eq('id', userId)
-      .maybeSingle();
+      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
-    if (!existingUser) {
-      // Insert into public.users only if user doesn't exist
-      await supabase.from('users').insert([{ id: userId, email, name }]);
+    await supabase
+      .from('wallets')
+      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
-      // Insert wallet only if user doesn't exist
-      await supabase.from('wallets').insert([{ user_id: userId, currency: 'INR', balance: 0 }]);
+    await logAdminAction(email, 'create_user', { id: userId, name });
 
-      await logAdminAction(email, 'create_user', { id: userId, name });
-    }
+    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
+
 
     // 3️⃣ Send verification email only for newly created users
     if (isNewUser) {
