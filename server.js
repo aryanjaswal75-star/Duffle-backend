@@ -52,45 +52,63 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
-    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
-
-    // Check if user already exists
-    const { data: existingUsers, error: listErr } = await supabase.auth.admin.listUsers({ search: email });
-    if (listErr) throw listErr;
-
-    if (existingUsers?.users?.length) {
-      return res.status(400).json({ success: false, error: "User already exists" });
+    if (!email) {
+      return res.status(400).json({ success: false, error: "Missing email" });
     }
 
-    // Create new user
-    const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
-      email,
-      password: password || Math.random().toString(36).slice(-12),
-      user_metadata: { name },
-    });
+    // ✅ EXACT email check
+    const { data: existingUser, error: getErr } =
+      await supabase.auth.admin.getUserByEmail(email);
+
+    if (existingUser?.user) {
+      return res.status(400).json({
+        success: false,
+        error: "User already exists"
+      });
+    }
+
+    // ✅ Create user
+    const { data: createData, error: authErr } =
+      await supabase.auth.admin.createUser({
+        email,
+        password: password || Math.random().toString(36).slice(-12),
+        user_metadata: { name },
+      });
 
     if (authErr) throw authErr;
 
     const userId = createData.user.id;
 
-    // Upsert into public 'users' table
-    await supabase
-      .from('users')
-      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
+    // public.users
+    await supabase.from('users').insert({
+      id: userId,
+      email,
+      name
+    });
 
-    // Create wallet
-    await supabase
-      .from('wallets')
-      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
+    // wallet
+    await supabase.from('wallets').insert({
+      user_id: userId,
+      currency: 'INR',
+      balance: 0
+    });
 
-    // Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
+    res.json({
+      success: true,
+      message: 'User created successfully',
+      user_id: userId
+    });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message || err });
+    res.status(400).json({
+      success: false,
+      error: err?.message || err
+    });
   }
 });
+
 
 
 // =======================
