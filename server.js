@@ -54,33 +54,36 @@ app.post('/users', async (req, res) => {
     const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    let authUser = null;
+    // Check if user already exists
+    const { data: existingUsers, error: listErr } = await supabase.auth.admin.listUsers({ search: email });
+    if (listErr) throw listErr;
 
+    if (existingUsers?.users?.length) {
+      return res.status(400).json({ success: false, error: "User already exists" });
+    }
+
+    // Create new user
     const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
       user_metadata: { name },
-      
     });
 
-    if (authErr) {
-      if (authErr.message && authErr.message.includes('already')) {
-        const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
-        if (fetchErr || !existing?.users?.length) throw authErr;
-        authUser = existing.users[0];
-      } else throw authErr;
-    } else authUser = createData.user;
+    if (authErr) throw authErr;
 
-    const userId = authUser.id;
+    const userId = createData.user.id;
 
+    // Upsert into public 'users' table
     await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
+    // Create wallet
     await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
+    // Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
     res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
@@ -89,21 +92,6 @@ app.post('/users', async (req, res) => {
   }
 });
 
-
-    // 3️⃣ Send verification email only for newly created users
-    if (isNewUser) {
-      const { data: verificationData, error: verErr } = await supabase.auth.admin.generateLink({
-        type: 'signup',
-        email
-      });
-      if (verErr) console.error("❌ Error sending verification email:", verErr.message);
-    }
-
-    res.json({ success: true, message: 'User created (or already exists)', user_id: userId });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message || err });
-  }
-});
 
 // =======================
 
