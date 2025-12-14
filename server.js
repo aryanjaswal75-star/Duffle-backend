@@ -272,9 +272,34 @@ app.post('/login', async (req, res) => {
       .from('users')
       .select('*')
       .eq('id', user.id)
-      .single();
+      .maybeSingle();
+    const { data: profile, error: profileErr } = await supabase
+  .from('users')
+  .select('*')
+  .eq('id', user.id)
+  .maybeSingle();
 
-    if (profileErr) throw profileErr;
+if (profileErr) throw profileErr;
+
+// 🧠 AUTO-HEAL: create public.users row if missing
+let safeProfile = profile;
+
+if (!safeProfile) {
+  const { data: created, error: createErr } = await supabase
+    .from('users')
+    .insert([{
+      id: user.id,
+      email: user.email,
+      name: user.user_metadata?.name || null
+    }])
+    .select()
+    .maybeSingle();
+
+  if (createErr) throw createErr;
+  safeProfile = created;
+}
+
+  
 
     // 3️⃣ Fetch wallet
     const { data: wallets } = await supabase
