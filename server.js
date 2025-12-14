@@ -47,6 +47,8 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // USERS
 // =======================
 // =======================
+// =======================
+// =======================
 // USERS (EMAIL VERIFICATION ENABLED)
 // =======================
 app.post('/users', async (req, res) => {
@@ -60,11 +62,12 @@ app.post('/users', async (req, res) => {
       });
     }
 
+    // Create auth user (email confirmation REQUIRED)
     const { data: createData, error: authErr } =
       await supabase.auth.admin.createUser({
         email,
         password: password || Math.random().toString(36).slice(-12),
-        email_confirm: false,
+        email_confirm: true, // 🔴 IMPORTANT
         user_metadata: { name }
       });
 
@@ -80,21 +83,14 @@ app.post('/users', async (req, res) => {
 
     const userId = createData.user.id;
 
-    // ✅ ONLY ADDITION (EMAIL SEND)
-    await supabase.auth.admin.generateLink({
-      type: 'signup',
-      email,
-      options: {
-        redirectTo: process.env.FRONTEND_URL || 'http://localhost:3000'
-      }
-    });
-
+    // Create public user
     await supabase.from('users').insert({
       id: userId,
       email,
       name
     });
 
+    // Create INR wallet
     await supabase.from('wallets').insert({
       user_id: userId,
       currency: 'INR',
@@ -116,47 +112,6 @@ app.post('/users', async (req, res) => {
     });
   }
 });
-
-
-// =======================
-// RESEND VERIFICATION EMAIL
-// =======================
-// =======================
-// RESEND VERIFICATION EMAIL (ADMIN SAFE)
-// =======================
-app.post('/resend-verification', async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({
-        success: false,
-        error: "Email required"
-      });
-    }
-
-    // ✅ RESEND SIGNUP EMAIL
-    await supabase.auth.admin.generateLink({
-      type: 'signup',
-      email,
-      options: {
-        redirectTo: process.env.FRONTEND_URL || 'http://localhost:3000'
-      }
-    });
-
-    return res.json({
-      success: true,
-      message: "Verification email resent"
-    });
-
-  } catch (err) {
-    return res.status(400).json({
-      success: false,
-      error: err?.message || err
-    });
-  }
-});
-
-// =======================
 
 // =======================
 // LOGIN (EMAIL + PASSWORD)
