@@ -46,48 +46,52 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // =======================
 // USERS
 // =======================
+// =======================
+// USERS
+// =======================
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
     if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
     // 1️⃣ Check if user already exists
-    const { data: existingUsers, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
-    if (fetchErr) throw fetchErr;
-
+    const { data: existingUsers } = await supabase.auth.admin.listUsers({ search: email });
     if (existingUsers?.users?.length) {
       return res.status(400).json({ success: false, error: "User already exists, please log in" });
     }
 
-    // 2️⃣ Create new user (without auto-confirm)
+    // 2️⃣ Create new user (without auto-confirm email)
     const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
-      user_metadata: { name }
-      // ❌ do NOT use email_confirm: true
+      user_metadata: { name },
+      email_confirm: false // <-- email verification required
     });
+
     if (authErr) throw authErr;
 
-    const userId = createData.user.id;
+    const authUser = createData.user;
+    const userId = authUser.id;
 
-    // 3️⃣ Insert into public.users
     await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
-    // 4️⃣ Create wallet
     await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
-    // 5️⃣ Send email verification link
-    await supabaseAnon.auth.resetPasswordForEmail(email, {
-      redirectTo: `${process.env.FRONTEND_URL}/verify-email`
-    });
-
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    res.json({ success: true, message: 'User created successfully. Please verify your email.', user_id: userId });
+    // 3️⃣ Send email verification link
+    const { error: verifyErr } = await supabase.auth.admin.generateLink({
+      type: 'verifyEmail',
+      user_id: userId,
+      redirect_to: `${process.env.FRONTEND_URL}/verify-email`
+    });
+    if (verifyErr) console.error("❌ Email verification error:", verifyErr.message);
+
+    res.json({ success: true, message: 'User created, please verify your email', user_id: userId });
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message || err });
   }
