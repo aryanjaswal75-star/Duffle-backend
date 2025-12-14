@@ -177,42 +177,31 @@ app.post('/user/update-info', async (req, res) => {
     if (!user_id || !uuidValidate(user_id)) {
       throw new Error("Invalid user_id");
     }
-    if (!email) {
-      throw new Error("Email is required");
-    }
 
-    // 1️⃣ Update Supabase Auth (email + metadata)
-    const { error: authErr } = await supabase.auth.admin.updateUserById(
-      user_id,
-      {
+    // 🔹 AUTH UPDATE (email + metadata)
+    const { data, error: authErr } =
+      await supabase.auth.admin.updateUserById(user_id, {
         email,
         user_metadata: { name }
-      }
-    );
+      });
+
     if (authErr) throw authErr;
 
-    // 2️⃣ Update public.users table
+    // 🔹 PUBLIC USERS UPDATE
     const { error: dbErr } = await supabase
       .from('users')
-      .update({
-        email,
-        name
-      })
+      .update({ email, name })
       .eq('id', user_id);
 
     if (dbErr) throw dbErr;
 
-    await logAdminAction(user_id, "update_user_info", { email, name });
-
     res.json({
       success: true,
-      message: "Name and email updated successfully"
+      message:
+        "Update requested. Email will change after verification."
     });
   } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
