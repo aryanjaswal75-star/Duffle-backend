@@ -57,7 +57,6 @@ app.post('/users', async (req, res) => {
       email,
       password: password || Math.random().toString(36).slice(-12),
       user_metadata: { name },
-      email_confirm: true
     });
 
     if (authErr) {
