@@ -107,20 +107,26 @@ app.post('/login', async (req, res) => {
     // 1️⃣ Authenticate user
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw error;
+
     const user = data.user;
     const session = data.session;
     if (!user || !session) throw new Error("Login failed");
 
-    // 2️⃣ Fetch user profile from public.users
+    // 2️⃣ Check if email is verified
+    if (!user.email_confirmed_at) {
+      return res.status(401).json({ success: false, error: "Please verify your email first" });
+    }
+
+    // 3️⃣ Fetch user profile from public.users
     const { data: profile } = await supabase
       .from('users')
       .select('*')
       .eq('id', user.id)
-      .maybeSingle(); // <-- changed from .single() to maybeSingle()
+      .maybeSingle();
 
     const userName = profile?.name || "";
 
-    // 3️⃣ Fetch wallet
+    // 4️⃣ Fetch wallet
     const { data: wallets } = await supabase
       .from('wallets')
       .select('*')
@@ -144,6 +150,7 @@ app.post('/login', async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // SECURE UPDATE INFO
