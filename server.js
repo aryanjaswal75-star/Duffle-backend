@@ -37,6 +37,33 @@ async function logAdminAction(actor, action, meta = {}) {
 // =======================
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
 
+//middleware
+async function requireAuth(req, res, next) {
+  try {
+    const token = req.headers.authorization?.replace("Bearer ", "");
+    if (!token) throw new Error("Missing token");
+
+    const authClient = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_ANON_KEY,
+      {
+        global: {
+          headers: { Authorization: `Bearer ${token}` }
+        }
+      }
+    );
+
+    const { data, error } = await authClient.auth.getUser();
+    if (error || !data?.user) throw new Error("Invalid token");
+
+    req.user = data.user;
+    req.authClient = authClient;
+    next();
+  } catch {
+    res.status(401).json({ success: false, error: "Unauthorized" });
+  }
+}
+
 // =======================
 // USERS
 // =======================
@@ -51,6 +78,7 @@ app.post('/users', async (req, res) => {
     let { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
+      email_confirm: true,
       user_metadata: { name }
     });
 
@@ -717,72 +745,38 @@ app.get('/portfolio/:user_id', async (req, res) => {
 // =======================
 // UPDATE PROFILE (SECURE)
 // =======================
-app.post('/user/update-info-secure', async (req, res) => {
+app.post('/user/update-info-secure', requireAuth, async (req, res) => {
   try {
-    const {
-      user_id,
-      email,
-      name,
-      current_password,
-      new_password
-    } = req.body;
+    const { name, email, new_password } = req.body;
+    const user = req.user;
 
-    if (!email || !current_password) {
-      throw new Error("email and current_password required");
-    }
-
-    // 1️⃣ Verify current password
-    const verifyClient = createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY
-    );
-
-    const { data: loginData, error: loginErr } =
-      await verifyClient.auth.signInWithPassword({
-        email,
-        password: current_password
-      });
-
-    if (loginErr || !loginData?.session) {
-      throw new Error("Current password is incorrect");
-    }
-
-    // 2️⃣ Authenticated client
-    const authClient = createClient(
-      process.env.SUPABASE_URL,
-      loginData.session.access_token
-    );
-
-    // 3️⃣ Update PASSWORD (NO VERIFICATION)
+    // 🔐 Update password
     if (new_password) {
-      const { error } = await authClient.auth.updateUser({
+      const { error } = await req.authClient.auth.updateUser({
         password: new_password
       });
       if (error) throw error;
     }
 
-    // 4️⃣ Update EMAIL (VERIFICATION IS FORCED BY SUPABASE)
-    if (email && email !== loginData.user.email) {
-      const { error } = await authClient.auth.updateUser({ email });
+    // 📧 Update email (Supabase handles verification)
+    if (email && email !== user.email) {
+      const { error } = await req.authClient.auth.updateUser({ email });
       if (error) throw error;
     }
 
-    // 5️⃣ Update NAME (NO AUTH ISSUES)
+    // 🧾 Update name
     if (name) {
       const { error } = await supabase
         .from("users")
         .update({ name })
-        .eq("id", user_id);
-
+        .eq("id", user.id);
       if (error) throw error;
     }
 
     res.json({
       success: true,
-      message:
-        "Name/password updated immediately. Email change requires verification (Supabase rule)."
+      message: "Profile updated successfully"
     });
-
   } catch (err) {
     res.status(400).json({
       success: false,
