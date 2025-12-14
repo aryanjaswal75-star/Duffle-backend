@@ -404,6 +404,9 @@ app.get('/trades/:user_id', async (req, res) => {
 // =======================
 // TRANSACTION: deposit / withdraw
 // =======================
+// =======================
+// TRANSACTION: deposit / withdraw
+// =======================
 app.post('/transaction', async (req, res) => {
   try {
     let { user_id, type, amount, currency } = req.body;
@@ -443,6 +446,7 @@ app.post('/transaction', async (req, res) => {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+
 
 
 // =======================
