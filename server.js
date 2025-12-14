@@ -51,45 +51,36 @@ app.post('/signup', async (req, res) => {
     const { email, name, password } = req.body;
     if (!email || !password) return res.status(400).json({ success: false, error: "Email and password required" });
 
-    let authUser; // ✅ Declare authUser here
-
-    // 1️⃣ Create user via Supabase Admin
-    const { data: createData, error: createErr } = await supabase.auth.admin.createUser({
+    // 1️⃣ Create user via anon client (this sends verification email automatically)
+    const { data: signUpData, error: signUpErr } = await supabaseAnon.auth.signUp({
       email,
       password,
-      user_metadata: { name }
+      options: {
+        emailRedirectTo: `${process.env.FRONTEND_URL}/verify-email`,
+        data: { name } // user_metadata
+      }
     });
 
-    if (createErr) {
-      // If user already exists, fetch existing user
-      if (createErr.message && createErr.message.includes('already')) {
-        const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
-        if (fetchErr || !existing?.users?.length) throw createErr;
-        authUser = existing.users[0];
-      } else throw createErr;
-    } else {
-      authUser = createData.user;
-    }
+    if (signUpErr) throw signUpErr;
 
+    const authUser = signUpData.user;
     const userId = authUser.id;
 
-    // 2️⃣ Send verification email
-    await supabase.auth.admin.sendVerificationEmail(userId);
-
-    // 3️⃣ Upsert public users table
+    // 2️⃣ Upsert public users table
     await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
-    // 4️⃣ Upsert wallet
+    // 3️⃣ Upsert wallet
     await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
-    // 5️⃣ Log admin action
+    // 4️⃣ Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
     res.json({ success: true, message: 'User created. Verification email sent.', user_id: userId });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message || err });
   }
