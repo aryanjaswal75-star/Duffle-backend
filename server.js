@@ -116,7 +116,6 @@ app.post('/signup-complete', async (req, res) => {
 });
 // =======================
 // SIGNUP (CREATE USER + EMAIL VERIFICATION + WALLET)
-// =======================
 app.post('/signup', async (req, res) => {
   try {
     const { email, name, password } = req.body;
@@ -128,16 +127,19 @@ app.post('/signup', async (req, res) => {
       email,
       password,
       user_metadata: { name },
-      email_confirm: false // sends verification email automatically via Supabase settings
+      email_confirm: false
     });
 
     let authUser;
+    let userAlreadyExists = false;
+
     if (createErr) {
       if (createErr.message && createErr.message.includes("already")) {
-        // user exists, fetch existing
+        // User already exists
         const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
         if (fetchErr || !existing?.users?.length) throw createErr;
         authUser = existing.users[0];
+        userAlreadyExists = true;
       } else throw createErr;
     } else {
       authUser = createData.user;
@@ -145,20 +147,34 @@ app.post('/signup', async (req, res) => {
 
     const userId = authUser.id;
 
-    // 2️⃣ Upsert public users table
+    if (userAlreadyExists) {
+      return res.status(400).json({
+        success: false,
+        error: "User already signed up. Please login."
+      });
+    }
+
+    // 2️⃣ Send verification email explicitly
+    await supabase.auth.admin.generateLink({
+      type: "signup",
+      email
+    });
+
+    // 3️⃣ Upsert public users table
     await supabase
       .from('users')
       .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
-    // 3️⃣ Upsert wallet
+    // 4️⃣ Upsert wallet
     await supabase
       .from('wallets')
       .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
-    // 4️⃣ Log admin action
+    // 5️⃣ Log admin action
     await logAdminAction(email, 'create_user', { id: userId, name });
 
     res.json({ success: true, message: 'User created. Verification email sent.', user_id: userId });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message || err });
   }
