@@ -50,29 +50,28 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // =======================
 // USERS
 // =======================
-// =======================
-// USERS (EMAIL VERIFICATION ENABLED)
-// =======================
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
 
+    // Basic validation
     if (!email) {
       return res.status(400).json({
         success: false,
         error: "Missing email"
+        email_confirm: false
       });
     }
 
-    // Create auth user (email confirmation REQUIRED)
+    // Create auth user
     const { data: createData, error: authErr } =
       await supabase.auth.admin.createUser({
         email,
         password: password || Math.random().toString(36).slice(-12),
-        email_confirm: false, // 🔴 IMPORTANT
-        user_metadata: { name }
+        user_metadata: { name },
       });
 
+    // ❌ Email already exists
     if (authErr) {
       if (authErr.message?.toLowerCase().includes('already')) {
         return res.status(400).json({
@@ -85,25 +84,35 @@ app.post('/users', async (req, res) => {
 
     const userId = createData.user.id;
 
-    // Create public user
-    await supabase.from('users').insert({
+    // Insert into public.users
+    const { error: userErr } = await supabase
+      .from('users')
+      .upsert(
+        [{ id: userId, email, name }],
+        { onConflict: ['id'] }
+      );
+
+    if (userErr) throw userErr;
+
+    // Create INR wallet
+    const { error: walletErr } = await supabase
+      .from('wallets')
+      .upsert(
+        [{ user_id: userId, currency: 'INR', balance: 0 }],
+        { onConflict: ['user_id', 'currency'] }
+      );
+
+    if (walletErr) throw walletErr;
+
+    // Admin audit log
+    await logAdminAction(email, 'create_user', {
       id: userId,
-      email,
       name
     });
 
-    // Create INR wallet
-    await supabase.from('wallets').insert({
-      user_id: userId,
-      currency: 'INR',
-      balance: 0
-    });
-
-    await logAdminAction(email, 'create_user', { id: userId, name });
-
     return res.json({
       success: true,
-      message: "Account created. Please verify your email before login.",
+      message: "User created successfully",
       user_id: userId
     });
 
@@ -114,33 +123,6 @@ app.post('/users', async (req, res) => {
     });
   }
 });
-// =======================
-// RESEND VERIFICATION EMAIL
-// =======================
-app.post('/resend-verification', async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email) throw new Error("Email required");
-
-    const { error } = await supabaseAnon.auth.resend({
-      type: 'signup',
-      email
-    });
-
-    if (error) throw error;
-
-    res.json({
-      success: true,
-      message: "Verification email resent"
-    });
-  } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
-  }
-});
-
 
 
 
