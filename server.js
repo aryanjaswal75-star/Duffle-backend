@@ -413,6 +413,60 @@ app.post('/apply-referral', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY SIMPLE
 // =======================
+app.get('/trades/:user_id', async (req, res) => {
+  try {
+    const { user_id } = req.params;
+    if (!uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    // 1️⃣ Fetch all trades (active + closed)
+    const { data: trades, error: tradeErr } = await supabase
+      .from('trades')
+      .select('id, symbol, side, quantity, price, status, created_at')
+      .eq('user_id', user_id)
+      .order('created_at', { ascending: false });
+
+    if (tradeErr) throw tradeErr;
+
+    if (!trades.length) {
+      return res.json({ success: true, trades: [] });
+    }
+
+    // 2️⃣ Get current prices
+    const symbols = [...new Set(trades.map(t => t.symbol))];
+
+    const { data: prices, error: priceErr } = await supabase
+      .from('tokens')
+      .select('symbol, price')
+      .in('symbol', symbols);
+
+    if (priceErr) throw priceErr;
+
+    const priceMap = {};
+    prices.forEach(p => {
+      priceMap[p.symbol] = Number(p.price);
+    });
+
+    // 3️⃣ Build response
+    const result = trades.map(tr => ({
+      id: tr.id,
+      symbol: tr.symbol,
+      side: tr.side,
+      quantity: Number(tr.quantity),
+      trade_price: Number(tr.price),
+      current_price: priceMap[tr.symbol] || 0,
+      status: tr.status,          // active / closed
+      created_at: tr.created_at
+    }));
+
+    res.json({ success: true, trades: result });
+
+  } catch (err) {
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
+  }
+});
 
 // =======================
 // USER TRADES SUMMARY WITH INVESTED AMOUNT ONLY
@@ -423,85 +477,6 @@ app.post('/apply-referral', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY WITH AMOUNT INVESTED BEFORE FEE
 // =======================
-app.get('/trades-summary/:user_id', async (req, res) => {
-  try {
-    const { user_id } = req.params;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
-
-    // 1️⃣ Fetch all trades for user
-    const { data: trades, error: tradeErr } = await supabase
-      .from('trades')
-      .select('id, symbol, side, quantity, price, fee, total_amount, status, created_at')
-      .eq('user_id', user_id)
-      .order('created_at', { ascending: true });
-
-    if (tradeErr) throw tradeErr;
-
-    // 2️⃣ Aggregate per symbol
-    const summaryMap = {};
-
-    trades.forEach(tr => {
-      const { symbol, side, quantity, price, fee, status, created_at } = tr;
-
-      if (!summaryMap[symbol]) {
-        summaryMap[symbol] = {
-          net_quantity: 0,
-          total_buy_amount: 0, // sum(quantity * price)
-          total_buy_qty: 0,    // sum(quantity)
-          total_fee: 0,
-          first_buy_time: null
-        };
-      }
-
-      const s = summaryMap[symbol];
-
-      if (side === 'buy') {
-        s.net_quantity += Number(quantity);
-        if (status === 'active') {
-          s.total_buy_amount += Number(quantity) * Number(price);
-          s.total_buy_qty += Number(quantity);
-          s.total_fee += Number(fee || 0);
-        }
-        if (!s.first_buy_time) s.first_buy_time = created_at;
-      }
-
-      if (side === 'sell') {
-        s.net_quantity -= Number(quantity);
-      }
-    });
-
-    // 3️⃣ Fetch current token prices
-    const symbols = Object.keys(summaryMap);
-    const { data: prices } = await supabase
-      .from('tokens')
-      .select('symbol, price')
-      .in('symbol', symbols);
-
-    const priceMap = {};
-    prices.forEach(p => priceMap[p.symbol] = Number(p.price));
-
-    // 4️⃣ Prepare final summary
-    const result = symbols.map(symbol => {
-      const s = summaryMap[symbol];
-      const avg_buy_price = s.total_buy_qty ? +(s.total_buy_amount / s.total_buy_qty).toFixed(2) : 0;
-      const amount_invested = +(s.total_buy_amount + s.total_fee).toFixed(2);
-      return {
-        symbol,
-        net_quantity: +s.net_quantity.toFixed(4),
-        avg_buy_price,
-        amount_invested,
-        current_price: priceMap[symbol] || 0,
-        status: s.net_quantity > 0 ? 'active' : 'closed',
-        first_buy_time: s.first_buy_time
-      };
-    });
-
-    res.json({ success: true, trades: result });
-
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 
 // =======================
@@ -759,32 +734,115 @@ app.post('/razorpay/webhook', async (req, res) => {
 app.get('/portfolio/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
+    if (!uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    const { data, error } = await supabase
-      .from('portfolio_holdings')
-      .select('symbol, quantity, avg_buy_price, amount_invested');
+    // Wallets
+    const { data: wallets, error: walletErr } = await supabase
+      .from('wallets')
+      .select('*')
+      .eq('user_id', user_id);
 
-    if (error) throw error;
+    if (walletErr) throw walletErr;
 
-    const { data: prices } = await supabase
+    // Trades (ONLY ACTIVE)
+    const { data: trades, error: tradeErr } = await supabase
+      .from('trades')
+      .select('symbol, side, quantity, price')
+      .eq('user_id', user_id)
+      .eq('status', 'active')
+      .order('created_at', { ascending: true });
+
+    if (tradeErr) throw tradeErr;
+
+    // ===== STRONG CALCULATION =====
+    const map = {};
+
+    for (const tr of trades) {
+      if (!map[tr.symbol]) {
+        map[tr.symbol] = {
+          qty: 0,
+          cost: 0
+        };
+      }
+
+      if (tr.side === 'buy') {
+        map[tr.symbol].qty += Number(tr.quantity);
+        map[tr.symbol].cost += Number(tr.quantity) * Number(tr.price);
+      }
+
+      if (tr.side === 'sell') {
+        const sellQty = Number(tr.quantity);
+
+        // proportional cost reduction
+        const avg = map[tr.symbol].qty > 0
+          ? map[tr.symbol].cost / map[tr.symbol].qty
+          : 0;
+
+        map[tr.symbol].qty -= sellQty;
+        map[tr.symbol].cost -= sellQty * avg;
+
+        // safety
+        if (map[tr.symbol].qty < 0) {
+          map[tr.symbol].qty = 0;
+          map[tr.symbol].cost = 0;
+        }
+      }
+    }
+
+    // Fetch prices
+    const symbols = Object.keys(map).filter(s => map[s].qty > 0);
+
+    if (!symbols.length) {
+      return res.json({
+        success: true,
+        wallets,
+        portfolio: [],
+        total_portfolio_value: 0
+      });
+    }
+
+    const { data: prices, error: priceErr } = await supabase
       .from('tokens')
-      .select('symbol, price');
+      .select('symbol, price')
+      .in('symbol', symbols);
+
+    if (priceErr) throw priceErr;
 
     const priceMap = {};
     prices.forEach(p => priceMap[p.symbol] = Number(p.price));
 
-    const portfolio = data.map(p => ({
-      symbol: p.symbol,
-      net_quantity: Number(p.quantity),
-      avg_buy_price: Number(p.avg_buy_price),
-      amount_invested: Number(p.amount_invested),
-      current_price: priceMap[p.symbol] || 0,
-      total_value: +(p.quantity * (priceMap[p.symbol] || 0)).toFixed(2)
-    }));
+    // Build portfolio
+    const portfolio = symbols.map(symbol => {
+      const qty = map[symbol].qty;
+      const cost = map[symbol].cost;
+      const avgBuy = qty > 0 ? cost / qty : 0;
+      const currentPrice = priceMap[symbol] || 0;
 
-    res.json({ success: true, portfolio });
+      return {
+        symbol,
+        net_quantity: Number(qty.toFixed(8)),
+        avg_buy_price: Number(avgBuy.toFixed(8)),
+        current_price: currentPrice,
+        total_value: Number((qty * currentPrice).toFixed(2))
+      };
+    });
+
+    const totalPortfolioValue = portfolio.reduce(
+      (sum, p) => sum + p.total_value, 0
+    );
+
+    res.json({
+      success: true,
+      wallets,
+      portfolio,
+      total_portfolio_value: Number(totalPortfolioValue.toFixed(2))
+    });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
   }
 });
 
