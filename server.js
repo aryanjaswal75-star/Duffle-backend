@@ -417,15 +417,18 @@ app.post('/apply-referral', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY WITH INVESTED AMOUNT ONLY
 // =======================
+// =======================
+// USER TRADES SUMMARY WITH ENTRY PRICE (FIRST ORDER) & TOTAL INVESTED
+// =======================
 app.get('/trades-summary/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // Fetch all active trades
+    // Fetch all active trades ordered by creation time ASC
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('symbol, side, quantity, price, created_at')
+      .select('symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
       .order('created_at', { ascending: true });
@@ -436,45 +439,40 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       if (!summaryMap[tr.symbol]) {
         summaryMap[tr.symbol] = {
           net_quantity: 0,
-          total_invested: 0,     // quantity * price (before fee)
-          side: tr.side,
-          entry_price_total: 0,
-          entry_quantity_total: 0,
-          last_created_at: tr.created_at
+          amount_invested: 0,   // sum of total_amount including fee
+          side: tr.side,         // last trade side
+          entry_price: null,     // first buy trade price
+          created_at: null       // first buy trade timestamp
         };
       }
 
       // Net quantity
       summaryMap[tr.symbol].net_quantity += tr.side === 'buy' ? Number(tr.quantity) : -Number(tr.quantity);
 
-      // Total invested (before fee)
+      // Total invested (sum of total_amount including fee)
       if (tr.side === 'buy') {
-        const invested = Number(tr.price) * Number(tr.quantity);
-        summaryMap[tr.symbol].total_invested += invested;
+        summaryMap[tr.symbol].amount_invested += Number(tr.total_amount);
 
-        // For average entry price
-        summaryMap[tr.symbol].entry_price_total += invested;
-        summaryMap[tr.symbol].entry_quantity_total += Number(tr.quantity);
+        // Set entry_price and created_at from first buy only
+        if (summaryMap[tr.symbol].entry_price === null) {
+          summaryMap[tr.symbol].entry_price = Number(tr.price);
+          summaryMap[tr.symbol].created_at = tr.created_at;
+        }
       }
 
-      // Track last trade side and timestamp
+      // Update last trade side
       summaryMap[tr.symbol].side = tr.side;
-      summaryMap[tr.symbol].last_created_at = tr.created_at;
     });
 
     const tradesSummary = Object.keys(summaryMap).map(symbol => {
       const s = summaryMap[symbol];
-      const entry_price = s.entry_quantity_total
-        ? +(s.entry_price_total / s.entry_quantity_total).toFixed(2)
-        : 0;
-
       return {
         symbol,
         net_quantity: +s.net_quantity.toFixed(4),
-        amount_invested: +s.total_invested.toFixed(2),   // before fee
+        amount_invested: +s.amount_invested.toFixed(2), // includes fee
         side: s.side,
-        entry_price,
-        created_at: s.last_created_at
+        entry_price: s.entry_price ? +s.entry_price.toFixed(2) : 0,
+        created_at: s.created_at
       };
     });
 
