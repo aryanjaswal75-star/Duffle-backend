@@ -383,38 +383,32 @@ app.post('/sell', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY
 // =======================
+// =======================
+// TRADES SUMMARY WITH TOTAL INVESTED
+// =======================
 app.get('/trades/:user_id', async (req, res) => {
   try {
-    let { user_id } = req.params;
+    const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // Fetch all active trades for the user
+    // Fetch all trades for the user
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('id, symbol, side, quantity, price, total_amount, created_at')
+      .select('symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
-      .eq('status', 'active')
       .order('created_at', { ascending: false });
     if (error) throw error;
 
-    // Format trades with calculated fee
-    const formattedTrades = (trades || []).map(tr => {
-      const entryPrice = Number(tr.price);
-      const qty = Number(tr.quantity);
-      const totalAmount = Number(tr.total_amount);
-      const fee = totalAmount - (entryPrice * qty);
-
-      return {
-        id: tr.id,
-        side: tr.side,
-        symbol: tr.symbol,
-        entry_price: entryPrice,    // price where user entered trade
-        total_amount: totalAmount,  // includes fee
-        quantity: qty,
-        fee: fee > 0 ? fee : 0,
-        created_at: tr.created_at
-      };
-    });
+    // Map trades with calculated invested amount
+    const formattedTrades = (trades || []).map(tr => ({
+      symbol: tr.symbol,
+      side: tr.side,
+      quantity: Number(tr.quantity),
+      price: Number(tr.price),
+      total_amount: Number(tr.total_amount),       // includes any fee
+      invested_amount: +(Number(tr.price) * Number(tr.quantity)).toFixed(2), // pure invested
+      created_at: tr.created_at
+    }));
 
     res.json({ success: true, trades: formattedTrades });
   } catch (err) {
