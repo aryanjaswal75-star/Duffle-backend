@@ -428,63 +428,36 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // Fetch all active trades ordered by creation time ASC
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('symbol, side, quantity, price, created_at')
+      .select('id, symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
       .order('created_at', { ascending: true });
+
     if (error) throw error;
 
-    const summaryMap = {};
-    trades.forEach(tr => {
-      if (!summaryMap[tr.symbol]) {
-        summaryMap[tr.symbol] = {
-          net_quantity: 0,
-          amount_invested: 0,   // sum of quantity * price (before fee)
-          side: tr.side,
-          entry_price: null,     // first buy trade price
-          created_at: null       // first buy trade timestamp
-        };
-      }
+    const result = trades.map(tr => {
+      const rawAmount = Number(tr.price) * Number(tr.quantity);
+      const fee = rawAmount - Number(tr.total_amount);
 
-      // Net quantity
-      summaryMap[tr.symbol].net_quantity += tr.side === 'buy' ? Number(tr.quantity) : -Number(tr.quantity);
-
-      // Total invested before fee
-      if (tr.side === 'buy') {
-        summaryMap[tr.symbol].amount_invested += Number(tr.price) * Number(tr.quantity);
-
-        // Set entry_price and created_at from first buy only
-        if (summaryMap[tr.symbol].entry_price === null) {
-          summaryMap[tr.symbol].entry_price = Number(tr.price);
-          summaryMap[tr.symbol].created_at = tr.created_at;
-        }
-      }
-
-      // Update last trade side
-      summaryMap[tr.symbol].side = tr.side;
-    });
-
-    const tradesSummary = Object.keys(summaryMap).map(symbol => {
-      const s = summaryMap[symbol];
       return {
-        symbol,
-        net_quantity: +s.net_quantity.toFixed(4),
-        amount_invested: +s.amount_invested.toFixed(2), // before fee
-        side: s.side,
-        entry_price: s.entry_price ? +s.entry_price.toFixed(2) : 0,
-        created_at: s.created_at
+        trade_id: tr.id,
+        symbol: tr.symbol,
+        side: tr.side,
+        quantity: +Number(tr.quantity).toFixed(4),
+        entry_price: +Number(tr.price).toFixed(2),
+        amount_invested: +(rawAmount + fee).toFixed(2), // ✅ ORIGINAL AMOUNT
+        created_at: tr.created_at
       };
     });
 
-    res.json({ success: true, trades: tradesSummary });
+    res.json({ success: true, trades: result });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 
 
