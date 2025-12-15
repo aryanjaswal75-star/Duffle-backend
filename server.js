@@ -756,80 +756,38 @@ app.post('/razorpay/webhook', async (req, res) => {
   }
 });
 
-// =======================
-// USER PORTFOLIO
-// =======================
 app.get('/portfolio/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // 1️⃣ Fetch wallets
-    const { data: wallets } = await supabase
-      .from('wallets')
-      .select('*')
-      .eq('user_id', user_id);
+    const { data, error } = await supabase
+      .from('portfolio_holdings')
+      .select('symbol, quantity, avg_buy_price, amount_invested');
 
-    // 2️⃣ Fetch all trades
-    const { data: trades } = await supabase
-      .from('trades')
-      .select('id, symbol, side, quantity, price, fee, total_amount, status')
-      .eq('user_id', user_id)
-      .order('created_at', { ascending: true });
+    if (error) throw error;
 
-    // 3️⃣ Calculate portfolio per token
-    const tokenMap = {};
-    trades.forEach(tr => {
-      const { symbol, side, quantity, price, fee, status } = tr;
-      if (!tokenMap[symbol]) tokenMap[symbol] = { net_qty: 0, total_buy_amount: 0, total_buy_qty: 0, total_fee: 0 };
-
-      const t = tokenMap[symbol];
-
-      if (side === 'buy') {
-        t.net_qty += Number(quantity);
-        if (status === 'active') {
-          t.total_buy_amount += Number(quantity) * Number(price);
-          t.total_buy_qty += Number(quantity);
-          t.total_fee += Number(fee || 0);
-        }
-      }
-      if (side === 'sell') {
-        t.net_qty -= Number(quantity);
-      }
-    });
-
-    // 4️⃣ Fetch current token prices
-    const symbols = Object.keys(tokenMap);
-    const { data: tokenPrices } = await supabase
+    const { data: prices } = await supabase
       .from('tokens')
-      .select('symbol, price')
-      .in('symbol', symbols);
+      .select('symbol, price');
 
     const priceMap = {};
-    (tokenPrices || []).forEach(t => priceMap[t.symbol] = Number(t.price));
+    prices.forEach(p => priceMap[p.symbol] = Number(p.price));
 
-    // 5️⃣ Build final portfolio
-    const portfolio = symbols.map(symbol => {
-      const t = tokenMap[symbol];
-      const avg_buy_price = t.total_buy_qty ? +(t.total_buy_amount / t.total_buy_qty).toFixed(2) : 0;
-      const total_value = +(t.net_qty * (priceMap[symbol] || 0)).toFixed(2);
-      return {
-        symbol,
-        net_quantity: +t.net_qty.toFixed(4),
-        avg_buy_price,
-        total_value,
-        status: t.net_qty > 0 ? 'active' : 'closed'
-      };
-    });
+    const portfolio = data.map(p => ({
+      symbol: p.symbol,
+      net_quantity: Number(p.quantity),
+      avg_buy_price: Number(p.avg_buy_price),
+      amount_invested: Number(p.amount_invested),
+      current_price: priceMap[p.symbol] || 0,
+      total_value: +(p.quantity * (priceMap[p.symbol] || 0)).toFixed(2)
+    }));
 
-    const total_portfolio_value = portfolio.reduce((acc, t) => acc + t.total_value, 0);
-
-    res.json({ success: true, wallets, portfolio, total_portfolio_value });
-
+    res.json({ success: true, portfolio });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
