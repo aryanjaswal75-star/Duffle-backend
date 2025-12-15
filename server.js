@@ -389,6 +389,9 @@ app.post('/sell', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY
 // =======================
+// =======================
+// USER TRADES SUMMARY WITH SIDE, CREATED_AT, FEE
+// =======================
 app.get('/trades-summary/:user_id', async (req, res) => {
   try {
     let { user_id } = req.params;
@@ -397,30 +400,42 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     // Fetch all active trades for the user
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('symbol, side, quantity, total_amount')
+      .select('symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
-      .eq('status', 'active');
+      .eq('status', 'active')
+      .order('created_at', { ascending: false });
     if (error) throw error;
 
-    // Aggregate net quantity and total spent
+    // Aggregate net quantity and total spent including fee
     const summaryMap = {};
     trades.forEach(tr => {
-      if (!summaryMap[tr.symbol]) summaryMap[tr.symbol] = { net_quantity: 0, amount_spent: 0 };
+      if (!summaryMap[tr.symbol]) summaryMap[tr.symbol] = { net_quantity: 0, amount_spent: 0, trades: [] };
+
       if (tr.side === 'buy') {
         summaryMap[tr.symbol].net_quantity += Number(tr.quantity);
-        summaryMap[tr.symbol].amount_spent += Number(tr.total_amount);
+        summaryMap[tr.symbol].amount_spent += Number(tr.total_amount); // total_amount includes fee
       }
       if (tr.side === 'sell') {
         summaryMap[tr.symbol].net_quantity -= Number(tr.quantity);
-        // optional: subtract amount received if you want net spending
+        // optional: subtract total_amount if you want net spend for sells
         // summaryMap[tr.symbol].amount_spent -= Number(tr.total_amount);
       }
+
+      // Keep individual trades with side and created_at
+      summaryMap[tr.symbol].trades.push({
+        side: tr.side,
+        quantity: Number(tr.quantity),
+        entry_price: Number(tr.price),
+        total_amount: Number(tr.total_amount), // includes fee
+        created_at: tr.created_at
+      });
     });
 
     const tradesSummary = Object.keys(summaryMap).map(symbol => ({
       symbol,
       net_quantity: summaryMap[symbol].net_quantity,
-      amount_spent: +summaryMap[symbol].amount_spent.toFixed(2)
+      amount_spent: +summaryMap[symbol].amount_spent.toFixed(2),
+      trades: summaryMap[symbol].trades
     }));
 
     res.json({ success: true, trades: tradesSummary });
