@@ -392,9 +392,12 @@ app.post('/sell', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY WITH SIDE, CREATED_AT, FEE
 // =======================
+// =======================
+// USER TRADES SUMMARY SIMPLE
+// =======================
 app.get('/trades-summary/:user_id', async (req, res) => {
   try {
-    let { user_id } = req.params;
+    const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
     // Fetch all active trades for the user
@@ -403,46 +406,64 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       .select('symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: true });
     if (error) throw error;
 
-    // Aggregate net quantity and total spent including fee
+    // Aggregate per symbol
     const summaryMap = {};
     trades.forEach(tr => {
-      if (!summaryMap[tr.symbol]) summaryMap[tr.symbol] = { net_quantity: 0, amount_spent: 0, trades: [] };
+      if (!summaryMap[tr.symbol]) {
+        summaryMap[tr.symbol] = {
+          net_quantity: 0,
+          amount_spent_fee: 0,
+          side: tr.side,
+          entry_price_total: 0,
+          entry_quantity_total: 0,
+          last_created_at: tr.created_at
+        };
+      }
 
+      // Update net quantity
+      summaryMap[tr.symbol].net_quantity += tr.side === 'buy' ? Number(tr.quantity) : -Number(tr.quantity);
+
+      // Sum total amount spent including fee
       if (tr.side === 'buy') {
-        summaryMap[tr.symbol].net_quantity += Number(tr.quantity);
-        summaryMap[tr.symbol].amount_spent += Number(tr.total_amount); // total_amount includes fee
-      }
-      if (tr.side === 'sell') {
-        summaryMap[tr.symbol].net_quantity -= Number(tr.quantity);
-        // optional: subtract total_amount if you want net spend for sells
-        // summaryMap[tr.symbol].amount_spent -= Number(tr.total_amount);
+        summaryMap[tr.symbol].amount_spent_fee += Number(tr.total_amount);
       }
 
-      // Keep individual trades with side and created_at
-      summaryMap[tr.symbol].trades.push({
-        side: tr.side,
-        quantity: Number(tr.quantity),
-        entry_price: Number(tr.price),
-        total_amount: Number(tr.total_amount), // includes fee
-        created_at: tr.created_at
-      });
+      // Sum for average entry price
+      if (tr.side === 'buy') {
+        summaryMap[tr.symbol].entry_price_total += Number(tr.price) * Number(tr.quantity);
+        summaryMap[tr.symbol].entry_quantity_total += Number(tr.quantity);
+      }
+
+      // Update last created_at and side
+      summaryMap[tr.symbol].last_created_at = tr.created_at;
+      summaryMap[tr.symbol].side = tr.side;
     });
 
-    const tradesSummary = Object.keys(summaryMap).map(symbol => ({
-      symbol,
-      net_quantity: summaryMap[symbol].net_quantity,
-      amount_spent: +summaryMap[symbol].amount_spent.toFixed(2),
-      trades: summaryMap[symbol].trades
-    }));
+    // Format final output
+    const tradesSummary = Object.keys(summaryMap).map(symbol => {
+      const s = summaryMap[symbol];
+      const entry_price = s.entry_quantity_total
+        ? +(s.entry_price_total / s.entry_quantity_total).toFixed(2)
+        : 0;
+      return {
+        symbol,
+        net_quantity: s.net_quantity,
+        "amount_spent+fee": +s.amount_spent_fee.toFixed(2),
+        side: s.side,
+        entry_price,
+        created_at: s.last_created_at
+      };
+    });
 
     res.json({ success: true, trades: tradesSummary });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
