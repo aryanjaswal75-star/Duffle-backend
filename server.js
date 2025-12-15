@@ -428,10 +428,9 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // 1️⃣ Fetch trades
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('symbol, side, quantity, price, total_amount, created_at')
+      .select('symbol, side, quantity, price, fee, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
       .order('created_at', { ascending: true });
@@ -443,7 +442,6 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     trades.forEach(tr => {
       if (!summaryMap[tr.symbol]) {
         summaryMap[tr.symbol] = {
-          buy_qty: 0,
           net_quantity: 0,
           amount_invested: 0,
           first_buy_time: null
@@ -452,11 +450,9 @@ app.get('/trades-summary/:user_id', async (req, res) => {
 
       if (tr.side === 'buy') {
         const rawAmount = Number(tr.price) * Number(tr.quantity);
-        const fee = rawAmount - Number(tr.total_amount);
 
-        summaryMap[tr.symbol].buy_qty += Number(tr.quantity);
         summaryMap[tr.symbol].net_quantity += Number(tr.quantity);
-        summaryMap[tr.symbol].amount_invested += rawAmount + fee;
+        summaryMap[tr.symbol].amount_invested += rawAmount + Number(tr.fee || 0);
 
         if (!summaryMap[tr.symbol].first_buy_time) {
           summaryMap[tr.symbol].first_buy_time = tr.created_at;
@@ -468,30 +464,23 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       }
     });
 
-    // 2️⃣ Fetch current prices
     const symbols = Object.keys(summaryMap);
 
-    const { data: prices, error: priceError } = await supabase
+    const { data: prices } = await supabase
       .from('tokens')
       .select('symbol, price')
       .in('symbol', symbols);
 
-    if (priceError) throw priceError;
-
     const priceMap = {};
-    prices.forEach(p => {
-      priceMap[p.symbol] = Number(p.price);
-    });
+    prices.forEach(p => (priceMap[p.symbol] = Number(p.price)));
 
-    // 3️⃣ Final response
     const result = symbols.map(symbol => {
       const s = summaryMap[symbol];
-
       return {
         symbol,
         net_quantity: +s.net_quantity.toFixed(4),
-        amount_invested: +s.amount_invested.toFixed(2),
-        current_price: priceMap[symbol] ?? 0, // ✅ replaced entry_price
+        amount_invested: +s.amount_invested.toFixed(2), // ✅ fee included
+        current_price: priceMap[symbol] ?? 0,
         side: s.net_quantity > 0 ? 'buy' : 'sell',
         created_at: s.first_buy_time
       };
