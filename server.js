@@ -428,6 +428,7 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
+    // 1️⃣ Fetch trades
     const { data: trades, error } = await supabase
       .from('trades')
       .select('symbol, side, quantity, price, total_amount, created_at')
@@ -467,16 +468,30 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       }
     });
 
-    const result = Object.keys(summaryMap).map(symbol => {
+    // 2️⃣ Fetch current prices
+    const symbols = Object.keys(summaryMap);
+
+    const { data: prices, error: priceError } = await supabase
+      .from('tokens')
+      .select('symbol, price')
+      .in('symbol', symbols);
+
+    if (priceError) throw priceError;
+
+    const priceMap = {};
+    prices.forEach(p => {
+      priceMap[p.symbol] = Number(p.price);
+    });
+
+    // 3️⃣ Final response
+    const result = symbols.map(symbol => {
       const s = summaryMap[symbol];
 
       return {
         symbol,
         net_quantity: +s.net_quantity.toFixed(4),
-        amount_invested: +s.amount_invested.toFixed(2), // FULL spend
-        entry_price: s.buy_qty > 0
-          ? +(s.amount_invested / s.buy_qty).toFixed(2)
-          : 0,
+        amount_invested: +s.amount_invested.toFixed(2),
+        current_price: priceMap[symbol] ?? 0, // ✅ replaced entry_price
         side: s.net_quantity > 0 ? 'buy' : 'sell',
         created_at: s.first_buy_time
       };
