@@ -383,7 +383,7 @@ app.post('/sell', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY
 // =======================
-app.get('/trades-summary/:user_id', async (req, res) => {
+app.get('/trades/:user_id', async (req, res) => {
   try {
     let { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
