@@ -430,25 +430,55 @@ app.get('/trades-summary/:user_id', async (req, res) => {
 
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('id, symbol, side, quantity, price, total_amount, created_at')
+      .select('symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
       .order('created_at', { ascending: true });
 
     if (error) throw error;
 
-    const result = trades.map(tr => {
-      const rawAmount = Number(tr.price) * Number(tr.quantity);
-      const fee = rawAmount - Number(tr.total_amount);
+    const summaryMap = {};
+
+    trades.forEach(tr => {
+      if (!summaryMap[tr.symbol]) {
+        summaryMap[tr.symbol] = {
+          buy_qty: 0,
+          net_quantity: 0,
+          amount_invested: 0,
+          first_buy_time: null
+        };
+      }
+
+      if (tr.side === 'buy') {
+        const rawAmount = Number(tr.price) * Number(tr.quantity);
+        const fee = rawAmount - Number(tr.total_amount);
+
+        summaryMap[tr.symbol].buy_qty += Number(tr.quantity);
+        summaryMap[tr.symbol].net_quantity += Number(tr.quantity);
+        summaryMap[tr.symbol].amount_invested += rawAmount + fee;
+
+        if (!summaryMap[tr.symbol].first_buy_time) {
+          summaryMap[tr.symbol].first_buy_time = tr.created_at;
+        }
+      }
+
+      if (tr.side === 'sell') {
+        summaryMap[tr.symbol].net_quantity -= Number(tr.quantity);
+      }
+    });
+
+    const result = Object.keys(summaryMap).map(symbol => {
+      const s = summaryMap[symbol];
 
       return {
-        trade_id: tr.id,
-        symbol: tr.symbol,
-        side: tr.side,
-        quantity: +Number(tr.quantity).toFixed(4),
-        entry_price: +Number(tr.price).toFixed(2),
-        amount_invested: +(rawAmount + fee).toFixed(2), // ✅ ORIGINAL AMOUNT
-        created_at: tr.created_at
+        symbol,
+        net_quantity: +s.net_quantity.toFixed(4),
+        amount_invested: +s.amount_invested.toFixed(2), // FULL spend
+        entry_price: s.buy_qty > 0
+          ? +(s.amount_invested / s.buy_qty).toFixed(2)
+          : 0,
+        side: s.net_quantity > 0 ? 'buy' : 'sell',
+        created_at: s.first_buy_time
       };
     });
 
