@@ -424,7 +424,7 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       .select('symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
-      .order('created_at', { ascending: true });
+      .order('created_at', { ascending: true }); // oldest first
     if (error) throw error;
 
     // Aggregate per symbol
@@ -434,45 +434,44 @@ app.get('/trades-summary/:user_id', async (req, res) => {
         summaryMap[tr.symbol] = {
           net_quantity: 0,
           amount_spent_fee: 0,
+          first_entry_price: null,
           side: tr.side,
-          entry_price_total: 0,
-          entry_quantity_total: 0,
-          last_created_at: tr.created_at
+          first_created_at: tr.created_at
         };
       }
 
       // Update net quantity
       summaryMap[tr.symbol].net_quantity += tr.side === 'buy' ? Number(tr.quantity) : -Number(tr.quantity);
 
-      // Sum total amount spent including fee
+      // Sum total amount spent including fee (only for buys)
       if (tr.side === 'buy') {
         summaryMap[tr.symbol].amount_spent_fee += Number(tr.total_amount);
       }
 
-      // Sum for average entry price
-      if (tr.side === 'buy') {
-        summaryMap[tr.symbol].entry_price_total += Number(tr.price) * Number(tr.quantity);
-        summaryMap[tr.symbol].entry_quantity_total += Number(tr.quantity);
+      // Save first entry price (price of first buy)
+      if (tr.side === 'buy' && summaryMap[tr.symbol].first_entry_price === null) {
+        summaryMap[tr.symbol].first_entry_price = Number(tr.price);
       }
 
-      // Update last created_at and side
-      summaryMap[tr.symbol].last_created_at = tr.created_at;
+      // Save first trade created_at
+      if (summaryMap[tr.symbol].first_created_at > tr.created_at) {
+        summaryMap[tr.symbol].first_created_at = tr.created_at;
+      }
+
+      // Keep last side for current position
       summaryMap[tr.symbol].side = tr.side;
     });
 
     // Format final output
     const tradesSummary = Object.keys(summaryMap).map(symbol => {
       const s = summaryMap[symbol];
-      const entry_price = s.entry_quantity_total
-        ? +(s.entry_price_total / s.entry_quantity_total).toFixed(2)
-        : 0;
       return {
         symbol,
         net_quantity: s.net_quantity,
         "amount_spent+fee": +s.amount_spent_fee.toFixed(2),
         side: s.side,
-        entry_price,
-        created_at: s.last_created_at
+        entry_price: s.first_entry_price || 0,
+        created_at: s.first_created_at
       };
     });
 
