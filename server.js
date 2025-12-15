@@ -420,6 +420,9 @@ app.post('/apply-referral', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY WITH ENTRY PRICE (FIRST ORDER) & TOTAL INVESTED
 // =======================
+// =======================
+// USER TRADES SUMMARY WITH AMOUNT INVESTED BEFORE FEE
+// =======================
 app.get('/trades-summary/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
@@ -428,7 +431,7 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     // Fetch all active trades ordered by creation time ASC
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('symbol, side, quantity, price, total_amount, created_at')
+      .select('symbol, side, quantity, price, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
       .order('created_at', { ascending: true });
@@ -439,8 +442,8 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       if (!summaryMap[tr.symbol]) {
         summaryMap[tr.symbol] = {
           net_quantity: 0,
-          amount_invested: 0,   // sum of total_amount including fee
-          side: tr.side,         // last trade side
+          amount_invested: 0,   // sum of quantity * price (before fee)
+          side: tr.side,
           entry_price: null,     // first buy trade price
           created_at: null       // first buy trade timestamp
         };
@@ -449,9 +452,9 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       // Net quantity
       summaryMap[tr.symbol].net_quantity += tr.side === 'buy' ? Number(tr.quantity) : -Number(tr.quantity);
 
-      // Total invested (sum of total_amount including fee)
+      // Total invested before fee
       if (tr.side === 'buy') {
-        summaryMap[tr.symbol].amount_invested += Number(tr.total_amount);
+        summaryMap[tr.symbol].amount_invested += Number(tr.price) * Number(tr.quantity);
 
         // Set entry_price and created_at from first buy only
         if (summaryMap[tr.symbol].entry_price === null) {
@@ -469,7 +472,7 @@ app.get('/trades-summary/:user_id', async (req, res) => {
       return {
         symbol,
         net_quantity: +s.net_quantity.toFixed(4),
-        amount_invested: +s.amount_invested.toFixed(2), // includes fee
+        amount_invested: +s.amount_invested.toFixed(2), // before fee
         side: s.side,
         entry_price: s.entry_price ? +s.entry_price.toFixed(2) : 0,
         created_at: s.created_at
@@ -481,7 +484,6 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 
 
