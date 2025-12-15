@@ -391,35 +391,34 @@ app.get('/trades/:user_id', async (req, res) => {
     // Fetch all active trades for the user
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('symbol, side, quantity, total_amount')
+      .select('id, symbol, side, quantity, price, total_amount, created_at')
       .eq('user_id', user_id)
-      .eq('status', 'active');
+      .eq('status', 'active')
+      .order('created_at', { ascending: false });
     if (error) throw error;
 
-    // Aggregate net quantity and total spent
-    const summaryMap = {};
-    trades.forEach(tr => {
-      if (!summaryMap[tr.symbol]) summaryMap[tr.symbol] = { net_quantity: 0, amount_spent: 0 };
-      if (tr.side === 'buy') {
-        summaryMap[tr.symbol].net_quantity += Number(tr.quantity);
-        summaryMap[tr.symbol].amount_spent += Number(tr.total_amount);
-      }
-      if (tr.side === 'sell') {
-        summaryMap[tr.symbol].net_quantity -= Number(tr.quantity);
-        // optional: subtract amount received if you want net spending
-        // summaryMap[tr.symbol].amount_spent -= Number(tr.total_amount);
-      }
+    // Format trades with calculated fee
+    const formattedTrades = (trades || []).map(tr => {
+      const entryPrice = Number(tr.price);
+      const qty = Number(tr.quantity);
+      const totalAmount = Number(tr.total_amount);
+      const fee = totalAmount - (entryPrice * qty);
+
+      return {
+        id: tr.id,
+        side: tr.side,
+        symbol: tr.symbol,
+        entry_price: entryPrice,    // price where user entered trade
+        total_amount: totalAmount,  // includes fee
+        quantity: qty,
+        fee: fee > 0 ? fee : 0,
+        created_at: tr.created_at
+      };
     });
 
-    const tradesSummary = Object.keys(summaryMap).map(symbol => ({
-      symbol,
-      net_quantity: summaryMap[symbol].net_quantity,
-      amount_spent: +summaryMap[symbol].amount_spent.toFixed(2)
-    }));
-
-    res.json({ success: true, trades: tradesSummary });
+    res.json({ success: true, trades: formattedTrades });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
