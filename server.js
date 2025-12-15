@@ -385,13 +385,31 @@ app.post('/sell', async (req, res) => {
 // =======================
 // =======================
 // TRADES SUMMARY WITH TOTAL INVESTED
-// =======================
+// =======================referral
+app.post('/apply-referral', async (req, res) => {
+    const { referee_id, referral_code } = req.body;
+
+    try {
+        const { data, error } = await supabase.rpc('apply_referral_code', {
+            p_referee: referee_id,
+            p_referral_code: referral_code
+        });
+
+        if (error) throw error;
+        res.json({ success: true, message: 'Referral applied successfully' });
+    } catch (err) {
+        res.status(400).json({ success: false, error: err.message });
+    }
+});
+
 // =======================
 // USER TRADES SUMMARY
 // =======================
 // =======================
 // USER TRADES SUMMARY WITH SIDE, CREATED_AT, FEE
 // =======================
+// =======================
+// USER TRADES SUMMARY SIMPLE
 // =======================
 // USER TRADES SUMMARY SIMPLE
 // =======================
@@ -463,6 +481,7 @@ app.get('/trades-summary/:user_id', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
