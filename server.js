@@ -46,70 +46,48 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // =======================
 // USERS
 // =======================
+// USERS
 // =======================
-// =======================
-// =======================
-// USERS (EMAIL VERIFICATION ENABLED)
-// =======================
+
+// Create new auth user with public.users and wallet always created
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
 
-    if (!email) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing email"
-      });
-    }
+    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    // Create auth user (email confirmation REQUIRED)
-    const { data: createData, error: authErr } =
-      await supabase.auth.admin.createUser({
-        email,
-        password: password || Math.random().toString(36).slice(-12),
-        email_confirm: true, // 🔴 IMPORTANT
-        user_metadata: { name }
-      });
+    const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+      email,
+      password: password || Math.random().toString(36).slice(-12),
+      email_confirm: true,
+      user_metadata: { name }
+    });
 
     if (authErr) {
       if (authErr.message?.toLowerCase().includes('already')) {
-        return res.status(400).json({
-          success: false,
-          error: "Email already exists, please login"
-        });
+        return res.status(400).json({ success: false, error: "Email already exists, please login" });
       }
       throw authErr;
     }
 
     const userId = createData.user.id;
 
-    // Create public user
-    await supabase.from('users').insert({
-      id: userId,
-      email,
-      name
-    });
+    // ALWAYS create public.users
+    await supabase.from('users').upsert({ id: userId, email, name });
 
-    // Create INR wallet
-    await supabase.from('wallets').insert({
-      user_id: userId,
-      currency: 'INR',
-      balance: 0
-    });
+    // ALWAYS create wallet
+    await ensureWallet(userId, 'INR');
 
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    return res.json({
+    res.json({
       success: true,
       message: "Account created. Please verify your email before login.",
       user_id: userId
     });
 
   } catch (err) {
-    return res.status(400).json({
-      success: false,
-      error: err?.message || err
-    });
+    res.status(400).json({ success: false, error: err?.message || err });
   }
 });
 
