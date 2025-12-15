@@ -498,45 +498,26 @@ app.get('/trades-summary/:user_id', async (req, res) => {
 // =======================
 // TRANSACTION: deposit / withdraw
 // =======================
-app.post('/transaction', async (req, res) => {
+app.get('/transactions/:user_id', async (req, res) => {
   try {
-    let { user_id, type, amount, currency } = req.body;
-    if (!type || !amount) throw new Error("Missing type or amount");
-    if (!['deposit', 'withdraw'].includes(type)) throw new Error("Invalid transaction type");
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+    let { user_id } = req.params;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    let { data: wallet } = await supabase
-      .from('wallets')
+    const { data, error } = await supabase
+      .from('transactions')
       .select('*')
       .eq('user_id', user_id)
-      .eq('currency', currency || 'INR')
-      .maybeSingle();
+      .eq('is_user_visible', true)  // only show user-visible transactions
+      .order('created_at', { ascending: false });
 
-    if (!wallet) {
-      const { data: newWallet } = await supabase
-        .from('wallets')
-        .insert([{ user_id, currency: currency || 'INR', balance: 0 }])
-        .select()
-        .maybeSingle();
-      wallet = newWallet;
-    }
+    if (error) throw error;
 
-    const newBalance = type === 'deposit' ? Number(wallet.balance) + Number(amount) : Number(wallet.balance) - Number(amount);
-    if (newBalance < 0) throw new Error("Insufficient balance");
-
-    await supabase
-      .from('wallets')
-      .update({ balance: newBalance })
-      .eq('id', wallet.id);
-
-    await supabase.from('transactions').insert([{ id: uuidv4(), user_id, type, amount, currency: currency || "INR", status: "completed" }]);
-    await logAdminAction(user_id, type, { amount, currency });
-
-    res.json({ success: true, balance: newBalance, user_id });
+    res.json({ success: true, transactions: data });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // PUBLIC TOKENS
