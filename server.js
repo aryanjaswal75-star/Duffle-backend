@@ -618,13 +618,15 @@ app.get('/balance/:user_id', async (req, res) => {
 app.get('/transactions/:user_id', async (req, res) => {
   try {
     let { user_id } = req.params;
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
     const { data, error } = await supabase
       .from('transactions')
       .select('*')
       .eq('user_id', user_id)
+      .in('type', ['deposit', 'withdraw']) // Filter only deposit & withdraw
       .order('created_at', { ascending: false });
+
     if (error) throw error;
 
     res.json({ success: true, transactions: data });
@@ -632,6 +634,7 @@ app.get('/transactions/:user_id', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // ADMIN AUDIT
