@@ -413,65 +413,68 @@ app.post('/apply-referral', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY SIMPLE
 // =======================
+
+// =======================
+// USER TRADES SUMMARY WITH INVESTED AMOUNT ONLY
+// =======================
 app.get('/trades-summary/:user_id', async (req, res) => {
   try {
     const { user_id } = req.params;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // Fetch all active trades for the user
+    // Fetch all active trades
     const { data: trades, error } = await supabase
       .from('trades')
-      .select('symbol, side, quantity, price, total_amount, created_at')
+      .select('symbol, side, quantity, price, created_at')
       .eq('user_id', user_id)
       .eq('status', 'active')
-      .order('created_at', { ascending: true }); // oldest first
+      .order('created_at', { ascending: true });
     if (error) throw error;
 
-    // Aggregate per symbol
     const summaryMap = {};
     trades.forEach(tr => {
       if (!summaryMap[tr.symbol]) {
         summaryMap[tr.symbol] = {
           net_quantity: 0,
-          amount_spent_fee: 0,
-          first_entry_price: null,
+          total_invested: 0,     // quantity * price (before fee)
           side: tr.side,
-          first_created_at: tr.created_at
+          entry_price_total: 0,
+          entry_quantity_total: 0,
+          last_created_at: tr.created_at
         };
       }
 
-      // Update net quantity
+      // Net quantity
       summaryMap[tr.symbol].net_quantity += tr.side === 'buy' ? Number(tr.quantity) : -Number(tr.quantity);
 
-      // Sum total amount spent including fee (only for buys)
+      // Total invested (before fee)
       if (tr.side === 'buy') {
-        summaryMap[tr.symbol].amount_spent_fee += Number(tr.total_amount);
+        const invested = Number(tr.price) * Number(tr.quantity);
+        summaryMap[tr.symbol].total_invested += invested;
+
+        // For average entry price
+        summaryMap[tr.symbol].entry_price_total += invested;
+        summaryMap[tr.symbol].entry_quantity_total += Number(tr.quantity);
       }
 
-      // Save first entry price (price of first buy)
-      if (tr.side === 'buy' && summaryMap[tr.symbol].first_entry_price === null) {
-        summaryMap[tr.symbol].first_entry_price = Number(tr.price);
-      }
-
-      // Save first trade created_at
-      if (summaryMap[tr.symbol].first_created_at > tr.created_at) {
-        summaryMap[tr.symbol].first_created_at = tr.created_at;
-      }
-
-      // Keep last side for current position
+      // Track last trade side and timestamp
       summaryMap[tr.symbol].side = tr.side;
+      summaryMap[tr.symbol].last_created_at = tr.created_at;
     });
 
-    // Format final output
     const tradesSummary = Object.keys(summaryMap).map(symbol => {
       const s = summaryMap[symbol];
+      const entry_price = s.entry_quantity_total
+        ? +(s.entry_price_total / s.entry_quantity_total).toFixed(2)
+        : 0;
+
       return {
         symbol,
-        net_quantity: s.net_quantity,
-        "amount_spent+fee": +s.amount_spent_fee.toFixed(2),
+        net_quantity: +s.net_quantity.toFixed(4),
+        amount_invested: +s.total_invested.toFixed(2),   // before fee
         side: s.side,
-        entry_price: s.first_entry_price || 0,
-        created_at: s.first_created_at
+        entry_price,
+        created_at: s.last_created_at
       };
     });
 
