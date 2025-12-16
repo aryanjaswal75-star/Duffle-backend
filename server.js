@@ -720,16 +720,46 @@ app.post('/premium/purchase', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+// =======================
+// APPLY REFERRAL PREMIUM
+// =======================
 app.post('/premium/referral', async (req, res) => {
   try {
-    const { referrer_id, referee_id } = req.body;
+    let { referrer_id, referee_id } = req.body;
 
-    await ensureUserExists(referrer_id);
-    await ensureUserExists(referee_id);
+    if (!referrer_id || !uuidValidate(referrer_id))
+      throw new Error("Invalid referrer_id");
 
+    if (!referee_id || !uuidValidate(referee_id))
+      throw new Error("Invalid referee_id");
+
+    // ✅ CHECK REFERRER EXISTS
+    const { data: referrer } = await supabase
+      .from('users')
+      .select('id')
+      .eq('id', referrer_id)
+      .maybeSingle();
+
+    if (!referrer)
+      throw new Error("Referrer does not exist");
+
+    // ✅ CHECK REFEREE EXISTS
+    const { data: referee } = await supabase
+      .from('users')
+      .select('id')
+      .eq('id', referee_id)
+      .maybeSingle();
+
+    if (!referee)
+      throw new Error("Referee does not exist");
+
+    // ✅ SAFE RPC CALL
     const { error } = await supabase.rpc(
       "apply_referral_premium_safe",
-      { p_referrer: referrer_id, p_referee: referee_id }
+      {
+        p_referrer: referrer_id,
+        p_referee: referee_id
+      }
     );
     if (error) throw error;
 
@@ -741,10 +771,15 @@ app.post('/premium/referral', async (req, res) => {
       referrer_id,
       referee_id
     });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
   }
 });
+
 
 // =======================
 // RAZORPAY WEBHOOK
