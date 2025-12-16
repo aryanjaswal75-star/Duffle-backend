@@ -161,6 +161,9 @@ app.post('/login', async (req, res) => {
 // =======================
 // SECURE UPDATE INFO (NAME + EMAIL IMMEDIATE)
 // =======================
+// =======================
+// SECURE UPDATE INFO (NAME + EMAIL IMMEDIATE)
+// =======================
 
 app.post('/user/update-info', async (req, res) => {
   try {
