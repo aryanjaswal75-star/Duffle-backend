@@ -48,28 +48,19 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // =======================
 // =======================
 // =======================
-// =======================
-// USERS (EMAIL VERIFICATION ENABLED)
-// =======================
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
 
-    if (!email) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing email"
-      });
-    }
+    if (!email) throw new Error("Missing email");
 
-    // Create auth user (email confirmation REQUIRED)
-    const { data: createData, error: authErr } =
-      await supabase.auth.admin.createUser({
-        email,
-        password: password || Math.random().toString(36).slice(-12),
-        email_confirm: true, // 🔴 IMPORTANT
-        user_metadata: { name }
-      });
+    // 1️⃣ Create auth user
+    const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
+      email,
+      password: password || Math.random().toString(36).slice(-12),
+      email_confirm: true, // 🔴 important
+      user_metadata: { name }
+    });
 
     if (authErr) {
       if (authErr.message?.toLowerCase().includes('already')) {
@@ -83,35 +74,48 @@ app.post('/users', async (req, res) => {
 
     const userId = createData.user.id;
 
-    // Create public user
-    await supabase.from('users').insert({
-      id: userId,
-      email,
-      name
-    });
+    // 2️⃣ Ensure public.users exists
+    const { error: userInsertErr } = await supabase
+      .from('users')
+      .upsert([{
+        id: userId,
+        email,
+        name,
+        referral_code: `REF${Math.random().toString(36).substring(2, 8).toUpperCase()}` // generate referral code
+      }], { onConflict: ['id'] });
+    if (userInsertErr) throw userInsertErr;
 
-    // Create INR wallet
-    await supabase.from('wallets').insert({
-      user_id: userId,
-      currency: 'INR',
-      balance: 0
-    });
+    // 3️⃣ Ensure wallet exists
+    const { data: existingWallet } = await supabase
+      .from('wallets')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('currency', 'INR')
+      .maybeSingle();
+
+    if (!existingWallet) {
+      const { error: walletErr } = await supabase
+        .from('wallets')
+        .insert([{ user_id: userId, currency: 'INR', balance: 0 }]);
+      if (walletErr) throw walletErr;
+    }
 
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    return res.json({
+    res.json({
       success: true,
       message: "Account created. Please verify your email before login.",
       user_id: userId
     });
 
   } catch (err) {
-    return res.status(400).json({
+    res.status(400).json({
       success: false,
       error: err?.message || err
     });
   }
 });
+
 
 // =======================
 // LOGIN (EMAIL + PASSWORD)
