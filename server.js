@@ -672,104 +672,62 @@ app.post('/premium/review', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-app.post('/premium/paid', async (req, res) => {
-  try {
-    const { user_id, days } = req.body;
-    if (!days || days <= 0) throw new Error("Invalid number of days");
-
-    await ensureUserExists(user_id);
-
-    const { error } = await supabase.rpc(
-      "apply_paid_plan",
-      { p_user_id: user_id, p_days: days }
-    );
-    if (error) throw error;
-
-    await logAdminAction(user_id, "apply_paid_plan", { days });
-
-    res.json({
-      success: true,
-      message: `Paid plan applied for ${days} days`,
-      user_id
-    });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 app.post('/premium/purchase', async (req, res) => {
   try {
     const { user_id, amount } = req.body;
-    if (!amount || amount <= 0) throw new Error("Invalid amount");
+
+    if (!amount || amount <= 0)
+      throw new Error("Invalid amount");
 
     await ensureUserExists(user_id);
 
-    const { error } = await supabase.rpc(
-      "purchase_paid_plan",
-      { p_user_id: user_id, p_amount: amount }
-    );
-    if (error) throw error;
+    // 1️⃣ GET WALLET
+    const { data: wallet, error: walletErr } = await supabase
+      .from('wallets')
+      .select('balance')
+      .eq('user_id', user_id)
+      .single();
 
-    await logAdminAction(user_id, "purchase_paid_plan", { amount });
+    if (walletErr || !wallet)
+      throw new Error("Wallet not found");
+
+    // 2️⃣ CHECK BALANCE
+    if (wallet.balance < amount)
+      throw new Error("Insufficient wallet balance");
+
+    // 3️⃣ DEDUCT BALANCE
+    const { error: deductErr } = await supabase
+      .from('wallets')
+      .update({
+        balance: wallet.balance - amount
+      })
+      .eq('user_id', user_id);
+
+    if (deductErr)
+      throw deductErr;
+
+    // 4️⃣ APPLY PAID PLAN (₹99 → 30 days handled in SQL)
+    const { error: premiumErr } = await supabase.rpc(
+      "purchase_paid_plan",
+      {
+        p_user_id: user_id,
+        p_amount: amount
+      }
+    );
+
+    if (premiumErr) throw premiumErr;
+
+    // 5️⃣ AUDIT LOG
+    await logAdminAction(
+      user_id,
+      "purchase_paid_plan",
+      { amount }
+    );
 
     res.json({
       success: true,
       message: "Paid plan purchased successfully",
       user_id
-    });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-// =======================
-// APPLY REFERRAL PREMIUM
-// =======================
-app.post('/premium/referral', async (req, res) => {
-  try {
-    let { referrer_id, referee_id } = req.body;
-
-    if (!referrer_id || !uuidValidate(referrer_id))
-      throw new Error("Invalid referrer_id");
-
-    if (!referee_id || !uuidValidate(referee_id))
-      throw new Error("Invalid referee_id");
-
-    // ✅ CHECK REFERRER EXISTS
-    const { data: referrer } = await supabase
-      .from('users')
-      .select('id')
-      .eq('id', referrer_id)
-      .maybeSingle();
-
-    if (!referrer)
-      throw new Error("Referrer does not exist");
-
-    // ✅ CHECK REFEREE EXISTS
-    const { data: referee } = await supabase
-      .from('users')
-      .select('id')
-      .eq('id', referee_id)
-      .maybeSingle();
-
-    if (!referee)
-      throw new Error("Referee does not exist");
-
-    // ✅ SAFE RPC CALL
-    const { error } = await supabase.rpc(
-      "apply_referral_premium_safe",
-      {
-        p_referrer: referrer_id,
-        p_referee: referee_id
-      }
-    );
-    if (error) throw error;
-
-    await logAdminAction(referrer_id, "apply_referral_premium", { referee_id });
-
-    res.json({
-      success: true,
-      message: "Referral premium applied",
-      referrer_id,
-      referee_id
     });
 
   } catch (err) {
@@ -779,6 +737,7 @@ app.post('/premium/referral', async (req, res) => {
     });
   }
 });
+
 
 
 // =======================
