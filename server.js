@@ -672,57 +672,50 @@ app.post('/premium/review', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 app.post('/premium/purchase', async (req, res) => {
   try {
     const { user_id, amount } = req.body;
 
-    if (!amount || amount <= 0)
-      throw new Error("Invalid amount");
+    if (!amount || amount <= 0) throw new Error("Invalid amount");
 
+    // 1️⃣ Ensure user exists
     await ensureUserExists(user_id);
 
-    // 1️⃣ GET WALLET
-    const { data: wallet, error: walletErr } = await supabase
+    // 2️⃣ Check amount first
+    if (amount != 99) throw new Error("Invalid amount. Only ₹99 is accepted for 30-day plan.");
+
+    // 3️⃣ Fetch user's wallet balance
+    const { data: walletsData, error: walletError } = await supabase
       .from('wallets')
       .select('balance')
       .eq('user_id', user_id)
       .single();
 
-    if (walletErr || !wallet)
-      throw new Error("Wallet not found");
+    if (walletError) throw walletError;
+    if (!walletsData || walletsData.balance < amount) throw new Error("Insufficient balance");
 
-    // 2️⃣ CHECK BALANCE
-    if (wallet.balance < amount)
-      throw new Error("Insufficient wallet balance");
-
-    // 3️⃣ DEDUCT BALANCE
-    const { error: deductErr } = await supabase
+    // 4️⃣ Deduct wallet money first
+    const { data: deductData, error: deductError } = await supabase
       .from('wallets')
-      .update({
-        balance: wallet.balance - amount
-      })
+      .update({ balance: walletsData.balance - amount, updated_at: new Date().toISOString() })
       .eq('user_id', user_id);
 
-    if (deductErr)
-      throw deductErr;
+    if (deductError) throw deductError;
 
-    // 4️⃣ APPLY PAID PLAN (₹99 → 30 days handled in SQL)
-    const { error: premiumErr } = await supabase.rpc(
-      "purchase_paid_plan",
-      {
-        p_user_id: user_id,
-        p_amount: amount
-      }
-    );
+    // 5️⃣ Call the SQL function to apply paid plan
+    const { error: sqlError } = await supabase.rpc("purchase_paid_plan", { p_user_id: user_id, p_amount: amount });
+    if (sqlError) {
+      // If SQL fails, refund the money
+      await supabase
+        .from('wallets')
+        .update({ balance: walletsData.balance, updated_at: new Date().toISOString() })
+        .eq('user_id', user_id);
+      throw sqlError;
+    }
 
-    if (premiumErr) throw premiumErr;
-
-    // 5️⃣ AUDIT LOG
-    await logAdminAction(
-      user_id,
-      "purchase_paid_plan",
-      { amount }
-    );
+    // 6️⃣ Log admin action
+    await logAdminAction(user_id, "purchase_paid_plan", { amount });
 
     res.json({
       success: true,
@@ -731,13 +724,9 @@ app.post('/premium/purchase', async (req, res) => {
     });
 
   } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 
 // =======================
