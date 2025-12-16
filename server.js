@@ -142,6 +142,7 @@ app.post('/login', async (req, res) => {
       .maybeSingle();
 
     const userName = profile?.name || "";
+    const referralCode = profile?.referral_code || null; // ✅ Add referral code
 
     // 4️⃣ Fetch wallet
     const { data: wallets } = await supabase
@@ -157,7 +158,8 @@ app.post('/login', async (req, res) => {
         email: user.email,
         name: userName,
         is_premium: profile?.is_premium || false,
-        premium_expiry: profile?.premium_expiry || null
+        premium_expiry: profile?.premium_expiry || null,
+        referral_code: referralCode // ✅ Send referral code
       },
       wallets,
       access_token: session.access_token,
