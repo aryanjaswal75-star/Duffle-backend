@@ -635,80 +635,114 @@ app.get('/admin_audit', async (req, res) => {
 });
 
 // =======================
-// APPLY REVIEW PREMIUM
+// Helper: Ensure User Exists
 // =======================
+async function ensureUserExists(user_id) {
+  if (!user_id || !uuidValidate(user_id)) {
+    throw new Error("Invalid user_id");
+  }
+
+  const { data, error } = await supabase
+    .from('users')
+    .select('id')
+    .eq('id', user_id)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) throw new Error("User does not exist");
+
+  return true;
+}
 app.post('/premium/review', async (req, res) => {
   try {
-    let { user_id } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    const { user_id } = req.body;
 
-    const { error } = await supabase.rpc("apply_review_premium", { p_user_id: user_id });
+    await ensureUserExists(user_id);
+
+    const { error } = await supabase.rpc(
+      "apply_review_premium",
+      { p_user_id: user_id }
+    );
     if (error) throw error;
 
     await logAdminAction(user_id, "apply_review_premium");
+
     res.json({ success: true, message: "Review premium applied", user_id });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
-
-// =======================
-// APPLY PAID PLAN
-// =======================
 app.post('/premium/paid', async (req, res) => {
   try {
-    let { user_id, days } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    const { user_id, days } = req.body;
     if (!days || days <= 0) throw new Error("Invalid number of days");
 
-    const { error } = await supabase.rpc("apply_paid_plan", { p_user_id: user_id, p_days: days });
+    await ensureUserExists(user_id);
+
+    const { error } = await supabase.rpc(
+      "apply_paid_plan",
+      { p_user_id: user_id, p_days: days }
+    );
     if (error) throw error;
 
     await logAdminAction(user_id, "apply_paid_plan", { days });
-    res.json({ success: true, message: `Paid plan applied for ${days} days`, user_id });
+
+    res.json({
+      success: true,
+      message: `Paid plan applied for ${days} days`,
+      user_id
+    });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
-
-// =======================
-// PURCHASE PAID PLAN
-// =======================
 app.post('/premium/purchase', async (req, res) => {
   try {
-    let { user_id, amount } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    const { user_id, amount } = req.body;
     if (!amount || amount <= 0) throw new Error("Invalid amount");
 
-    const { error } = await supabase.rpc("purchase_paid_plan", { p_user_id: user_id, p_amount: amount });
+    await ensureUserExists(user_id);
+
+    const { error } = await supabase.rpc(
+      "purchase_paid_plan",
+      { p_user_id: user_id, p_amount: amount }
+    );
     if (error) throw error;
 
     await logAdminAction(user_id, "purchase_paid_plan", { amount });
-    res.json({ success: true, message: "Paid plan purchased successfully", user_id });
+
+    res.json({
+      success: true,
+      message: "Paid plan purchased successfully",
+      user_id
+    });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
-
-// =======================
-// APPLY REFERRAL PREMIUM
-// =======================
 app.post('/premium/referral', async (req, res) => {
   try {
-    let { referrer_id, referee_id } = req.body;
-    if (!referrer_id || !uuidValidate(referrer_id)) throw new Error("Invalid referrer_id");
-    if (!referee_id || !uuidValidate(referee_id)) throw new Error("Invalid referee_id");
+    const { referrer_id, referee_id } = req.body;
 
-    const { error } = await supabase.rpc("apply_referral_premium_safe", {
-      p_referrer: referrer_id,
-      p_referee: referee_id
-    });
+    await ensureUserExists(referrer_id);
+    await ensureUserExists(referee_id);
+
+    const { error } = await supabase.rpc(
+      "apply_referral_premium_safe",
+      { p_referrer: referrer_id, p_referee: referee_id }
+    );
     if (error) throw error;
 
     await logAdminAction(referrer_id, "apply_referral_premium", { referee_id });
-    res.json({ success: true, message: "Referral premium applied", referrer_id, referee_id });
+
+    res.json({
+      success: true,
+      message: "Referral premium applied",
+      referrer_id,
+      referee_id
+    });
   } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
