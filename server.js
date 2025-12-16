@@ -47,75 +47,47 @@ app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // USERS
 // =======================
 // =======================
+// USERS
 // =======================
 app.post('/users', async (req, res) => {
   try {
     const { email, name, password } = req.body;
+    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
-    if (!email) throw new Error("Missing email");
+    let authUser = null;
 
-    // 1️⃣ Create auth user
     const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
-      email_confirm: true, // 🔴 important
-      user_metadata: { name }
+      user_metadata: { name },
+      
     });
 
     if (authErr) {
-      if (authErr.message?.toLowerCase().includes('already')) {
-        return res.status(400).json({
-          success: false,
-          error: "Email already exists, please login"
-        });
-      }
-      throw authErr;
-    }
+      if (authErr.message && authErr.message.includes('already')) {
+        const { data: existing, error: fetchErr } = await supabase.auth.admin.listUsers({ search: email });
+        if (fetchErr || !existing?.users?.length) throw authErr;
+        authUser = existing.users[0];
+      } else throw authErr;
+    } else authUser = createData.user;
 
-    const userId = createData.user.id;
+    const userId = authUser.id;
 
-    // 2️⃣ Ensure public.users exists
-    const { error: userInsertErr } = await supabase
+    await supabase
       .from('users')
-      .upsert([{
-        id: userId,
-        email,
-        name,
-        referral_code: `REF${Math.random().toString(36).substring(2, 8).toUpperCase()}` // generate referral code
-      }], { onConflict: ['id'] });
-    if (userInsertErr) throw userInsertErr;
+      .upsert([{ id: userId, email, name }], { onConflict: ['id'] });
 
-    // 3️⃣ Ensure wallet exists
-    const { data: existingWallet } = await supabase
+    await supabase
       .from('wallets')
-      .select('*')
-      .eq('user_id', userId)
-      .eq('currency', 'INR')
-      .maybeSingle();
-
-    if (!existingWallet) {
-      const { error: walletErr } = await supabase
-        .from('wallets')
-        .insert([{ user_id: userId, currency: 'INR', balance: 0 }]);
-      if (walletErr) throw walletErr;
-    }
+      .upsert([{ user_id: userId, currency: 'INR', balance: 0 }], { onConflict: ['user_id', 'currency'] });
 
     await logAdminAction(email, 'create_user', { id: userId, name });
 
-    res.json({
-      success: true,
-      message: "Account created. Please verify your email before login.",
-      user_id: userId
-    });
-
+    res.json({ success: true, message: 'Auth user + public user + wallet created', user_id: userId });
   } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err?.message || err
-    });
+    res.status(400).json({ success: false, error: err?.message || err });
   }
 });
-
 
 // =======================
 // LOGIN (EMAIL + PASSWORD)
