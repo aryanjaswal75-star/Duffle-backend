@@ -315,8 +315,6 @@ app.post('/reset-password', async (req, res) => {
   }
 });
 
-
-
 // =======================
 // BUY TOKEN
 // =======================
@@ -326,6 +324,7 @@ app.post('/buy', async (req, res) => {
     if (!symbol || amount === undefined || amount <= 0) throw new Error("Missing or invalid symbol or amount");
     if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
 
+    // 1️⃣ Ensure wallet exists
     const { data: wallet } = await supabase
       .from('wallets')
       .select('*')
@@ -334,6 +333,7 @@ app.post('/buy', async (req, res) => {
       .maybeSingle();
     if (!wallet) await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
 
+    // 2️⃣ Get token info
     const { data: token, error: tokenErr } = await supabase
       .from('tokens')
       .select('symbol, price, threshold')
@@ -343,15 +343,36 @@ app.post('/buy', async (req, res) => {
     if (tokenErr) throw tokenErr;
     if (token.threshold <= 0) throw new Error("Threshold reached");
 
+    // 3️⃣ Get user info to check premium status
+    const { data: user, error: userErr } = await supabase
+      .from('users')
+      .select('is_premium')
+      .eq('id', user_id)
+      .maybeSingle();
+    if (userErr) throw userErr;
+    if (!user) throw new Error("User not found");
+
+    // 4️⃣ Apply max buy limit if user is non-premium
+    const MAX_BUY_LIMIT = 1000; // example limit in INR
+    if (!user.is_premium && amount > MAX_BUY_LIMIT) {
+      throw new Error(`Non-premium users can only buy up to ${MAX_BUY_LIMIT} per trade`);
+    }
+
+    // 5️⃣ Execute token buy
     const { error } = await supabase.rpc("buy_token_by_amount", { p_user_id: user_id, p_symbol: symbol, p_amount: amount });
     if (error) throw error;
 
+    // 6️⃣ Log admin action
     await logAdminAction(user_id, "buy_token", { symbol, amount });
+
     res.json({ success: true, message: "Token bought successfully", user_id });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err?.message });
   }
 });
+
+
 
 // =======================
 // SELL TOKEN
