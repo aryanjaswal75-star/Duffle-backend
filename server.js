@@ -252,42 +252,81 @@ app.post('/user/update-info', async (req, res) => {
 // =======================
 // KYC
 // =======================
-app.post('/kyc/submit', async (req, res) => {
-  try {
-    const { user_id, document_type, document_number, document_url, payout_mode, bank_account_number, ifsc_code, account_holder_name, upi_id } = req.body;
+// server.js (KYC Routes Section)
+import express from 'express';
+import { createClient } from '@supabase/supabase-js';
+import 'dotenv/config.js';
 
-    const { error } = await supabase.rpc('submit_kyc', {
-      p_user_id: user_id,
-      p_document_type: document_type,
-      p_document_number: document_number,
-      p_document_url: document_url,
-      p_payout_mode: payout_mode,
-      p_bank_account_number: bank_account_number,
-      p_ifsc_code: ifsc_code,
-      p_account_holder_name: account_holder_name,
-      p_upi_id: upi_id
-    });
+const router = express.Router();
 
-    if (error) throw error;
+// Supabase client
+const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 
-    res.json({ success: true, message: 'KYC submitted successfully' });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message || err });
-  }
+// ==============================
+// Submit PAN KYC
+// ==============================
+router.post('/kyc/submit', async (req, res) => {
+    try {
+        const { user_id, full_name, dob, document_number, document_url } = req.body;
+
+        if (!user_id || !full_name || !dob || !document_number || !document_url) {
+            return res.status(400).json({ success: false, error: 'Missing required fields' });
+        }
+
+        // Call the PL/pgSQL function
+        const { error } = await supabase.rpc('submit_kyc', {
+            p_user_id: user_id,
+            p_full_name: full_name,
+            p_dob: dob,
+            p_document_type: 'PAN',          // PAN-only
+            p_document_number: document_number,
+            p_document_url: document_url
+        });
+
+        if (error) {
+            return res.status(400).json({ success: false, error: error.message });
+        }
+
+        res.json({ success: true, message: 'KYC submitted successfully' });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
 
-app.post('/kyc/review', async (req, res) => {
-  try {
-    const { user_id, status } = req.body;
+// ==============================
+// Admin Review KYC
+// ==============================
+router.post('/kyc/review', async (req, res) => {
+    try {
+        const { user_id, status } = req.body;
 
-    const { error } = await supabase.rpc('review_kyc', { p_user_id: user_id, p_status: status });
-    if (error) throw error;
+        if (!user_id || !status) {
+            return res.status(400).json({ success: false, error: 'Missing user_id or status' });
+        }
 
-    res.json({ success: true, message: `KYC ${status}` });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message || err });
-  }
+        if (!['approved', 'rejected'].includes(status)) {
+            return res.status(400).json({ success: false, error: 'Invalid status' });
+        }
+
+        const { error } = await supabase.rpc('review_kyc', {
+            p_user_id: user_id,
+            p_status: status
+        });
+
+        if (error) {
+            return res.status(400).json({ success: false, error: error.message });
+        }
+
+        res.json({ success: true, message: `KYC ${status} successfully` });
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ success: false, error: 'Server error' });
+    }
 });
+
+export default router;
+
 
 // =======================
 // PRODUCTS
