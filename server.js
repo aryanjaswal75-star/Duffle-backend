@@ -76,13 +76,6 @@ app.post('/users', async (req, res) => {
       referral_code: `REF${Math.random().toString(36).substring(2, 8).toUpperCase()}`
     }]);
 
-    // 3️⃣ Insert wallet
-    await supabase.from('wallets').insert([{
-      user_id: userId,
-      currency: 'INR',
-      balance: 0
-    }]);
-
     await logAdminAction(email, 'create_user', { id: userId, name });
 
     res.json({ success: true, message: "Account created. Please verify your email before login.", user_id: userId });
@@ -92,8 +85,142 @@ app.post('/users', async (req, res) => {
   }
 });
 
+// =======================
+// KYC
+// =======================
+app.post('/kyc/submit', async (req, res) => {
+  try {
+    const { user_id, document_type, document_number, document_url, payout_mode, bank_account_number, ifsc_code, account_holder_name, upi_id } = req.body;
 
+    const { error } = await supabase.rpc('submit_kyc', {
+      p_user_id: user_id,
+      p_document_type: document_type,
+      p_document_number: document_number,
+      p_document_url: document_url,
+      p_payout_mode: payout_mode,
+      p_bank_account_number: bank_account_number,
+      p_ifsc_code: ifsc_code,
+      p_account_holder_name: account_holder_name,
+      p_upi_id: upi_id
+    });
 
+    if (error) throw error;
+
+    res.json({ success: true, message: 'KYC submitted successfully' });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
+
+app.post('/kyc/review', async (req, res) => {
+  try {
+    const { user_id, status } = req.body;
+
+    const { error } = await supabase.rpc('review_kyc', { p_user_id: user_id, p_status: status });
+    if (error) throw error;
+
+    res.json({ success: true, message: `KYC ${status}` });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
+
+// =======================
+// PRODUCTS
+// =======================
+app.get('/products', async (req, res) => {
+  const { data, error } = await supabase.from('products').select('*').eq('is_active', true);
+  if (error) return res.status(400).json({ success: false, error: error.message });
+  res.json({ success: true, products: data });
+});
+// =======================
+// PURCHASES / BUY
+// =======================
+app.post('/buy', async (req, res) => {
+  try {
+    const { user_id, symbol, quantity, sell_id } = req.body;
+
+    const { error } = await supabase.rpc('buy_product', {
+      p_buyer_id: user_id,
+      p_symbol: symbol,
+      p_quantity: quantity,
+      p_sell_id: sell_id || null
+    });
+
+    if (error) throw error;
+
+    res.json({ success: true, message: 'Purchase successful' });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
+// =======================
+// RESALE / LIST PRODUCT
+// =======================
+app.post('/resell/list', async (req, res) => {
+  try {
+    const { user_id, symbol, quantity, sell_price } = req.body;
+
+    const { error } = await supabase.rpc('list_product_for_resell', {
+      p_user_id: user_id,
+      p_symbol: symbol,
+      p_quantity: quantity,
+      p_sell_price: sell_price
+    });
+
+    if (error) throw error;
+    res.json({ success: true, message: 'Product listed for resell' });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
+
+app.post('/resell/cancel', async (req, res) => {
+  try {
+    const { user_id, sell_id } = req.body;
+    const { error } = await supabase.rpc('cancel_resell_listing', { p_user_id: user_id, p_sell_id: sell_id });
+    if (error) throw error;
+    res.json({ success: true, message: 'Sell listing cancelled' });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
+// =======================
+// CONTENT & AD REVENUE
+// =======================
+app.post('/content/watch', async (req, res) => {
+  try {
+    const { content_id, viewer_id, watch_time, total_ad_revenue } = req.body;
+
+    const { error } = await supabase.rpc('record_watch_time', {
+      p_content_id: content_id,
+      p_viewer_id: viewer_id,
+      p_watch_time: watch_time,
+      p_total_ad_revenue: total_ad_revenue
+    });
+
+    if (error) throw error;
+    res.json({ success: true, message: 'Watch recorded and revenue distributed' });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
+
+// =======================
+// SELLER WITHDRAWALS
+// =======================
+app.post('/withdraw', async (req, res) => {
+  try {
+    const { user_id, razorpay_transfer_id } = req.body;
+
+    const { data, error } = await supabase.rpc('withdraw_earnings', { p_user_id: user_id, p_razorpay_transfer_id: razorpay_transfer_id });
+    if (error) throw error;
+
+    res.json({ success: true, withdrawn_amount: data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err?.message || err });
+  }
+});
 // =======================
 // LOGIN (EMAIL + PASSWORD)
 // =======================
@@ -301,91 +428,7 @@ app.post('/reset-password', async (req, res) => {
   }
 });
 
-// =======================
-// BUY TOKEN
-// =======================
-app.post('/buy', async (req, res) => {
-  try {
-    let { user_id, symbol, amount } = req.body;
-    if (!symbol || amount === undefined || amount <= 0) throw new Error("Missing or invalid symbol or amount");
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
 
-    // 1️⃣ Ensure wallet exists
-    const { data: wallet } = await supabase
-      .from('wallets')
-      .select('*')
-      .eq('user_id', user_id)
-      .eq('currency', 'INR')
-      .maybeSingle();
-    if (!wallet) await supabase.from('wallets').insert([{ user_id, currency: 'INR', balance: 0 }]);
-
-    // 2️⃣ Get token info
-    const { data: token, error: tokenErr } = await supabase
-      .from('tokens')
-      .select('symbol, price, threshold')
-      .eq('symbol', symbol)
-      .maybeSingle();
-    if (!token) throw new Error("Token not found");
-    if (tokenErr) throw tokenErr;
-    if (token.threshold <= 0) throw new Error("Threshold reached");
-
-    // 3️⃣ Get user info to check premium status
-    const { data: user, error: userErr } = await supabase
-      .from('users')
-      .select('is_premium')
-      .eq('id', user_id)
-      .maybeSingle();
-    if (userErr) throw userErr;
-    if (!user) throw new Error("User not found");
-
-    // 4️⃣ Apply max buy limit if user is non-premium
-    const MAX_BUY_LIMIT = 1000; // example limit in INR
-    if (!user.is_premium && amount > MAX_BUY_LIMIT) {
-      throw new Error(`Non-premium users can only buy up to ${MAX_BUY_LIMIT} per trade`);
-    }
-
-    // 5️⃣ Execute token buy
-    const { error } = await supabase.rpc("buy_token_by_amount", { p_user_id: user_id, p_symbol: symbol, p_amount: amount });
-    if (error) throw error;
-
-    // 6️⃣ Log admin action
-    await logAdminAction(user_id, "buy_token", { symbol, amount });
-
-    res.json({ success: true, message: "Token bought successfully", user_id });
-
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
-});
-
-
-
-// =======================
-// SELL TOKEN
-// =======================
-app.post('/sell', async (req, res) => {
-  try {
-    let { user_id, symbol, quantity } = req.body;
-    if (!symbol || quantity === undefined || quantity <= 0) throw new Error("Missing or invalid symbol or quantity");
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
-
-    const { data: token, error: tokenErr } = await supabase
-      .from('tokens')
-      .select('symbol, price')
-      .eq('symbol', symbol)
-      .maybeSingle();
-    if (!token) throw new Error("Token not found");
-    if (tokenErr) throw tokenErr;
-
-    const { error } = await supabase.rpc("sell_token", { p_user_id: user_id, p_symbol: symbol, p_sell_qty: quantity });
-    if (error) throw error;
-
-    await logAdminAction(user_id, "sell_token", { symbol, quantity });
-    res.json({ success: true, message: "Token sold successfully", user_id });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
-});
 
 // =======================
 // USER TRADES SUMMARY
@@ -420,144 +463,6 @@ app.post('/apply-referral', async (req, res) => {
 // =======================
 // USER TRADES SUMMARY SIMPLE
 // =======================
-app.get('/trades/:user_id', async (req, res) => {
-  try {
-    const { user_id } = req.params;
-    if (!uuidValidate(user_id)) throw new Error("Invalid user_id");
-
-    // 1️⃣ Fetch all trades (active + closed)
-    const { data: trades, error: tradeErr } = await supabase
-      .from('trades')
-      .select('id, symbol, side, quantity, price, status, created_at')
-      .eq('user_id', user_id)
-      .order('created_at', { ascending: false });
-
-    if (tradeErr) throw tradeErr;
-
-    if (!trades.length) {
-      return res.json({ success: true, trades: [] });
-    }
-
-    // 2️⃣ Get current prices
-    const symbols = [...new Set(trades.map(t => t.symbol))];
-
-    const { data: prices, error: priceErr } = await supabase
-      .from('tokens')
-      .select('symbol, price')
-      .in('symbol', symbols);
-
-    if (priceErr) throw priceErr;
-
-    const priceMap = {};
-    prices.forEach(p => {
-      priceMap[p.symbol] = Number(p.price);
-    });
-
-    // 3️⃣ Build response
-    const result = trades.map(tr => ({
-      id: tr.id,
-      symbol: tr.symbol,
-      side: tr.side,
-      quantity: Number(tr.quantity),
-      trade_price: Number(tr.price),
-      current_price: priceMap[tr.symbol] || 0,
-      status: tr.status,          // active / closed
-      created_at: tr.created_at
-    }));
-
-    res.json({ success: true, trades: result });
-
-  } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
-  }
-});
-
-// =======================
-// USER TRADES SUMMARY WITH INVESTED AMOUNT ONLY
-// =======================
-// =======================
-// USER TRADES SUMMARY WITH ENTRY PRICE (FIRST ORDER) & TOTAL INVESTED
-// =======================
-// =======================
-// USER TRADES SUMMARY WITH AMOUNT INVESTED BEFORE FEE
-// =======================
-
-
-// =======================
-// TRANSACTION: deposit / withdraw
-// =======================
-app.post('/transaction', async (req, res) => {
-  try {
-    let { user_id, type, amount, currency } = req.body;
-    if (!type || !amount) throw new Error("Missing type or amount");
-    if (!['deposit', 'withdraw'].includes(type)) throw new Error("Invalid transaction type");
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
-
-    let { data: wallet } = await supabase
-      .from('wallets')
-      .select('*')
-      .eq('user_id', user_id)
-      .eq('currency', currency || 'INR')
-      .maybeSingle();
-
-    if (!wallet) {
-      const { data: newWallet } = await supabase
-        .from('wallets')
-        .insert([{ user_id, currency: currency || 'INR', balance: 0 }])
-        .select()
-        .maybeSingle();
-      wallet = newWallet;
-    }
-
-    const newBalance = type === 'deposit' ? Number(wallet.balance) + Number(amount) : Number(wallet.balance) - Number(amount);
-    if (newBalance < 0) throw new Error("Insufficient balance");
-
-    await supabase
-      .from('wallets')
-      .update({ balance: newBalance })
-      .eq('id', wallet.id);
-
-    await supabase.from('transactions').insert([{ id: uuidv4(), user_id, type, amount, currency: currency || "INR", status: "completed" }]);
-    await logAdminAction(user_id, type, { amount, currency });
-
-    res.json({ success: true, balance: newBalance, user_id });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err?.message });
-  }
-});
-
-// =======================
-// PUBLIC TOKENS
-// =======================
-app.get('/public-tokens/:user_id', async (req, res) => {
-  try {
-    let { user_id } = req.params;
-    if (!user_id || user_id === 'guest') user_id = null;
-
-    const { data: rpcData, error: rpcError } = await supabase.rpc("get_public_tokens", { p_user_id_text: user_id });
-    if (!rpcError) return res.json({ success: true, tokens: rpcData });
-
-    const { data: tokens, error } = await supabase.from('tokens').select('symbol, name, price');
-    if (error) throw error;
-
-    if (!user_id) return res.json({ success: true, tokens: tokens.map(t => ({ ...t, user_quantity: 0 })) });
-
-    const { data: holdings } = await supabase
-      .from('trades')
-      .select('symbol, quantity')
-      .eq('user_id', user_id)
-      .eq('status', 'active');
-
-    const map = {};
-    (holdings || []).forEach(h => { map[h.symbol] = (map[h.symbol] || 0) + Number(h.quantity); });
-    res.json({ success: true, tokens: tokens.map(t => ({ ...t, user_quantity: map[t.symbol] || 0 })) });
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
 
 // =======================
 // OTHER ROUTES
@@ -566,42 +471,9 @@ app.get('/public-tokens/:user_id', async (req, res) => {
 // Copy-paste them exactly from your original, applying the same fixes above.
 // =======================
 // TOKEN PRICE
-// =======================
-app.get('/token-price/:symbol', async (req, res) => {
-  try {
-    const { symbol } = req.params;
-    const { data, error } = await supabase
-      .from('tokens')
-      .select('symbol, name, price')
-      .eq('symbol', symbol)
-      .maybeSingle();
-    if (!data) return res.status(404).json({ success: false, error: "Token not found" });
-    if (error) throw error;
 
-    res.json({ success: true, ...data });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
-// =======================
-// BALANCE
-// =======================
-app.get('/balance/:user_id', async (req, res) => {
-  try {
-    let { user_id } = req.params;
-    if (!user_id || !uuidValidate(user_id)) user_id = uuidv4();
 
-    const { data: wallets } = await supabase
-      .from("wallets")
-      .select("*")
-      .eq("user_id", user_id);
-
-    res.json({ success: true, wallets });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 // =======================
 // TRANSACTIONS
