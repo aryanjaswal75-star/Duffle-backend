@@ -253,7 +253,10 @@ app.post('/user/update-info', async (req, res) => {
 // ==============================
 // Submit PAN KYC
 // ==============================
-router.post('/kyc/submit', async (req, res) => {
+// ==============================
+// Submit PAN KYC
+// ==============================
+app.post('/kyc/submit', async (req, res) => {
     try {
         const { user_id, full_name, dob, document_number, document_url } = req.body;
 
@@ -285,7 +288,7 @@ router.post('/kyc/submit', async (req, res) => {
 // ==============================
 // Admin Review KYC
 // ==============================
-router.post('/kyc/review', async (req, res) => {
+app.post('/kyc/review', async (req, res) => {
     try {
         const { user_id, status } = req.body;
 
@@ -312,8 +315,6 @@ router.post('/kyc/review', async (req, res) => {
         res.status(500).json({ success: false, error: 'Server error' });
     }
 });
-
-export default router;
 
 
 // =======================
