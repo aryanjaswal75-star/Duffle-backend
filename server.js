@@ -191,15 +191,20 @@ app.post('/reset-password', async (req, res) => {
 // =======================
 // UPDATE USER INFO
 // =======================
+// =======================
+// UPDATE USER INFO
+// =======================
 app.post('/user/update-info', async (req, res) => {
   try {
     const { user_id, name, email, current_password, new_password } = req.body;
     if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
     if (!name && !email && !new_password) throw new Error("Nothing to update");
 
+    // 1️⃣ Update password if needed
     if (new_password) {
       if (!current_password) throw new Error("Current password required");
 
+      // Verify current password
       const { data: authUser } = await supabase.auth.admin.getUserById(user_id);
       if (!authUser?.user?.email) throw new Error("User not found");
 
@@ -209,25 +214,30 @@ app.post('/user/update-info', async (req, res) => {
       });
       if (signErr) throw new Error("Current password is incorrect");
 
+      // Update password using admin client
       const { error: passErr } = await supabase.auth.admin.updateUserById(user_id, { password: new_password });
       if (passErr) throw passErr;
     }
 
+    // 2️⃣ Update email or name using SERVICE KEY client (bypass RLS)
     const updates = {};
     if (email) updates.email = email;
     if (name) updates.user_metadata = { name };
+
     if (Object.keys(updates).length > 0) {
       const { error: authErr } = await supabase.auth.admin.updateUserById(user_id, updates);
       if (authErr) throw authErr;
-    }
 
-    const publicUpdates = {};
-    if (name) publicUpdates.name = name;
-    if (email) publicUpdates.email = email;
-    if (Object.keys(publicUpdates).length > 0) {
-      const { error } = await supabase.from('users')
-        .upsert([{ id: user_id, ...publicUpdates }], { onConflict: ['id'] });
-      if (error) throw error;
+      // Update public table using SERVICE_KEY client
+      const { error: dbErr } = await supabase
+        .from('users') // supabase with SERVICE_KEY
+        .update({
+          name: name || undefined,
+          email: email || undefined
+        })
+        .eq('id', user_id);
+
+      if (dbErr) throw dbErr;
     }
 
     await logAdminAction(user_id, 'update_user_info', { name, email, password_changed: !!new_password });
@@ -236,6 +246,8 @@ app.post('/user/update-info', async (req, res) => {
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
+});
+}
 });
 
 // =======================
