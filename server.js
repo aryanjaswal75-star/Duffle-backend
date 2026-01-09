@@ -249,18 +249,6 @@ app.post('/user/update-info', async (req, res) => {
 });
 
 
-// =======================
-// KYC
-// =======================
-// server.js (KYC Routes Section)
-import express from 'express';
-import { createClient } from '@supabase/supabase-js';
-import 'dotenv/config.js';
-
-const router = express.Router();
-
-// Supabase client
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 
 // ==============================
 // Submit PAN KYC
