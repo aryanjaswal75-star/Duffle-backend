@@ -256,16 +256,25 @@ app.post('/user/update-info', async (req, res) => {
 // ==============================
 // Submit PAN KYC
 // ==============================
+// ==============================
+// Submit PAN KYC with validation
+// ==============================
 app.post('/kyc/submit', async (req, res) => {
   try {
-    const { user_id, full_name, dob, document_number, document_url } = req.body;
+    const { user_id, full_name, dob, pan_number, document_url } = req.body;
 
     // 1️⃣ Validate input
-    if (!user_id || !full_name || !dob || !document_number || !document_url) {
+    if (!user_id || !full_name || !dob || !pan_number || !document_url) {
       return res.status(400).json({ success: false, error: 'Missing required fields' });
     }
 
-    // 2️⃣ Ensure user exists
+    // 2️⃣ Validate PAN format
+    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/i;
+    if (!panRegex.test(pan_number)) {
+      return res.status(400).json({ success: false, error: 'Invalid PAN number format' });
+    }
+
+    // 3️⃣ Ensure user exists
     const { data: userExists, error: userErr } = await supabase
       .from('users')
       .select('id')
@@ -275,13 +284,13 @@ app.post('/kyc/submit', async (req, res) => {
     if (userErr) throw userErr;
     if (!userExists) return res.status(404).json({ success: false, error: 'User not found. Cannot submit KYC.' });
 
-    // 3️⃣ Call the RPC function
+    // 4️⃣ Call the RPC function
     const { error: kycErr } = await supabase.rpc('submit_kyc', {
       p_user_id: user_id,
       p_full_name: full_name,
       p_dob: dob,
       p_document_type: 'PAN',
-      p_document_number: document_number,
+      p_document_number: pan_number.toUpperCase(), // store in uppercase
       p_document_url: document_url
     });
 
