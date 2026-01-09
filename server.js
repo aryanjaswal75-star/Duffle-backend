@@ -254,27 +254,30 @@ app.post('/user/update-info', async (req, res) => {
 // Submit PAN KYC
 // ==============================
 // ==============================
+// ==============================
 // Submit PAN KYC
-// ==============================
-// ==============================
-// Submit PAN KYC with validation
 // ==============================
 app.post('/kyc/submit', async (req, res) => {
   try {
-    const { user_id, full_name, dob, pan_number, document_url } = req.body;
+    const { user_id, full_name, dob, document_number, document_url } = req.body;
 
-    // 1️⃣ Validate input
-    if (!user_id || !full_name || !dob || !pan_number || !document_url) {
+    // 1️⃣ Validate required fields
+    if (!user_id || !full_name || !dob || !document_number || !document_url) {
       return res.status(400).json({ success: false, error: 'Missing required fields' });
     }
 
-    // 2️⃣ Validate PAN format
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/i;
-    if (!panRegex.test(pan_number)) {
-      return res.status(400).json({ success: false, error: 'Invalid PAN number format' });
+    // 2️⃣ Validate UUID
+    if (!uuidValidate(user_id)) {
+      return res.status(400).json({ success: false, error: 'Invalid user_id' });
     }
 
-    // 3️⃣ Ensure user exists
+    // 3️⃣ Validate PAN format
+    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+    if (!panRegex.test(document_number.toUpperCase())) {
+      return res.status(400).json({ success: false, error: 'Invalid PAN format' });
+    }
+
+    // 4️⃣ Check if user exists (use service-key client to bypass RLS)
     const { data: userExists, error: userErr } = await supabase
       .from('users')
       .select('id')
@@ -282,27 +285,31 @@ app.post('/kyc/submit', async (req, res) => {
       .maybeSingle();
 
     if (userErr) throw userErr;
-    if (!userExists) return res.status(404).json({ success: false, error: 'User not found. Cannot submit KYC.' });
+    if (!userExists) {
+      return res.status(404).json({ success: false, error: 'User not found. Cannot submit KYC.' });
+    }
 
-    // 4️⃣ Call the RPC function
+    // 5️⃣ Call the submit_kyc RPC
     const { error: kycErr } = await supabase.rpc('submit_kyc', {
       p_user_id: user_id,
       p_full_name: full_name,
       p_dob: dob,
       p_document_type: 'PAN',
-      p_document_number: pan_number.toUpperCase(), // store in uppercase
+      p_document_number: document_number.toUpperCase(),
       p_document_url: document_url
     });
 
-    if (kycErr) return res.status(400).json({ success: false, error: kycErr.message });
+    if (kycErr) {
+      return res.status(400).json({ success: false, error: kycErr.message });
+    }
 
     res.json({ success: true, message: 'KYC submitted successfully' });
+
   } catch (err) {
-    console.error('KYC submission error:', err);
+    console.error("❌ /kyc/submit error:", err);
     res.status(500).json({ success: false, error: 'Server error' });
   }
 });
-
 
 // ==============================
 // Admin Review KYC
