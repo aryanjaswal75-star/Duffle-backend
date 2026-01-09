@@ -430,11 +430,7 @@ app.post('/reset-password', async (req, res) => {
 
 
 
-// =======================
-// USER TRADES SUMMARY
-// =======================
-// =======================
-// TRADES SUMMARY WITH TOTAL INVESTED
+
 // =======================referral
 app.post('/apply-referral', async (req, res) => {
     const { referee_id, referral_code } = req.body;
@@ -452,25 +448,7 @@ app.post('/apply-referral', async (req, res) => {
     }
 });
 
-// =======================
-// USER TRADES SUMMARY
-// =======================
-// =======================
-// USER TRADES SUMMARY WITH SIDE, CREATED_AT, FEE
-// =======================
-// =======================
-// USER TRADES SUMMARY SIMPLE
-// =======================
-// USER TRADES SUMMARY SIMPLE
-// =======================
 
-// =======================
-// OTHER ROUTES
-// =======================
-// token-price, balance, transactions, admin_audit, premium/*, razorpay/webhook, portfolio
-// Copy-paste them exactly from your original, applying the same fixes above.
-// =======================
-// TOKEN PRICE
 
 
 
