@@ -247,8 +247,7 @@ app.post('/user/update-info', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-}
-});
+
 
 // =======================
 // KYC
