@@ -256,6 +256,9 @@ app.post('/user/update-info', async (req, res) => {
 // ==============================
 // Submit PAN KYC
 // ==============================
+// ==============================
+// Submit PAN KYC
+// ==============================
 app.post('/kyc/submit', async (req, res) => {
     try {
         const { user_id, full_name, dob, document_number, document_url } = req.body;
@@ -264,26 +267,52 @@ app.post('/kyc/submit', async (req, res) => {
             return res.status(400).json({ success: false, error: 'Missing required fields' });
         }
 
-        // Call the PL/pgSQL function
-        const { error } = await supabase.rpc('submit_kyc', {
-            p_user_id: user_id,
-            p_full_name: full_name,
-            p_dob: dob,
-            p_document_type: 'PAN',          // PAN-only
-            p_document_number: document_number,
-            p_document_url: document_url
-        });
+        // 1️⃣ Check if user exists
+        const { data: user, error: userErr } = await supabase
+            .from('users')
+            .select('id')
+            .eq('id', user_id)
+            .maybeSingle();
 
-        if (error) {
-            return res.status(400).json({ success: false, error: error.message });
+        if (userErr) throw userErr;
+
+        if (!user) {
+            return res.status(404).json({ success: false, error: 'User not found. Cannot submit KYC.' });
         }
 
-        res.json({ success: true, message: 'KYC submitted successfully' });
+        // 2️⃣ Check if KYC already exists
+        const { data: existingKyc } = await supabase
+            .from('user_kyc')
+            .select('id')
+            .eq('user_id', user_id)
+            .maybeSingle();
+
+        if (existingKyc) {
+            return res.status(400).json({ success: false, error: 'KYC already submitted for this user' });
+        }
+
+        // 3️⃣ Insert KYC
+        const { data: kycData, error: kycErr } = await supabase.from('user_kyc').insert([{
+            user_id,
+            full_name,
+            dob,
+            document_type: 'PAN',
+            document_number,
+            document_url,
+            status: 'pending',
+            submitted_at: new Date()
+        }]).select().single();
+
+        if (kycErr) throw kycErr;
+
+        res.json({ success: true, message: 'KYC submitted successfully', kyc: kycData });
+
     } catch (err) {
-        console.error(err);
-        res.status(500).json({ success: false, error: 'Server error' });
+        console.error("KYC Submit Error:", err);
+        res.status(500).json({ success: false, error: err.message || 'Server error' });
     }
 });
+
 
 // ==============================
 // Admin Review KYC
