@@ -23,8 +23,11 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 
 
 const app = express();
-app.use(express.json());
+
 app.use(cors());
+
+app.use(express.json())
+
 
 // =======================
 // Multer for content uploads
@@ -65,8 +68,106 @@ async function logAdminAction(actor, action, meta = {}) {
 // HEALTH CHECK
 // =======================
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
-
 // =======================
+// RAZORPAY WEBHOOK
+// =======================
+// Razorpay webhook
+app.post(
+  "/razorpay/webhook",
+  express.raw({ type: "application/json" }),
+  async (req, res) => {
+    try {
+      const signature = req.headers["x-razorpay-signature"];
+      const secret = process.env.RAZORPAY_WEBHOOK_SECRET; // ✅ USE WEBHOOK SECRET
+
+      if (!signature || !secret) {
+        return res.status(400).send("Missing signature or secret");
+      }
+
+      // ✅ VERIFY SIGNATURE (FIXED)
+      const expectedSignature = crypto
+        .createHmac("sha256", secret)
+        .update(req.body.toString()) // 🔴 FIX: must be string
+        .digest("hex");
+
+      if (
+        !crypto.timingSafeEqual(
+          Buffer.from(signature),
+          Buffer.from(expectedSignature)
+        )
+      ) {
+        return res.status(400).send("Invalid signature");
+      }
+
+      const event = JSON.parse(req.body.toString());
+
+      // =====================================================
+      // ✅ PAYMENT CAPTURED (IDEMPOTENT)
+      // =====================================================
+      if (event.event === "payment.captured") {
+        const { id: paymentId, order_id } = event.payload.payment.entity;
+
+        // 🔒 Fetch FIRST to prevent double execution
+        const { data: paymentData } = await supabase
+          .from("razorpay_payments")
+          .select("*")
+          .eq("order_id", order_id)
+          .single();
+
+        if (!paymentData || paymentData.status === "paid") {
+          return res.json({ success: true });
+        }
+
+        // ✅ Mark as paid
+        await supabase
+          .from("razorpay_payments")
+          .update({
+            status: "paid",
+            razorpay_payment_id: paymentId
+          })
+          .eq("order_id", order_id);
+
+        // ✅ Grant product / premium ONCE
+        if (paymentData.product_symbol === "premium_plan") {
+          await supabase.rpc("purchase_paid_plan", {
+            p_user_id: paymentData.user_id,
+            p_amount: paymentData.amount
+          });
+        } else {
+          await supabase.rpc("buy_product", {
+            p_buyer_id: paymentData.user_id,
+            p_symbol: paymentData.product_symbol,
+            p_quantity: paymentData.quantity,
+            p_sell_id: paymentData.sell_id || null
+          });
+        }
+      }
+
+      // =====================================================
+      // ✅ PAYOUT EVENTS
+      // =====================================================
+      if (event.event.startsWith("payout.")) {
+        const { id: payout_id, status } = event.payload.payout.entity;
+
+        let updateData = null;
+        if (status === "processed") updateData = { payout_status: "processed" };
+        if (status === "failed") updateData = { payout_status: "failed" };
+
+        if (updateData) {
+          await supabase
+            .from("seller_payouts")
+            .update(updateData)
+            .eq("payout_id", payout_id);
+        }
+      }
+
+      res.json({ success: true });
+    } catch (err) {
+      console.error("❌ Razorpay Webhook Error:", err);
+      res.status(500).json({ success: false });
+    }
+  }
+);// =======================
 // USERS
 // =======================
 app.post('/users', async (req, res) => {
@@ -443,8 +544,9 @@ app.post("/buy/verify", async (req, res) => {
       throw new Error("Missing fields");
     }
 
-    // 1️⃣ Verify signature
-    const generated_signature = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+    // 1️⃣ Verify Razorpay signature
+    const generated_signature = crypto
+      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
       .digest("hex");
 
@@ -452,32 +554,30 @@ app.post("/buy/verify", async (req, res) => {
       throw new Error("Invalid signature");
     }
 
-    // 2️⃣ Mark payment as paid
-    const { data: paymentData, error: updateErr } = await supabase.from("razorpay_payments")
-      .update({ status: "paid", razorpay_payment_id })
+    // 2️⃣ Mark payment as paid (ONLY IF NOT ALREADY PAID)
+    const { data: paymentData, error } = await supabase
+      .from("razorpay_payments")
+      .update({
+        status: "paid",
+        razorpay_payment_id
+      })
       .eq("order_id", razorpay_order_id)
+      .neq("status", "paid")   // 👈 prevents replay
       .select()
       .maybeSingle();
 
-    if (updateErr) throw updateErr;
-    if (!paymentData) throw new Error("Payment record not found");
+    if (error) throw error;
 
-    // 3️⃣ Call your existing `buy_product` RPC
-    const { error: buyErr } = await supabase.rpc('buy_product', {
-      p_buyer_id: paymentData.user_id,
-      p_symbol: paymentData.product_symbol,
-      p_quantity: paymentData.quantity,
-      p_sell_id: paymentData.sell_id || null
+    res.json({
+      success: true,
+      message: "Payment verified. Product will be delivered shortly."
     });
-
-    if (buyErr) throw buyErr;
-
-    res.json({ success: true, message: "Purchase successful" });
 
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // RESALE
@@ -932,7 +1032,8 @@ app.post('/premium/purchase', async (req, res) => {
       order_id: order.id,
       amount,
       currency: "INR",
-      status: "created"
+      status: "created",
+      product_symbol: "premium_plan"
     });
     if (dbErr) throw dbErr;
 
@@ -954,132 +1055,48 @@ app.post('/premium/purchase', async (req, res) => {
   }
 });
 
+
 app.post("/razorpay/verify", async (req, res) => {
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+    const {
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature
+    } = req.body;
+
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature)
       throw new Error("Missing fields");
 
-    // 1️⃣ Verify signature
-    const generated_signature = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+    // Verify signature
+    const expected = crypto
+      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
       .digest("hex");
 
-    if (generated_signature !== razorpay_signature)
+    if (expected !== razorpay_signature)
       throw new Error("Invalid signature");
 
-    // 2️⃣ Update payment status
-    const { data: paymentData, error: updateErr } = await supabase.from("razorpay_payments")
-      .update({ status: "paid", razorpay_payment_id })
-      .eq("order_id", razorpay_order_id)
-      .select()
-      .maybeSingle();
+    // Mark as verified ONLY (no granting)
+    const { error } = await supabase
+      .from("razorpay_payments")
+      .update({
+        status: "verified",
+        razorpay_payment_id
+      })
+      .eq("order_id", razorpay_order_id);
 
-    if (updateErr) throw updateErr;
-    if (!paymentData) throw new Error("Payment record not found");
+    if (error) throw error;
 
-    // 3️⃣ Determine what the payment was for
-    if (paymentData.product_symbol === "premium_plan") {
-      // Grant premium
-      const { error: premiumErr } = await supabase.rpc("purchase_paid_plan", {
-        p_user_id: paymentData.user_id,
-        p_amount: paymentData.amount
-      });
-      if (premiumErr) throw premiumErr;
-
-      return res.json({ success: true, message: "Premium granted" });
-    } else {
-      // It's a product purchase
-      const { error: buyErr } = await supabase.rpc("buy_product", {
-        p_buyer_id: paymentData.user_id,
-        p_symbol: paymentData.product_symbol,
-        p_quantity: paymentData.quantity,
-        p_sell_id: paymentData.sell_id || null
-      });
-      if (buyErr) throw buyErr;
-
-      return res.json({ success: true, message: "Product purchased successfully" });
-    }
+    res.json({
+      success: true,
+      message: "Payment verified. Awaiting confirmation."
+    });
 
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-
-// =======================
-// RAZORPAY WEBHOOK
-// =======================
-
-// Razorpay webhook
-app.post('/razorpay/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-  try {
-    const signature = req.headers["x-razorpay-signature"];
-    const secret = process.env.RAZORPAY_KEY_SECRET;
-
-    if (!signature || !secret) return res.status(400).send("Missing signature or secret");
-
-    // Use timingSafeEqual to prevent timing attacks
-    const crypto = require("crypto");
-    const expectedSignature = crypto
-      .createHmac("sha256", secret)
-      .update(req.body)
-      .digest("hex");
-
-    const isValid = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature));
-    if (!isValid) return res.status(400).send("Invalid signature");
-
-    const event = JSON.parse(req.body.toString());
-
-    // ✅ Payment captured
-    if (event.event === "payment.captured") {
-      const { id: paymentId, order_id } = event.payload.payment.entity;
-
-      const { data: paymentData } = await supabase
-        .from("razorpay_payments")
-        .update({ status: "paid", razorpay_payment_id: paymentId })
-        .eq("order_id", order_id)
-        .select()
-        .maybeSingle();
-
-      if (paymentData) {
-        if (paymentData.product_symbol === "premium_plan") {
-          await supabase.rpc("purchase_paid_plan", {
-            p_user_id: paymentData.user_id,
-            p_amount: paymentData.amount
-          });
-        } else {
-          await supabase.rpc("buy_product", {
-            p_buyer_id: paymentData.user_id,
-            p_symbol: paymentData.product_symbol,
-            p_quantity: paymentData.quantity,
-            p_sell_id: paymentData.sell_id || null
-          });
-        }
-      }
-    }
-
-    // ✅ Payout processed / failed
-    if (event.event.startsWith("payout.")) {
-      const { id: payout_id, status } = event.payload.payout.entity;
-
-      let updateData = {};
-      if (status === "processed") updateData = { payout_status: "processed", status: "processed" };
-      else if (status === "failed") updateData = { payout_status: "failed", status: "failed" };
-
-      if (Object.keys(updateData).length) {
-        await supabase.from("seller_payouts")
-          .update(updateData)
-          .eq("payout_id", payout_id);
-      }
-    }
-
-    res.json({ success: true });
-  } catch (err) {
-    console.error("❌ Razorpay Webhook Error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 // =======================
 // GET ALL CONTENT
