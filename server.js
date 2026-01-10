@@ -513,52 +513,63 @@ app.post('/resell/cancel', async (req, res) => {
 // CONTENT & AD REVENUE
 // =======================
 app.post('/content/upload', upload.single('file'), async (req, res) => {
-    try {
-        const { title, description, creator_id } = req.body;
-        const file = req.file;
+  try {
+    const { title, description, creator_id } = req.body;
+    const file = req.file;
 
-        if (!file) return res.status(400).json({ success: false, error: 'File is required' });
-        if (!creator_id) return res.status(400).json({ success: false, error: 'creator_id is required' });
+    if (!file) return res.status(400).json({ success: false, error: 'File is required' });
+    if (!creator_id) return res.status(400).json({ success: false, error: 'creator_id is required' });
 
-        // Generate unique file name
-        const fileExt = file.originalname.split('.').pop();
-        const fileName = `${uuidv4()}.${fileExt}`;
+    // Generate unique file name
+    const fileExt = file.originalname.split('.').pop();
+    const fileName = `${uuidv4()}.${fileExt}`;
 
-        // Upload to Supabase Storage (bucket: "content")
-        const { data, error: uploadError } = await supabase.storage
-            .from('content')
-            .upload(fileName, file.buffer, {
-                contentType: file.mimetype,
-                upsert: false // don't overwrite existing file
-            });
+    const bucketName = 'content';
 
-        if (uploadError) return res.status(500).json({ success: false, error: uploadError.message });
-
-        // Generate public URL
-        const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/content/${fileName}`;
-
-        // Save metadata to Supabase table "content"
-        const { data: contentData, error: dbError } = await supabase
-            .from('content')
-            .insert([{
-                creator_id,
-                title,
-                description,
-                video_url: publicURL,
-                file_type: file.mimetype.startsWith('image') ? 'image' : 'video',
-                ad_revenue: 0 // initial ad revenue
-            }])
-            .select()
-            .single();
-
-        if (dbError) return res.status(500).json({ success: false, error: dbError.message });
-
-        res.json({ success: true, message: 'File uploaded successfully', content: contentData });
-
-    } catch (err) {
-        console.error('❌ /content/upload error:', err);
-        res.status(500).json({ success: false, error: err.message });
+    // ✅ Ensure bucket exists
+    const { data: buckets } = await supabase.storage.listBuckets();
+    if (!buckets.some(b => b.name === bucketName)) {
+      console.log(`🛠 Bucket "${bucketName}" not found. Creating...`);
+      const { error: createErr } = await supabase.storage.createBucket(bucketName, { public: true });
+      if (createErr) throw createErr;
+      console.log(`✅ Bucket "${bucketName}" created`);
     }
+
+    // Upload to Supabase Storage
+    const { data, error: uploadError } = await supabase.storage
+      .from(bucketName)
+      .upload(fileName, file.buffer, {
+        contentType: file.mimetype,
+        upsert: false
+      });
+
+    if (uploadError) return res.status(500).json({ success: false, error: uploadError.message });
+
+    // Generate public URL
+    const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
+
+    // Save metadata to Supabase table "content"
+    const { data: contentData, error: dbError } = await supabase
+      .from('content')
+      .insert([{
+        creator_id,
+        title,
+        description,
+        video_url: publicURL,
+        file_type: file.mimetype.startsWith('image') ? 'image' : 'video',
+        ad_revenue: 0 // initial ad revenue
+      }])
+      .select()
+      .single();
+
+    if (dbError) return res.status(500).json({ success: false, error: dbError.message });
+
+    res.json({ success: true, message: 'File uploaded successfully', content: contentData });
+
+  } catch (err) {
+    console.error('❌ /content/upload error:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 
@@ -569,6 +580,20 @@ app.post("/content/complete-upload", async (req, res) => {
       return res.status(400).json({ success: false, error: "Invalid content_id" });
     }
 
+    const bucketName = 'content';
+
+    // ✅ Ensure bucket exists
+    const { data: buckets, error: bucketErr } = await supabase.storage.listBuckets();
+    if (bucketErr) throw bucketErr;
+
+    if (!buckets.some(b => b.name === bucketName)) {
+      console.log(`🛠 Bucket "${bucketName}" not found. Creating...`);
+      const { error: createErr } = await supabase.storage.createBucket(bucketName, { public: true });
+      if (createErr) throw createErr;
+      console.log(`✅ Bucket "${bucketName}" created`);
+    }
+
+    // Update content upload status
     const { data, error } = await supabase
       .from("content")
       .update({ upload_status: "completed" })
@@ -587,42 +612,44 @@ app.post("/content/complete-upload", async (req, res) => {
   }
 });
 
-
-// =======================
-// WATCH CONTENT (auto watchtime + ad revenue only)
-// =======================
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
 app.post("/content/watch", async (req, res) => {
   try {
     const { content_id, viewer_id, event_type } = req.body; 
-    // event_type: "start", "ping", "stop"
-
-    // 1️⃣ Validate input
     if (!content_id || !viewer_id || !["start", "ping", "stop"].includes(event_type)) {
       return res.status(400).json({ success: false, error: "Missing fields or invalid event_type" });
     }
-
     if (!uuidValidate(content_id) || !uuidValidate(viewer_id)) {
       return res.status(400).json({ success: false, error: "Invalid content_id or viewer_id" });
     }
 
     const now = new Date();
+    const bucketName = 'content';
 
-    // 2️⃣ Fetch existing watch record
+    // ✅ Ensure bucket exists
+    const { data: buckets, error: bucketErr } = await supabase.storage.listBuckets();
+    if (bucketErr) throw bucketErr;
+    if (!buckets.some(b => b.name === bucketName)) {
+      console.log(`🛠 Bucket "${bucketName}" not found. Creating...`);
+      const { error: createErr } = await supabase.storage.createBucket(bucketName, { public: true });
+      if (createErr) throw createErr;
+      console.log(`✅ Bucket "${bucketName}" created`);
+    }
+
+    // 1️⃣ Fetch existing watch record
     const { data: watchData, error: watchErr } = await supabase
       .from("content_views")
       .select("*")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .maybeSingle();
-
     if (watchErr) throw watchErr;
 
     let watch_time_increment = 0;
 
-    // 3️⃣ Handle start
+    // 2️⃣ Handle start
     if (!watchData) {
       if (event_type === "start") {
         await supabase.from("content_views").insert({
@@ -637,7 +664,7 @@ app.post("/content/watch", async (req, res) => {
       }
     }
 
-    // 4️⃣ Calculate incremental watchtime
+    // 3️⃣ Calculate incremental watchtime
     const last_event_at = new Date(watchData.last_event_at || now);
     watch_time_increment = (now - last_event_at) / 1000; // seconds
 
@@ -647,20 +674,17 @@ app.post("/content/watch", async (req, res) => {
       last_event_at: now
     }).eq("id", watchData.id);
 
-    // 5️⃣ Handle stop -> distribute ad revenue
+    // 4️⃣ Handle stop -> distribute ad revenue
     if (event_type === "stop") {
-      // Fetch all valid viewers for this content
       const { data: allViews } = await supabase
         .from("content_views")
         .select("*")
         .eq("content_id", content_id);
 
       const validViews = allViews.filter(v => uuidValidate(v.viewer_id));
-
       const totalWatchTime = validViews.reduce((sum, v) => sum + parseFloat(v.watch_time || 0), 0);
       if (totalWatchTime <= 0) return res.json({ success: true, message: "No watchtime yet" });
 
-      // Fetch content ad revenue
       const { data: contentData } = await supabase
         .from("content")
         .select("creator_id, ad_revenue")
@@ -673,14 +697,10 @@ app.post("/content/watch", async (req, res) => {
       if (totalAdRevenue <= 0) return res.json({ success: true, message: "No ad revenue yet" });
 
       const userWatchTime = (watchData.watch_time || 0) + watch_time_increment;
-
-      // Revenue share based on watchtime
       const userRevenue = (userWatchTime / totalWatchTime) * totalAdRevenue;
+      const creatorRevenue = userRevenue * 0.6;
+      const viewerRevenue = userRevenue * 0.1;
 
-      const creatorRevenue = userRevenue * 0.6; // 60% creator
-      const viewerRevenue = userRevenue * 0.1; // 10% viewer
-
-      // Insert safely into seller_payouts
       await supabase.from("seller_payouts").insert([
         { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
         { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
@@ -702,7 +722,6 @@ app.post("/content/watch", async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 
 
 app.get("/earnings/:user_id", async (req, res) => {
