@@ -7,6 +7,7 @@ import { v4 as uuidv4, validate as uuidValidate } from 'uuid';
 import multer from 'multer';
 import Razorpay from "razorpay";
 import crypto from "crypto";
+import axios from "axios"; // If you want to call Razorpay directly via REST API
 
 let razorpay = null;
 
@@ -703,7 +704,7 @@ app.get("/earnings/:user_id", async (req, res) => {
 });
 
 
-import axios from "axios"; // If you want to call Razorpay directly via REST API
+
 
 app.post("/earnings/withdraw", async (req, res) => {
   try {
