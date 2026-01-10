@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 import { v4 as uuidv4, validate as uuidValidate } from 'uuid';
 import multer from 'multer';
 import Razorpay from "razorpay";
+import crypto from "crypto";
 
 let razorpay = null;
 
@@ -799,7 +800,6 @@ app.post('/premium/purchase', async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-import crypto from "crypto";
 
 app.post("/razorpay/verify", async (req, res) => {
   try {
