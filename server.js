@@ -512,62 +512,56 @@ app.post('/resell/cancel', async (req, res) => {
 // =======================
 // CONTENT & AD REVENUE
 // =======================
-// POST /content/upload-url
-// Body: { user_id, file_name, file_type, title, description }
-app.post("/content/upload-url", async (req, res) => {
-  try {
-    const { user_id, file_name, file_type, title, description } = req.body;
+app.post('/content/upload', upload.single('file'), async (req, res) => {
+    try {
+        const { title, description, creator_id } = req.body;
+        const file = req.file;
 
-    if (!user_id || !file_name || !file_type) {
-      return res.status(400).json({ success: false, error: "Missing required fields" });
+        if (!file) return res.status(400).json({ success: false, error: 'File is required' });
+        if (!creator_id) return res.status(400).json({ success: false, error: 'creator_id is required' });
+
+        // Generate unique file name
+        const fileExt = file.originalname.split('.').pop();
+        const fileName = `${uuidv4()}.${fileExt}`;
+
+        // Upload to Supabase Storage (bucket: "content")
+        const { data, error: uploadError } = await supabase.storage
+            .from('content')
+            .upload(fileName, file.buffer, {
+                contentType: file.mimetype,
+                upsert: false // don't overwrite existing file
+            });
+
+        if (uploadError) return res.status(500).json({ success: false, error: uploadError.message });
+
+        // Generate public URL
+        const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/content/${fileName}`;
+
+        // Save metadata to Supabase table "content"
+        const { data: contentData, error: dbError } = await supabase
+            .from('content')
+            .insert([{
+                creator_id,
+                title,
+                description,
+                video_url: publicURL,
+                file_type: file.mimetype.startsWith('image') ? 'image' : 'video',
+                ad_revenue: 0 // initial ad revenue
+            }])
+            .select()
+            .single();
+
+        if (dbError) return res.status(500).json({ success: false, error: dbError.message });
+
+        res.json({ success: true, message: 'File uploaded successfully', content: contentData });
+
+    } catch (err) {
+        console.error('❌ /content/upload error:', err);
+        res.status(500).json({ success: false, error: err.message });
     }
-
-    // Validate user exists
-    const { data: userExists } = await supabase
-      .from("users")
-      .select("id")
-      .eq("id", user_id)
-      .maybeSingle();
-
-    if (!userExists) return res.status(404).json({ success: false, error: "User not found" });
-
-    // Determine storage bucket folder: videos/ or images/
-    const folder = file_type.startsWith("video") ? "videos" : "images";
-    const filePath = `${folder}/${Date.now()}_${file_name}`;
-
-    // Generate signed URL valid for 10 minutes
-    const { signedURL, error } = await supabase.storage
-      .from("content")
-      .createSignedUploadUrl(filePath, 60 * 10);
-
-    if (error) return res.status(400).json({ success: false, error: error.message });
-
-    // Save metadata in content table (without URL yet)
-    const { data, error: insertErr } = await supabase.from("content").insert({
-      creator_id: user_id,
-      title: title || null,
-      description: description || null,
-      file_path: filePath,
-      file_type,
-      upload_status: "pending"
-    }).select().single();
-
-    if (insertErr) return res.status(400).json({ success: false, error: insertErr.message });
-
-    res.json({
-      success: true,
-      upload_url: signedURL,
-      content_id: data.id,
-      file_path: filePath
-    });
-
-  } catch (err) {
-    console.error("❌ /content/upload-url error:", err);
-    res.status(500).json({ success: false, error: err.message });
-  }
 });
-// POST /content/complete-upload
-// Body: { content_id }
+
+app.listen(port, () => console.log(`🚀 Server running on port ${port}`));
 app.post("/content/complete-upload", async (req, res) => {
   try {
     const { content_id } = req.body;
