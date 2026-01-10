@@ -561,7 +561,7 @@ app.post('/content/upload', upload.single('file'), async (req, res) => {
     }
 });
 
-app.listen(port, () => console.log(`🚀 Server running on port ${port}`));
+
 app.post("/content/complete-upload", async (req, res) => {
   try {
     const { content_id } = req.body;
