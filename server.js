@@ -25,8 +25,89 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 const app = express();
 
 app.use(cors());
+// =======================
+// Razorpay webhook
+app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+  try {
+    const signature = req.headers["x-razorpay-signature"];
+    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    if (!signature || !secret) return res.status(400).send("Missing signature or secret");
 
+    const bodyBuffer = req.body; // raw buffer
+    const bodyString = bodyBuffer.toString("utf8");
+    const expectedSignature = crypto
+      .createHmac("sha256", secret)
+      .update(bodyString)
+      .digest("hex");
+
+    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature))) {
+      return res.status(400).send("Invalid signature");
+    }
+
+    const event = JSON.parse(bodyString);
+
+    // Handle payment.captured
+    if (event.event === "payment.captured") {
+      const { id: paymentId, order_id } = event.payload.payment.entity;
+
+      const { data: paymentData } = await supabase
+        .from("razorpay_payments")
+        .select("*")
+        .eq("order_id", order_id)
+        .maybeSingle();
+
+      if (!paymentData || paymentData.status === "paid") {
+        return res.json({ success: true });
+      }
+
+      await supabase
+        .from("razorpay_payments")
+        .update({ status: "paid", razorpay_payment_id: paymentId })
+        .eq("order_id", order_id);
+
+      if (paymentData.product_symbol === "premium_plan") {
+        await supabase.rpc("purchase_paid_plan", { p_user_id: paymentData.user_id, p_amount: paymentData.amount });
+      } else {
+        await supabase.rpc("buy_product", {
+          p_buyer_id: paymentData.user_id,
+          p_symbol: paymentData.product_symbol,
+          p_quantity: paymentData.quantity,
+          p_sell_id: paymentData.sell_id || null
+        });
+      }
+    }
+
+    // Handle payout events
+    if (event.event.startsWith("payout.")) {
+      const { id: payout_id, status } = event.payload.payout.entity;
+      let updateData = null;
+      if (status === "processed") updateData = { payout_status: "processed" };
+      if (status === "failed") updateData = { payout_status: "failed" };
+      if (updateData) {
+        await supabase.from("seller_payouts").update(updateData).eq("payout_id", payout_id);
+      }
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("❌ Razorpay Webhook Error:", err);
+    res.status(500).json({ success: false, error: err?.message || err });
+  }
+});
 app.use(express.json())
+function requireAdmin(req, res, next) {
+  const adminKey = req.headers["x-admin-key"];
+
+  if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
+    return res.status(403).json({
+      success: false,
+      error: "Admin access denied"
+    });
+  }
+
+  next();
+}
+
 
 
 // =======================
@@ -70,104 +151,8 @@ async function logAdminAction(actor, action, meta = {}) {
 app.get('/', (req, res) => res.send('🚀 Server is running!'));
 // =======================
 // RAZORPAY WEBHOOK
+
 // =======================
-// Razorpay webhook
-app.post(
-  "/razorpay/webhook",
-  express.raw({ type: "application/json" }),
-  async (req, res) => {
-    try {
-      const signature = req.headers["x-razorpay-signature"];
-      const secret = process.env.RAZORPAY_WEBHOOK_SECRET; // ✅ USE WEBHOOK SECRET
-
-      if (!signature || !secret) {
-        return res.status(400).send("Missing signature or secret");
-      }
-
-      // ✅ VERIFY SIGNATURE (FIXED)
-      const expectedSignature = crypto
-        .createHmac("sha256", secret)
-        .update(req.body.toString()) // 🔴 FIX: must be string
-        .digest("hex");
-
-      if (
-        !crypto.timingSafeEqual(
-          Buffer.from(signature),
-          Buffer.from(expectedSignature)
-        )
-      ) {
-        return res.status(400).send("Invalid signature");
-      }
-
-      const event = JSON.parse(req.body.toString());
-
-      // =====================================================
-      // ✅ PAYMENT CAPTURED (IDEMPOTENT)
-      // =====================================================
-      if (event.event === "payment.captured") {
-        const { id: paymentId, order_id } = event.payload.payment.entity;
-
-        // 🔒 Fetch FIRST to prevent double execution
-        const { data: paymentData } = await supabase
-          .from("razorpay_payments")
-          .select("*")
-          .eq("order_id", order_id)
-          .single();
-
-        if (!paymentData || paymentData.status === "paid") {
-          return res.json({ success: true });
-        }
-
-        // ✅ Mark as paid
-        await supabase
-          .from("razorpay_payments")
-          .update({
-            status: "paid",
-            razorpay_payment_id: paymentId
-          })
-          .eq("order_id", order_id);
-
-        // ✅ Grant product / premium ONCE
-        if (paymentData.product_symbol === "premium_plan") {
-          await supabase.rpc("purchase_paid_plan", {
-            p_user_id: paymentData.user_id,
-            p_amount: paymentData.amount
-          });
-        } else {
-          await supabase.rpc("buy_product", {
-            p_buyer_id: paymentData.user_id,
-            p_symbol: paymentData.product_symbol,
-            p_quantity: paymentData.quantity,
-            p_sell_id: paymentData.sell_id || null
-          });
-        }
-      }
-
-      // =====================================================
-      // ✅ PAYOUT EVENTS
-      // =====================================================
-      if (event.event.startsWith("payout.")) {
-        const { id: payout_id, status } = event.payload.payout.entity;
-
-        let updateData = null;
-        if (status === "processed") updateData = { payout_status: "processed" };
-        if (status === "failed") updateData = { payout_status: "failed" };
-
-        if (updateData) {
-          await supabase
-            .from("seller_payouts")
-            .update(updateData)
-            .eq("payout_id", payout_id);
-        }
-      }
-
-      res.json({ success: true });
-    } catch (err) {
-      console.error("❌ Razorpay Webhook Error:", err);
-      res.status(500).json({ success: false });
-    }
-  }
-);// =======================
 // USERS
 // =======================
 app.post('/users', async (req, res) => {
@@ -294,63 +279,107 @@ app.post('/reset-password', async (req, res) => {
 // =======================
 // UPDATE USER INFO
 // =======================
+
 // =======================
-// UPDATE USER INFO
+// UPDATE USER INFO (SECURE)
 // =======================
-app.post('/user/update-info', async (req, res) => {
+app.post('/user/update-info', requireAuth, async (req, res) => {
   try {
     const { user_id, name, email, current_password, new_password } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
-    if (!name && !email && !new_password) throw new Error("Nothing to update");
 
-    // 1️⃣ Update password if needed
+    // 1️⃣ Validate user_id
+    if (!user_id || !uuidValidate(user_id)) {
+      throw new Error("Invalid user_id");
+    }
+
+    // 2️⃣ OWNERSHIP CHECK (MOST IMPORTANT)
+    if (req.user.id !== user_id) {
+      return res.status(403).json({
+        success: false,
+        error: "You are not allowed to update this user"
+      });
+    }
+
+    if (!name && !email && !new_password) {
+      throw new Error("Nothing to update");
+    }
+
+    // 3️⃣ PASSWORD UPDATE (SAFE FLOW)
     if (new_password) {
-      if (!current_password) throw new Error("Current password required");
+      if (!current_password) {
+        throw new Error("Current password required");
+      }
 
       // Verify current password
-      const { data: authUser } = await supabase.auth.admin.getUserById(user_id);
-      if (!authUser?.user?.email) throw new Error("User not found");
+      const { data: signInData, error: signErr } =
+        await supabaseAnon.auth.signInWithPassword({
+          email: req.user.email,
+          password: current_password
+        });
 
-      const { error: signErr } = await supabaseAnon.auth.signInWithPassword({
-        email: authUser.user.email,
-        password: current_password
-      });
-      if (signErr) throw new Error("Current password is incorrect");
+      if (signErr || !signInData?.user) {
+        throw new Error("Current password is incorrect");
+      }
 
-      // Update password using admin client
-      const { error: passErr } = await supabase.auth.admin.updateUserById(user_id, { password: new_password });
+      // Update password (admin API)
+      const { error: passErr } =
+        await supabase.auth.admin.updateUserById(user_id, {
+          password: new_password
+        });
+
       if (passErr) throw passErr;
     }
 
-    // 2️⃣ Update email or name using SERVICE KEY client (bypass RLS)
-    const updates = {};
-    if (email) updates.email = email;
-    if (name) updates.user_metadata = { name };
+    // 4️⃣ UPDATE NAME / EMAIL
+    const authUpdates = {};
+    const dbUpdates = {};
 
-    if (Object.keys(updates).length > 0) {
-      const { error: authErr } = await supabase.auth.admin.updateUserById(user_id, updates);
+    if (email) {
+      authUpdates.email = email;
+      dbUpdates.email = email;
+    }
+
+    if (name) {
+      authUpdates.user_metadata = { name };
+      dbUpdates.name = name;
+    }
+
+    if (Object.keys(authUpdates).length > 0) {
+      const { error: authErr } =
+        await supabase.auth.admin.updateUserById(user_id, authUpdates);
       if (authErr) throw authErr;
 
-      // Update public table using SERVICE_KEY client
       const { error: dbErr } = await supabase
-        .from('users') // supabase with SERVICE_KEY
-        .update({
-          name: name || undefined,
-          email: email || undefined
-        })
+        .from('users')
+        .update(dbUpdates)
         .eq('id', user_id);
 
       if (dbErr) throw dbErr;
     }
 
-    await logAdminAction(user_id, 'update_user_info', { name, email, password_changed: !!new_password });
+    // 5️⃣ USER AUDIT (NOT ADMIN)
+    await supabase.from("user_audit").insert({
+      user_id,
+      action: "update_profile",
+      meta: {
+        name_updated: !!name,
+        email_updated: !!email,
+        password_changed: !!new_password
+      }
+    });
 
-    res.json({ success: true, message: "User info updated successfully", user_id });
+    res.json({
+      success: true,
+      message: "User info updated successfully"
+    });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({
+      success: false,
+      error: err.message
+    });
   }
 });
-
 
 
 // ==============================
@@ -417,32 +446,37 @@ app.post('/kyc/submit', async (req, res) => {
 // ==============================
 // Admin Review KYC
 // ==============================
-app.post('/kyc/review', async (req, res) => {
-    try {
-        const { user_id, status } = req.body;
+app.post('/kyc/review', requireAdmin, async (req, res) => {
+  try {
+    const { user_id, status } = req.body;
 
-        if (!user_id || !status) {
-            return res.status(400).json({ success: false, error: 'Missing user_id or status' });
-        }
-
-        if (!['approved', 'rejected'].includes(status)) {
-            return res.status(400).json({ success: false, error: 'Invalid status' });
-        }
-
-        const { error } = await supabase.rpc('review_kyc', {
-            p_user_id: user_id,
-            p_status: status
-        });
-
-        if (error) {
-            return res.status(400).json({ success: false, error: error.message });
-        }
-
-        res.json({ success: true, message: `KYC ${status} successfully` });
-    } catch (err) {
-        console.error(err);
-        res.status(500).json({ success: false, error: 'Server error' });
+    if (!user_id || !['approved', 'rejected'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid user_id or status"
+      });
     }
+
+    const { error } = await supabase.rpc("review_kyc", {
+      p_user_id: user_id,
+      p_status: status
+    });
+
+    if (error) throw error;
+
+    await supabase.from("admin_audit").insert({
+      actor: "admin",
+      action: "kyc_review",
+      meta: { user_id, status }
+    });
+
+    res.json({
+      success: true,
+      message: `KYC ${status} successfully`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
 
 
@@ -537,46 +571,6 @@ app.post('/buy', async (req, res) => {
   }
 });
 
-app.post("/buy/verify", async (req, res) => {
-  try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-      throw new Error("Missing fields");
-    }
-
-    // 1️⃣ Verify Razorpay signature
-    const generated_signature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest("hex");
-
-    if (generated_signature !== razorpay_signature) {
-      throw new Error("Invalid signature");
-    }
-
-    // 2️⃣ Mark payment as paid (ONLY IF NOT ALREADY PAID)
-    const { data: paymentData, error } = await supabase
-      .from("razorpay_payments")
-      .update({
-        status: "paid",
-        razorpay_payment_id
-      })
-      .eq("order_id", razorpay_order_id)
-      .neq("status", "paid")   // 👈 prevents replay
-      .select()
-      .maybeSingle();
-
-    if (error) throw error;
-
-    res.json({
-      success: true,
-      message: "Payment verified. Product will be delivered shortly."
-    });
-
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 
 // =======================
@@ -612,26 +606,32 @@ app.post('/resell/cancel', async (req, res) => {
 // =======================
 // CONTENT & AD REVENUE
 // =======================
+// =======================
+// CONTENT UPLOAD (RLS-safe)
+// =======================
 app.post('/content/upload', upload.single('file'), async (req, res) => {
   try {
     const { title, description, creator_id } = req.body;
     const file = req.file;
 
     if (!file) return res.status(400).json({ success: false, error: 'File is required' });
-    if (!creator_id) return res.status(400).json({ success: false, error: 'creator_id is required' });
+    if (!creator_id || !uuidValidate(creator_id)) return res.status(400).json({ success: false, error: 'Invalid creator_id' });
 
+    // 1️⃣ Prepare file name
     const fileExt = file.originalname.split('.').pop();
     const fileName = `${uuidv4()}.${fileExt}`;
     const bucketName = 'content';
 
-    // Ensure bucket exists
-    const { data: buckets } = await supabase.storage.listBuckets();
+    // 2️⃣ Ensure bucket exists
+    const { data: buckets, error: bucketsErr } = await supabase.storage.listBuckets();
+    if (bucketsErr) throw bucketsErr;
+
     if (!buckets.some(b => b.name === bucketName)) {
       const { error: createErr } = await supabase.storage.createBucket(bucketName, { public: true });
       if (createErr) throw createErr;
     }
 
-    // Upload to Supabase Storage
+    // 3️⃣ Upload file to Supabase Storage
     const { error: uploadError } = await supabase.storage
       .from(bucketName)
       .upload(fileName, file.buffer, { contentType: file.mimetype, upsert: false });
@@ -640,7 +640,7 @@ app.post('/content/upload', upload.single('file'), async (req, res) => {
 
     const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
 
-    // Save metadata to content table (no ad_revenue column)
+    // 4️⃣ Insert content metadata using SERVICE KEY (bypasses RLS)
     const { data: contentData, error: dbError } = await supabase
       .from('content')
       .insert([{
@@ -649,7 +649,7 @@ app.post('/content/upload', upload.single('file'), async (req, res) => {
         description,
         video_url: publicURL,
         file_type: file.mimetype.startsWith('image') ? 'image' : 'video',
-        upload_status: 'uploaded' // optional status
+        upload_status: 'uploaded'
       }])
       .select()
       .single();
@@ -665,44 +665,6 @@ app.post('/content/upload', upload.single('file'), async (req, res) => {
 });
 
 
-app.post("/content/complete-upload", async (req, res) => {
-  try {
-    const { content_id } = req.body;
-    if (!content_id || !uuidValidate(content_id)) {
-      return res.status(400).json({ success: false, error: "Invalid content_id" });
-    }
-
-    const bucketName = 'content';
-
-    // ✅ Ensure bucket exists
-    const { data: buckets, error: bucketErr } = await supabase.storage.listBuckets();
-    if (bucketErr) throw bucketErr;
-
-    if (!buckets.some(b => b.name === bucketName)) {
-      console.log(`🛠 Bucket "${bucketName}" not found. Creating...`);
-      const { error: createErr } = await supabase.storage.createBucket(bucketName, { public: true });
-      if (createErr) throw createErr;
-      console.log(`✅ Bucket "${bucketName}" created`);
-    }
-
-    // Update content upload status
-    const { data, error } = await supabase
-      .from("content")
-      .update({ upload_status: "completed" })
-      .eq("id", content_id)
-      .select()
-      .maybeSingle();
-
-    if (error) return res.status(400).json({ success: false, error: error.message });
-    if (!data) return res.status(404).json({ success: false, error: "Content not found" });
-
-    res.json({ success: true, message: "Upload completed", content: data });
-
-  } catch (err) {
-    console.error("❌ /content/complete-upload error:", err);
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
 
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
@@ -1056,46 +1018,6 @@ app.post('/premium/purchase', async (req, res) => {
 });
 
 
-app.post("/razorpay/verify", async (req, res) => {
-  try {
-    const {
-      razorpay_order_id,
-      razorpay_payment_id,
-      razorpay_signature
-    } = req.body;
-
-    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature)
-      throw new Error("Missing fields");
-
-    // Verify signature
-    const expected = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest("hex");
-
-    if (expected !== razorpay_signature)
-      throw new Error("Invalid signature");
-
-    // Mark as verified ONLY (no granting)
-    const { error } = await supabase
-      .from("razorpay_payments")
-      .update({
-        status: "verified",
-        razorpay_payment_id
-      })
-      .eq("order_id", razorpay_order_id);
-
-    if (error) throw error;
-
-    res.json({
-      success: true,
-      message: "Payment verified. Awaiting confirmation."
-    });
-
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 
 // =======================
@@ -1218,8 +1140,8 @@ app.get("/admin/payouts", async (req, res) => {
       .select("*")
       .order("created_at", { ascending: false });
 
-    if (error) throw error;
 
+    if (error) throw error;
     res.json({ success: true, payouts: data });
 
   } catch (err) {
