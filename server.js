@@ -549,18 +549,26 @@ app.post("/content/upload", upload.single("file"), async (req, res) => {
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
+// =======================
+// WATCH CONTENT (auto watchtime + ad revenue only)
+// =======================
 app.post("/content/watch", async (req, res) => {
   try {
     const { content_id, viewer_id, event_type } = req.body; 
     // event_type: "start", "ping", "stop"
 
+    // 1️⃣ Validate input
     if (!content_id || !viewer_id || !["start", "ping", "stop"].includes(event_type)) {
       return res.status(400).json({ success: false, error: "Missing fields or invalid event_type" });
     }
 
+    if (!uuidValidate(content_id) || !uuidValidate(viewer_id)) {
+      return res.status(400).json({ success: false, error: "Invalid content_id or viewer_id" });
+    }
+
     const now = new Date();
 
-    // 1️⃣ Fetch existing watch record
+    // 2️⃣ Fetch existing watch record
     const { data: watchData, error: watchErr } = await supabase
       .from("content_views")
       .select("*")
@@ -572,7 +580,7 @@ app.post("/content/watch", async (req, res) => {
 
     let watch_time_increment = 0;
 
-    // 2️⃣ Handle start
+    // 3️⃣ Handle start
     if (!watchData) {
       if (event_type === "start") {
         await supabase.from("content_views").insert({
@@ -587,7 +595,7 @@ app.post("/content/watch", async (req, res) => {
       }
     }
 
-    // 3️⃣ Calculate incremental watchtime
+    // 4️⃣ Calculate incremental watchtime
     const last_event_at = new Date(watchData.last_event_at || now);
     watch_time_increment = (now - last_event_at) / 1000; // seconds
 
@@ -597,18 +605,20 @@ app.post("/content/watch", async (req, res) => {
       last_event_at: now
     }).eq("id", watchData.id);
 
-    // 4️⃣ Handle stop -> distribute ad revenue
+    // 5️⃣ Handle stop -> distribute ad revenue
     if (event_type === "stop") {
-      // Fetch all viewers for this content
+      // Fetch all valid viewers for this content
       const { data: allViews } = await supabase
         .from("content_views")
         .select("*")
         .eq("content_id", content_id);
 
-      const totalWatchTime = allViews.reduce((sum, v) => sum + parseFloat(v.watch_time || 0), 0);
+      const validViews = allViews.filter(v => uuidValidate(v.viewer_id));
+
+      const totalWatchTime = validViews.reduce((sum, v) => sum + parseFloat(v.watch_time || 0), 0);
       if (totalWatchTime <= 0) return res.json({ success: true, message: "No watchtime yet" });
 
-      // Fetch content ad revenue (assume each content row has `ad_revenue` column storing total ad revenue)
+      // Fetch content ad revenue
       const { data: contentData } = await supabase
         .from("content")
         .select("creator_id, ad_revenue")
@@ -628,7 +638,7 @@ app.post("/content/watch", async (req, res) => {
       const creatorRevenue = userRevenue * 0.6; // 60% creator
       const viewerRevenue = userRevenue * 0.1; // 10% viewer
 
-      // Insert directly into seller_payouts
+      // Insert safely into seller_payouts
       await supabase.from("seller_payouts").insert([
         { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
         { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
@@ -1078,9 +1088,12 @@ app.get('/content/:id', async (req, res) => {
 // =======================
 // GET TRENDING CONTENT
 // =======================
+// =======================
+// GET TRENDING CONTENT
+// =======================
 app.get('/content/trending', async (req, res) => {
   try {
-    // 1️⃣ Get all content
+    // 1️⃣ Fetch all content
     const { data: contentData, error: contentError } = await supabase
       .from('content')
       .select('*');
@@ -1088,39 +1101,52 @@ app.get('/content/trending', async (req, res) => {
     if (contentError) throw contentError;
     if (!contentData || contentData.length === 0) return res.json({ success: true, content: [] });
 
-    // 2️⃣ Get all views
+    // 2️⃣ Fetch all content views
     const { data: viewsData, error: viewsError } = await supabase
       .from('content_views')
       .select('*');
 
     if (viewsError) throw viewsError;
 
-    // 3️⃣ Aggregate watch time per content
+    // 3️⃣ Aggregate watch time per content safely
     const watchTimeMap = {};
+    const viewCountMap = {};
+
     viewsData.forEach(v => {
-      if (!watchTimeMap[v.content_id]) watchTimeMap[v.content_id] = 0;
-      watchTimeMap[v.content_id] += parseFloat(v.watch_time || 0);
+      const { content_id, watch_time } = v;
+
+      // ✅ Ignore invalid UUIDs
+      if (!content_id || !uuidValidate(content_id)) return;
+
+      const time = parseFloat(watch_time || 0);
+      if (!watchTimeMap[content_id]) watchTimeMap[content_id] = 0;
+      if (!viewCountMap[content_id]) viewCountMap[content_id] = 0;
+
+      watchTimeMap[content_id] += time;
+      viewCountMap[content_id] += 1;
     });
 
     // 4️⃣ Attach total watch time and total views to each content
     const enrichedContent = contentData.map(c => ({
       ...c,
       total_watch_time: watchTimeMap[c.id] || 0,
-      total_views: viewsData.filter(v => v.content_id === c.id).length
+      total_views: viewCountMap[c.id] || 0
     }));
 
     // 5️⃣ Sort by total_watch_time descending
     enrichedContent.sort((a, b) => b.total_watch_time - a.total_watch_time);
 
-    // 6️⃣ Return top 10 trending content
+    // 6️⃣ Return top 10 trending
     const topTrending = enrichedContent.slice(0, 10);
 
     res.json({ success: true, content: topTrending });
 
   } catch (err) {
+    console.error("❌ /content/trending error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 // =======================
 // GET ALL PAYOUTS (ADMIN)
 // =======================
