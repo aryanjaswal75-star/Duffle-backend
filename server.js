@@ -520,35 +520,27 @@ app.post('/content/upload', upload.single('file'), async (req, res) => {
     if (!file) return res.status(400).json({ success: false, error: 'File is required' });
     if (!creator_id) return res.status(400).json({ success: false, error: 'creator_id is required' });
 
-    // Generate unique file name
     const fileExt = file.originalname.split('.').pop();
     const fileName = `${uuidv4()}.${fileExt}`;
-
     const bucketName = 'content';
 
-    // ✅ Ensure bucket exists
+    // Ensure bucket exists
     const { data: buckets } = await supabase.storage.listBuckets();
     if (!buckets.some(b => b.name === bucketName)) {
-      console.log(`🛠 Bucket "${bucketName}" not found. Creating...`);
       const { error: createErr } = await supabase.storage.createBucket(bucketName, { public: true });
       if (createErr) throw createErr;
-      console.log(`✅ Bucket "${bucketName}" created`);
     }
 
     // Upload to Supabase Storage
-    const { data, error: uploadError } = await supabase.storage
+    const { error: uploadError } = await supabase.storage
       .from(bucketName)
-      .upload(fileName, file.buffer, {
-        contentType: file.mimetype,
-        upsert: false
-      });
+      .upload(fileName, file.buffer, { contentType: file.mimetype, upsert: false });
 
     if (uploadError) return res.status(500).json({ success: false, error: uploadError.message });
 
-    // Generate public URL
     const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
 
-    // Save metadata to Supabase table "content"
+    // Save metadata to content table (no ad_revenue column)
     const { data: contentData, error: dbError } = await supabase
       .from('content')
       .insert([{
@@ -557,7 +549,7 @@ app.post('/content/upload', upload.single('file'), async (req, res) => {
         description,
         video_url: publicURL,
         file_type: file.mimetype.startsWith('image') ? 'image' : 'video',
-        ad_revenue: 0 // initial ad revenue
+        upload_status: 'uploaded' // optional status
       }])
       .select()
       .single();
@@ -617,24 +609,18 @@ app.post("/content/complete-upload", async (req, res) => {
 // =======================
 app.post("/content/watch", async (req, res) => {
   try {
-    const { content_id, viewer_id, event_type } = req.body; 
+    const { content_id, viewer_id, event_type } = req.body;
+
     if (!content_id || !viewer_id || !["start", "ping", "stop"].includes(event_type)) {
-      return res.status(400).json({ success: false });
+      return res.status(400).json({ success: false, error: "Invalid payload" });
     }
     if (!uuidValidate(content_id) || !uuidValidate(viewer_id)) {
-      return res.status(400).json({ success: false });
+      return res.status(400).json({ success: false, error: "Invalid UUID" });
     }
 
     const now = new Date();
-    const bucketName = 'content';
 
-    // Ensure bucket exists (backend only)
-    const { data: buckets } = await supabase.storage.listBuckets();
-    if (!buckets.some(b => b.name === bucketName)) {
-      await supabase.storage.createBucket(bucketName, { public: true });
-    }
-
-    // Fetch existing watch record
+    // Upsert watch record: insert if not exists
     const { data: watchData } = await supabase
       .from("content_views")
       .select("*")
@@ -642,7 +628,8 @@ app.post("/content/watch", async (req, res) => {
       .eq("viewer_id", viewer_id)
       .maybeSingle();
 
-    // If no record, insert start record
+    let watch_time_increment = 0;
+
     if (!watchData && event_type === "start") {
       await supabase.from("content_views").insert({
         content_id,
@@ -650,52 +637,55 @@ app.post("/content/watch", async (req, res) => {
         last_event_at: now,
         watch_time: 0
       });
-      return res.json({ success: true }); // ✅ Silent
+      return res.json({ success: true });
     }
 
-    // If record exists, update watchtime
     if (watchData) {
       const last_event_at = new Date(watchData.last_event_at || now);
-      const watch_time_increment = (now - last_event_at) / 1000;
+      watch_time_increment = Math.max(0, (now - last_event_at) / 1000); // seconds
 
       await supabase.from("content_views").update({
         watch_time: (watchData.watch_time || 0) + watch_time_increment,
         last_event_at: now
       }).eq("id", watchData.id);
+    }
 
-      if (event_type === "stop") {
-        // Handle ad revenue silently
-        const { data: allViews } = await supabase
-          .from("content_views")
-          .select("*")
-          .eq("content_id", content_id);
+    // Only calculate payouts on stop
+    if (watchData && event_type === "stop") {
+      const { data: allViews } = await supabase
+        .from("content_views")
+        .select("*")
+        .eq("content_id", content_id);
 
-        const totalWatchTime = allViews.reduce((sum, v) => sum + parseFloat(v.watch_time || 0), 0);
-        if (totalWatchTime > 0) {
-          const { data: contentData } = await supabase
-            .from("content")
-            .select("creator_id, ad_revenue")
-            .eq("id", content_id)
-            .maybeSingle();
+      const totalWatchTime = allViews.reduce((sum, v) => sum + parseFloat(v.watch_time || 0), 0);
 
-          if (contentData && parseFloat(contentData.ad_revenue || 0) > 0) {
-            const userWatchTime = (watchData.watch_time || 0) + watch_time_increment;
-            const userRevenue = (userWatchTime / totalWatchTime) * parseFloat(contentData.ad_revenue || 0);
-            const creatorRevenue = userRevenue * 0.6;
-            const viewerRevenue = userRevenue * 0.1;
+      if (totalWatchTime > 0) {
+        const { data: contentData } = await supabase
+          .from("content")
+          .select("creator_id, ad_revenue")
+          .eq("id", content_id)
+          .maybeSingle();
 
-            await supabase.from("seller_payouts").insert([
-              { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
-              { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
-            ]);
-          }
+        if (contentData) {
+          const userWatchTime = (watchData.watch_time || 0) + watch_time_increment;
+          const adRevenueTotal = parseFloat(contentData.ad_revenue) || 1; // Use real ad revenue
+
+          const creatorRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.6;
+          const viewerRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.1;
+
+          // Insert payouts in batch
+          await supabase.from("seller_payouts").insert([
+            { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
+            { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
+          ]);
         }
       }
     }
 
-    return res.json({ success: true }); // ✅ Silent
+    return res.json({ success: true });
+
   } catch (err) {
-    console.error("❌ /content/watch error:", err); // backend log only
+    console.error(`❌ /content/watch error | content_id: ${req.body.content_id} viewer_id: ${req.body.viewer_id}`, err);
     return res.status(500).json({ success: false });
   }
 });
@@ -753,29 +743,27 @@ app.get("/earnings/:user_id", async (req, res) => {
 });
 
 
-
-
 app.post("/earnings/withdraw", async (req, res) => {
   try {
     const { user_id } = req.body;
-    if (!user_id) throw new Error("user_id is required");
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-    // 1️⃣ Get pending payouts for this user
+    // 1️⃣ Get initiated payouts
     const { data: pendingPayouts, error: payoutErr } = await supabase
       .from("seller_payouts")
       .select("*")
       .eq("seller_id", user_id)
-      .eq("status", "initiated"); // only pending
+      .eq("payout_status", "initiated"); // only initiated
 
     if (payoutErr) throw payoutErr;
     if (!pendingPayouts || pendingPayouts.length === 0) {
       return res.json({ success: false, message: "No pending earnings to withdraw" });
     }
 
-    // 2️⃣ Calculate total amount
+    // 2️⃣ Total amount
     const totalAmount = pendingPayouts.reduce((a, b) => a + parseFloat(b.amount), 0);
 
-    // 3️⃣ Fetch user payout details from KYC table
+    // 3️⃣ Get user payout details
     const { data: kyc, error: kycErr } = await supabase
       .from("kyc")
       .select("*")
@@ -783,22 +771,34 @@ app.post("/earnings/withdraw", async (req, res) => {
       .maybeSingle();
 
     if (kycErr) throw kycErr;
-    if (!kyc) throw new Error("User KYC not found");
-    if (!kyc.payout_mode) throw new Error("User payout details not found");
+    if (!kyc) throw new Error("KYC not found");
+    if (!kyc.payout_mode) throw new Error("User payout details missing");
 
-    // 4️⃣ Create Razorpay Payout
-    const payoutData = {
-      account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
-      fund_account: {
-        account_type: kyc.payout_mode === "upi" ? "vpa" : "bank_account",
-        bank_account: kyc.payout_mode === "bank" ? {
+    // 4️⃣ Create fund account object depending on mode
+    let fund_account;
+    if (kyc.payout_mode === "upi") {
+      fund_account = {
+        account_type: "vpa",
+        vpa: { address: kyc.upi_id }
+      };
+    } else if (kyc.payout_mode === "bank") {
+      fund_account = {
+        account_type: "bank_account",
+        bank_account: {
           name: kyc.account_holder_name,
           ifsc: kyc.ifsc_code,
           account_number: kyc.bank_account_number
-        } : undefined,
-        vpa: kyc.payout_mode === "upi" ? kyc.upi_id : undefined
-      },
-      amount: totalAmount * 100, // paise
+        }
+      };
+    } else {
+      throw new Error("Invalid payout mode");
+    }
+
+    // 5️⃣ Create payout request
+    const payoutRequest = {
+      account_number: process.env.RAZORPAY_ACCOUNT_NUMBER, // your main Razorpay account
+      fund_account,
+      amount: totalAmount * 100, // in paise
       currency: "INR",
       mode: kyc.payout_mode,
       purpose: "payout",
@@ -807,30 +807,28 @@ app.post("/earnings/withdraw", async (req, res) => {
       reference_id: `earnings_${user_id}_${Date.now()}`
     };
 
-    // 5️⃣ Save a temporary record with status "initiated"
-    const { data: payoutRecord, error: dbErr } = await supabase
-      .from("seller_payouts")
-      .update({ payout_status: "pending_request" })
-      .in("id", pendingPayouts.map(p => p.id))
-      .select("*");
+    // 6️⃣ Send to Razorpay
+    const payout = await razorpay.payouts.create(payoutRequest);
 
-    if (dbErr) throw dbErr;
-
-    // 6️⃣ Send payout request to Razorpay
-    const razorpayPayout = await razorpay.payouts.create(payoutData);
-
-    // 7️⃣ Update seller_payouts with Razorpay payout_id
-    await supabase
-      .from("seller_payouts")
-      .update({ payout_id: razorpayPayout.id, payout_status: "initiated" })
+    // 7️⃣ Update payouts table with Razorpay payout_id
+    await supabase.from("seller_payouts")
+      .update({ payout_id: payout.id, payout_status: "initiated" })
       .in("id", pendingPayouts.map(p => p.id));
 
-    res.json({ success: true, message: "Payout request sent. Will mark processed after Razorpay confirmation.", total: totalAmount, razorpay_payout_id: razorpayPayout.id });
+    res.json({
+      success: true,
+      message: "Payout request sent successfully. Status will update after Razorpay confirmation.",
+      total: totalAmount,
+      razorpay_payout_id: payout.id
+    });
 
   } catch (err) {
+    console.error("❌ Payout Error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
+
 
 // =======================
 // REFERRALS
@@ -1012,30 +1010,37 @@ app.post("/razorpay/verify", async (req, res) => {
 // =======================
 // RAZORPAY WEBHOOK
 // =======================
+
+// Razorpay webhook
 app.post('/razorpay/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
   try {
     const signature = req.headers["x-razorpay-signature"];
-    const body = req.body;
+    const secret = process.env.RAZORPAY_KEY_SECRET;
 
-    // Verify webhook signature
-    const expectedSignature = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(body.toString())
+    if (!signature || !secret) return res.status(400).send("Missing signature or secret");
+
+    // Use timingSafeEqual to prevent timing attacks
+    const crypto = require("crypto");
+    const expectedSignature = crypto
+      .createHmac("sha256", secret)
+      .update(req.body)
       .digest("hex");
 
-    if (signature !== expectedSignature) return res.status(400).send("Invalid signature");
+    const isValid = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature));
+    if (!isValid) return res.status(400).send("Invalid signature");
 
-    const event = JSON.parse(body.toString());
+    const event = JSON.parse(req.body.toString());
 
-    // ✅ Handle payment captured (existing product/premium payments)
+    // ✅ Payment captured
     if (event.event === "payment.captured") {
       const { id: paymentId, order_id } = event.payload.payment.entity;
 
-      await supabase.from("razorpay_payments")
+      const { data: paymentData } = await supabase
+        .from("razorpay_payments")
         .update({ status: "paid", razorpay_payment_id: paymentId })
-        .eq("order_id", order_id);
-
-      const { data: paymentData } = await supabase.from("razorpay_payments")
-        .select("*").eq("order_id", order_id).maybeSingle();
+        .eq("order_id", order_id)
+        .select()
+        .maybeSingle();
 
       if (paymentData) {
         if (paymentData.product_symbol === "premium_plan") {
@@ -1054,27 +1059,27 @@ app.post('/razorpay/webhook', express.raw({ type: 'application/json' }), async (
       }
     }
 
-    // ✅ Handle payout processed
-    if (event.event === "payout.processed") {
+    // ✅ Payout processed / failed
+    if (event.event.startsWith("payout.")) {
       const { id: payout_id, status } = event.payload.payout.entity;
 
-      if (status === "processed") {
+      let updateData = {};
+      if (status === "processed") updateData = { payout_status: "processed", status: "processed" };
+      else if (status === "failed") updateData = { payout_status: "failed", status: "failed" };
+
+      if (Object.keys(updateData).length) {
         await supabase.from("seller_payouts")
-          .update({ status: "processed", payout_status: "processed" })
-          .eq("payout_id", payout_id);
-      } else if (status === "failed") {
-        await supabase.from("seller_payouts")
-          .update({ status: "initiated", payout_status: "failed" })
+          .update(updateData)
           .eq("payout_id", payout_id);
       }
     }
 
     res.json({ success: true });
   } catch (err) {
+    console.error("❌ Razorpay Webhook Error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 // =======================
 // GET ALL CONTENT
