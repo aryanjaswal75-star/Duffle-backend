@@ -542,38 +542,120 @@ app.post("/content/upload", upload.single("file"), async (req, res) => {
   }
 });
 
+// =======================
+// WATCH CONTENT (Auto watchtime + ad revenue only)
+// =======================
+// =======================
+// WATCH CONTENT (auto watchtime + ad revenue only)
+// =======================
 app.post("/content/watch", async (req, res) => {
   try {
-    const { content_id, viewer_id, watch_time, total_ad_revenue } = req.body;
+    const { content_id, viewer_id, event_type } = req.body; 
+    // event_type: "start", "ping", "stop"
 
-    const { error: viewError } = await supabase.from("content_views").insert({
-      content_id, viewer_id, watch_time
-    });
-    if (viewError) return res.status(400).json({ error: viewError.message });
+    if (!content_id || !viewer_id || !["start", "ping", "stop"].includes(event_type)) {
+      return res.status(400).json({ success: false, error: "Missing fields or invalid event_type" });
+    }
 
-    const { data: contentData, error: contentError } = await supabase.from("content")
-      .select("*").eq("id", content_id).single();
-    if (contentError || !contentData) return res.status(400).json({ error: "Content not found" });
+    const now = new Date();
 
-    const creator_id = contentData.creator_id;
-    const creator_share = total_ad_revenue * 0.60;
-    const viewer_share = creator_share * 0.10;
+    // 1️⃣ Fetch existing watch record
+    const { data: watchData, error: watchErr } = await supabase
+      .from("content_views")
+      .select("*")
+      .eq("content_id", content_id)
+      .eq("viewer_id", viewer_id)
+      .maybeSingle();
 
-    await supabase.from("seller_payouts").insert([
-      { seller_id: creator_id, amount: creator_share - viewer_share, status: "initiated", source: "ad", related_user_id: null },
-      { seller_id: viewer_id, amount: viewer_share, status: "initiated", source: "ad", related_user_id: creator_id }
-    ]);
+    if (watchErr) throw watchErr;
 
-    res.json({ success: true, creator_share, viewer_share });
+    let watch_time_increment = 0;
+
+    // 2️⃣ Handle start
+    if (!watchData) {
+      if (event_type === "start") {
+        await supabase.from("content_views").insert({
+          content_id,
+          viewer_id,
+          last_event_at: now,
+          watch_time: 0
+        });
+        return res.json({ success: true, message: "Watch started" });
+      } else {
+        return res.status(400).json({ success: false, error: "Start watch first" });
+      }
+    }
+
+    // 3️⃣ Calculate incremental watchtime
+    const last_event_at = new Date(watchData.last_event_at || now);
+    watch_time_increment = (now - last_event_at) / 1000; // seconds
+
+    // Update watchtime in DB
+    await supabase.from("content_views").update({
+      watch_time: (watchData.watch_time || 0) + watch_time_increment,
+      last_event_at: now
+    }).eq("id", watchData.id);
+
+    // 4️⃣ Handle stop -> distribute ad revenue
+    if (event_type === "stop") {
+      // Fetch all viewers for this content
+      const { data: allViews } = await supabase
+        .from("content_views")
+        .select("*")
+        .eq("content_id", content_id);
+
+      const totalWatchTime = allViews.reduce((sum, v) => sum + parseFloat(v.watch_time || 0), 0);
+      if (totalWatchTime <= 0) return res.json({ success: true, message: "No watchtime yet" });
+
+      // Fetch content ad revenue (assume each content row has `ad_revenue` column storing total ad revenue)
+      const { data: contentData } = await supabase
+        .from("content")
+        .select("creator_id, ad_revenue")
+        .eq("id", content_id)
+        .maybeSingle();
+
+      if (!contentData) return res.status(404).json({ success: false, error: "Content not found" });
+
+      const totalAdRevenue = parseFloat(contentData.ad_revenue || 0);
+      if (totalAdRevenue <= 0) return res.json({ success: true, message: "No ad revenue yet" });
+
+      const userWatchTime = (watchData.watch_time || 0) + watch_time_increment;
+
+      // Revenue share based on watchtime
+      const userRevenue = (userWatchTime / totalWatchTime) * totalAdRevenue;
+
+      const creatorRevenue = userRevenue * 0.6; // 60% creator
+      const viewerRevenue = userRevenue * 0.1; // 10% viewer
+
+      // Insert directly into seller_payouts
+      await supabase.from("seller_payouts").insert([
+        { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
+        { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
+      ]);
+
+      return res.json({
+        success: true,
+        message: "Watch ended, ad revenue distributed",
+        user_watchtime: userWatchTime,
+        creator_revenue: creatorRevenue,
+        viewer_revenue: viewerRevenue
+      });
+    }
+
+    res.json({ success: true, message: "Watch time updated", watch_time_increment });
+
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error("❌ /content/watch error:", err);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
+
+
 
 app.get("/earnings/:user_id", async (req, res) => {
   try {
     const { user_id } = req.params;
-    if (!user_id) throw new Error("user_id is required");
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
     // Fetch all payouts for this user
     const { data: payouts, error } = await supabase
