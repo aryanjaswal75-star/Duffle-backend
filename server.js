@@ -512,40 +512,88 @@ app.post('/resell/cancel', async (req, res) => {
 // =======================
 // CONTENT & AD REVENUE
 // =======================
-app.post("/content/upload", upload.single("file"), async (req, res) => {
+// POST /content/upload-url
+// Body: { user_id, file_name, file_type, title, description }
+app.post("/content/upload-url", async (req, res) => {
   try {
-    const { creator_id, title, description } = req.body;
-    if (!req.file) return res.status(400).json({ error: "File required" });
+    const { user_id, file_name, file_type, title, description } = req.body;
 
-    const fileExt = req.file.originalname.split(".").pop();
-    const fileName = `${Date.now()}.${fileExt}`;
+    if (!user_id || !file_name || !file_type) {
+      return res.status(400).json({ success: false, error: "Missing required fields" });
+    }
 
-    const { data: fileData, error: fileError } = await supabase.storage
+    // Validate user exists
+    const { data: userExists } = await supabase
+      .from("users")
+      .select("id")
+      .eq("id", user_id)
+      .maybeSingle();
+
+    if (!userExists) return res.status(404).json({ success: false, error: "User not found" });
+
+    // Determine storage bucket folder: videos/ or images/
+    const folder = file_type.startsWith("video") ? "videos" : "images";
+    const filePath = `${folder}/${Date.now()}_${file_name}`;
+
+    // Generate signed URL valid for 10 minutes
+    const { signedURL, error } = await supabase.storage
       .from("content")
-      .upload(fileName, req.file.buffer, { contentType: req.file.mimetype });
+      .createSignedUploadUrl(filePath, 60 * 10);
 
-    if (fileError) return res.status(400).json({ error: fileError.message });
+    if (error) return res.status(400).json({ success: false, error: error.message });
 
-    const url = `${process.env.SUPABASE_URL}/storage/v1/object/public/content/${fileName}`;
-
-    const { data, error } = await supabase.from("content").insert({
-      creator_id,
-      title,
-      description,
-      video_url: url
+    // Save metadata in content table (without URL yet)
+    const { data, error: insertErr } = await supabase.from("content").insert({
+      creator_id: user_id,
+      title: title || null,
+      description: description || null,
+      file_path: filePath,
+      file_type,
+      upload_status: "pending"
     }).select().single();
 
-    if (error) return res.status(400).json({ error: error.message });
+    if (insertErr) return res.status(400).json({ success: false, error: insertErr.message });
 
-    res.json({ success: true, content: data });
+    res.json({
+      success: true,
+      upload_url: signedURL,
+      content_id: data.id,
+      file_path: filePath
+    });
+
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    console.error("❌ /content/upload-url error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+// POST /content/complete-upload
+// Body: { content_id }
+app.post("/content/complete-upload", async (req, res) => {
+  try {
+    const { content_id } = req.body;
+    if (!content_id || !uuidValidate(content_id)) {
+      return res.status(400).json({ success: false, error: "Invalid content_id" });
+    }
+
+    const { data, error } = await supabase
+      .from("content")
+      .update({ upload_status: "completed" })
+      .eq("id", content_id)
+      .select()
+      .maybeSingle();
+
+    if (error) return res.status(400).json({ success: false, error: error.message });
+    if (!data) return res.status(404).json({ success: false, error: "Content not found" });
+
+    res.json({ success: true, message: "Upload completed", content: data });
+
+  } catch (err) {
+    console.error("❌ /content/complete-upload error:", err);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// =======================
-// WATCH CONTENT (Auto watchtime + ad revenue only)
-// =======================
+
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
