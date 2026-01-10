@@ -357,6 +357,29 @@ app.get('/products', async (req, res) => {
 // PURCHASES / BUY
 // =======================
 // =======================
+// GET USER PURCHASES
+// =======================
+app.get('/purchases/:user_id', async (req, res) => {
+  try {
+    const { user_id } = req.params;
+    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+
+    // Fetch all successful purchases for this user
+    const { data, error } = await supabase.from('razorpay_payments')
+      .select('*')
+      .eq('user_id', user_id)
+      .eq('status', 'paid') // only paid
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    res.json({ success: true, purchases: data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// =======================
 // BUY PRODUCT WITH RAZORPAY
 // =======================
 app.post('/buy', async (req, res) => {
