@@ -594,67 +594,65 @@ app.post("/resell/cancel", async (req, res) => {
 // =======================
 // CONTENT UPLOAD (RLS-SAFE)
 // =======================
-app.post('/content/upload', upload.single('file'), async (req, res) => {
+import express from 'express';
+import cors from 'cors';
+import { createClient } from '@supabase/supabase-js';
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+// Supabase client with **SERVICE ROLE KEY** for server-side operations
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
+
+// ===========================
+// Upload Content Endpoint
+// ===========================
+app.post('/upload-content', async (req, res) => {
   try {
-    const { title, description, category, file_type } = req.body;
-    const file = req.file;
-    const user_id = req.headers['x-user-id']; // Pass auth user id in headers
+    const { jwt, title, description, category, content_url, file_type } = req.body;
 
-    if (!user_id) {
-      return res.status(401).json({ success: false, error: 'Unauthorized' });
-    }
+    if (!jwt) return res.status(401).json({ success: false, error: 'Missing JWT token' });
 
-    if (!file) {
-      return res.status(400).json({ success: false, error: 'File is required' });
-    }
+    // Create a Supabase client **with user's JWT** to respect RLS
+    const userClient = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_ANON_KEY,
+      { global: { headers: { Authorization: `Bearer ${jwt}` } } }
+    );
 
-    const bucketName = 'content'; // Supabase bucket
-    const fileExt = file.originalname.split('.').pop();
-    const fileName = `${uuidv4()}.${fileExt}`;
-
-    // 1️⃣ Upload file to Supabase Storage
-    const { data: uploadData, error: uploadError } = await supabase.storage
-      .from(bucketName)
-      .upload(fileName, file.buffer, {
-        contentType: file.mimetype,
-      });
-
-    if (uploadError) {
-      console.error(uploadError);
-      return res.status(500).json({ success: false, error: uploadError.message });
-    }
-
-    // 2️⃣ Get public URL
-    const { data: publicData } = supabase.storage.from(bucketName).getPublicUrl(fileName);
-    const contentUrl = publicData.publicUrl;
-
-    // 3️⃣ Insert row in 'content' table
-    const { data: dbData, error: dbError } = await supabase
+    // Insert content
+    const { data, error } = await userClient
       .from('content')
       .insert([
         {
-          creator_id: user_id,
           title,
           description,
           category,
-          content_url: contentUrl,
-          file_type: file_type || 'video',
-        },
+          content_url,
+          file_type,
+        }
       ])
       .select()
       .single();
 
-    if (dbError) {
-      console.error(dbError);
-      return res.status(500).json({ success: false, error: dbError.message });
+    if (error) {
+      return res.status(400).json({ success: false, error: error.message });
     }
 
-    return res.json({ success: true, content: dbData });
+    return res.json({ success: true, content: data });
+
   } catch (err) {
     console.error(err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: 'Server error' });
   }
 });
+
+app.listen(3000, () => console.log('Server running on port 3000'));
+
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
