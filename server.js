@@ -38,28 +38,30 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 /* =======================
    MIDDLEWARES
 ======================= */
-function requireAdmin(req, res, next) {
-  const adminKey = req.headers["x-admin-key"];
-  if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
-    return res.status(403).json({ success: false, error: "Admin access denied" });
-  }
-  next();
-}
-
 async function requireAuth(req, res, next) {
   try {
-    const token = req.headers.authorization?.replace("Bearer ", "");
-    if (!token) return res.status(401).json({ success: false, error: "Unauthorized" });
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
 
-    const { data, error } = await supabase.auth.getUser(token);
-    if (error || !data?.user) return res.status(401).json({ success: false, error: "Invalid token" });
+    const token = authHeader.replace("Bearer ", "");
+
+    // ✅ ALWAYS use anon client here
+    const { data, error } = await supabaseAnon.auth.getUser(token);
+
+    if (error || !data?.user) {
+      return res.status(401).json({ success: false, error: "Invalid token" });
+    }
 
     req.user = data.user;
     next();
   } catch (err) {
-    return res.status(500).json({ success: false, error: "Auth middleware failed" });
+    console.error("Auth error:", err);
+    return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
+
 async function updatePassword(newPassword) {
   const { data, error } = await supabase.auth.updateUser({
     password: newPassword
