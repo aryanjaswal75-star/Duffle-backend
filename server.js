@@ -589,62 +589,82 @@ app.post("/resell/cancel", async (req, res) => {
 
 // CONTENT UPLOAD ENDPOINT
 // =========================
-app.post('/content/upload', upload.single('file'), async (req, res) => {
+
+app.post("/content/upload", upload.single("file"), async (req, res) => {
   try {
-    const { creator_id, title, description } = req.body;
+    const { title, description, creator_id } = req.body;
     const file = req.file;
 
-    if (!creator_id || !title || !file) {
-      return res.status(400).json({ success: false, message: 'Missing required fields' });
+    // ✅ Check file exists
+    if (!file) {
+      return res.status(400).json({
+        success: false,
+        error: "File is missing. Make sure you send it with key 'file' in multipart/form-data."
+      });
     }
 
-    // Determine file type
-    const fileType = file.mimetype.startsWith('image') ? 'image' : 'video';
-    const fileExt = path.extname(file.originalname);
-    const fileName = `${Date.now()}_${file.originalname}`;
+    // ✅ Validate creator_id
+    if (!creator_id || !uuidValidate(creator_id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid or missing creator_id"
+      });
+    }
 
-    // Upload file to Supabase Storage
-    const { data: storageData, error: storageError } = await supabase.storage
-      .from('content')
-      .upload(fileName, fs.createReadStream(file.path), {
+    if (!title) {
+      return res.status(400).json({
+        success: false,
+        error: "Title is required"
+      });
+    }
+
+    // ✅ Prepare file info
+    const fileExt = file.originalname?.split(".").pop() || "bin";
+    const fileName = `${uuidv4()}.${fileExt}`;
+    const bucketName = "content";
+
+    // ✅ Ensure bucket exists
+    const { data: buckets } = await supabase.storage.listBuckets();
+    if (!buckets.some(b => b.name === bucketName)) {
+      await supabase.storage.createBucket(bucketName, { public: true });
+    }
+
+    // ✅ Upload file
+    const { error: uploadError } = await supabase.storage
+      .from(bucketName)
+      .upload(fileName, file.buffer, {
         contentType: file.mimetype,
-        upsert: true
+        upsert: false
       });
 
-    // Remove temp file
-    fs.unlinkSync(file.path);
+    if (uploadError) throw uploadError;
 
-    if (storageError) throw storageError;
+    // ✅ Get public URL
+    const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
 
-    // Get public URL
-    const { publicURL, error: urlError } = supabase.storage
-      .from('content')
-      .getPublicUrl(fileName);
-
-    if (urlError) throw urlError;
-
-    // Insert into content table
-    const { data: contentData, error: insertError } = await supabase
-      .from('content')
+    // ✅ Insert content record
+    const { data: contentData, error: dbError } = await supabase
+      .from("content")
       .insert([{
         creator_id,
         title,
-        description: description || '',
+        description: description || "",
         video_url: publicURL,
-        file_type: fileType,
-        upload_status: 'uploaded'
+        file_type: file.mimetype.startsWith("image") ? "image" : "video",
+        upload_status: "uploaded"
       }])
-      .select('*'); // explicitly select all columns
+      .select()
+      .single();
 
-    if (insertError) throw insertError;
+    if (dbError) throw dbError;
 
-    res.json({ success: true, content: contentData[0] });
+    res.json({ success: true, content: contentData });
+
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, message: err.message });
+    console.error("❌ /content/upload error:", err);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
-
 
 
 // =======================
