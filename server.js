@@ -204,39 +204,79 @@ app.post("/login", async (req, res) => {
 });
 
 // Forgot / Reset Password
+import express from "express";
+import { createClient } from "@supabase/supabase-js";
+
+const app = express();
+app.use(express.json());
+
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_ANON_KEY
+);
+import express from "express";
+import { createClient } from "@supabase/supabase-js";
+
+const app = express();
+app.use(express.json());
+
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_ANON_KEY
+);
+
 app.post("/forgot-password", async (req, res) => {
   try {
     const { email } = req.body;
-    if (!email) throw new Error("Email required");
+    if (!email) return res.status(400).json({ success: false, error: "Email required" });
 
-    const { error } = await supabaseAnon.auth.resetPasswordForEmail(email, {
-      redirectTo: `${process.env.FRONTEND_URL}/reset-password`
+    // Check if email exists
+    const { data: users, error: fetchError } = await supabase
+      .from("users")
+      .select("id")
+      .eq("email", email)
+      .limit(1)
+      .single();
+
+    if (fetchError && fetchError.code !== "PGRST116") throw fetchError;
+    if (!users) return res.status(404).json({ success: false, error: "Email not found" });
+
+    // Send password reset email (Supabase built-in)
+    const { data, error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: `${process.env.FRONTEND_URL}/reset-password` // your frontend reset page
     });
+
     if (error) throw error;
 
-    res.json({ success: true, message: "Password reset link sent" });
+    res.json({ success: true, message: "Recovery email sent if email exists" });
   } catch (err) {
+    console.error("❌ /forgot-password error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 app.post("/reset-password", async (req, res) => {
   try {
     const { access_token, new_password } = req.body;
-    if (!access_token || !new_password) throw new Error("access_token & new_password required");
+    if (!access_token || !new_password)
+      return res.status(400).json({ success: false, error: "Token & new password required" });
 
+    // Create a Supabase client with the recovery token
     const client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, {
       global: { headers: { Authorization: `Bearer ${access_token}` } }
     });
 
-    const { error } = await client.auth.updateUser({ password: new_password });
+    const { data, error } = await client.auth.updateUser({ password: new_password });
     if (error) throw error;
 
-    res.json({ success: true, message: "Password reset successful" });
+    res.json({ success: true, message: "Password reset successfully" });
   } catch (err) {
+    console.error("❌ /reset-password error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 /* =======================
@@ -410,99 +450,53 @@ app.post("/content/upload", upload.single("file"), async (req, res) => {
 // =======================
 app.post('/user/update-info', requireAuth, async (req, res) => {
   try {
-    const { user_id, name, email, current_password, new_password } = req.body;
+    const { name, email, current_password, new_password } = req.body;
+    const userId = req.user.id; // only use JWT
 
-    // 1️⃣ Validate user_id
-    if (!user_id || !uuidValidate(user_id)) {
-      throw new Error("Invalid user_id");
-    }
+    if (!name && !email && !new_password) throw new Error("Nothing to update");
 
-    // 2️⃣ OWNERSHIP CHECK (MOST IMPORTANT)
-    if (req.user.id !== user_id) {
-      return res.status(403).json({
-        success: false,
-        error: "You are not allowed to update this user"
-      });
-    }
-
-    if (!name && !email && !new_password) {
-      throw new Error("Nothing to update");
-    }
-
-    // 3️⃣ PASSWORD UPDATE (SAFE FLOW)
+    // 1️⃣ Password change
     if (new_password) {
-      if (!current_password) {
-        throw new Error("Current password required");
-      }
+      if (!current_password) throw new Error("Current password required");
 
-      // Verify current password
       const { data: signInData, error: signErr } =
         await supabaseAnon.auth.signInWithPassword({
           email: req.user.email,
           password: current_password
         });
 
-      if (signErr || !signInData?.user) {
-        throw new Error("Current password is incorrect");
-      }
+      if (signErr || !signInData?.user) throw new Error("Current password is incorrect");
 
-      // Update password (admin API)
-      const { error: passErr } =
-        await supabase.auth.admin.updateUserById(user_id, {
-          password: new_password
-        });
-
+      const { error: passErr } = await supabase.auth.admin.updateUserById(userId, {
+        password: new_password
+      });
       if (passErr) throw passErr;
     }
 
-    // 4️⃣ UPDATE NAME / EMAIL
+    // 2️⃣ Update email / name
     const authUpdates = {};
     const dbUpdates = {};
 
-    if (email) {
-      authUpdates.email = email;
-      dbUpdates.email = email;
-    }
-
-    if (name) {
-      authUpdates.user_metadata = { name };
-      dbUpdates.name = name;
-    }
+    if (email) { authUpdates.email = email; dbUpdates.email = email; }
+    if (name) { authUpdates.user_metadata = { name }; dbUpdates.name = name; }
 
     if (Object.keys(authUpdates).length > 0) {
-      const { error: authErr } =
-        await supabase.auth.admin.updateUserById(user_id, authUpdates);
+      const { error: authErr } = await supabase.auth.admin.updateUserById(userId, authUpdates);
       if (authErr) throw authErr;
 
-      const { error: dbErr } = await supabase
-        .from('users')
-        .update(dbUpdates)
-        .eq('id', user_id);
-
+      const { error: dbErr } = await supabase.from('users').update(dbUpdates).eq('id', userId);
       if (dbErr) throw dbErr;
     }
 
-    // 5️⃣ USER AUDIT (NOT ADMIN)
     await supabase.from("user_audit").insert({
-      user_id,
+      user_id: userId,
       action: "update_profile",
-      meta: {
-        name_updated: !!name,
-        email_updated: !!email,
-        password_changed: !!new_password
-      }
+      meta: { name_updated: !!name, email_updated: !!email, password_changed: !!new_password }
     });
 
-    res.json({
-      success: true,
-      message: "User info updated successfully"
-    });
-
+    res.json({ success: true, message: "User info updated successfully" });
   } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
