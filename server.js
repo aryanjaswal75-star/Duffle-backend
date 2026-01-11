@@ -1097,18 +1097,14 @@ app.get("/admin/payouts", async (req, res) => {
 // =======================
 app.post("/payouts/update", requireAuth, async (req, res) => {
   try {
+    const user_id = req.user.id;
     const {
-      user_id,
       payout_mode,
       bank_account_number,
       account_holder_name,
       ifsc_code,
       upi_id
     } = req.body;
-
-    if (req.user.id !== user_id) {
-      return res.status(403).json({ success: false, error: "Access denied" });
-    }
 
     if (!["bank", "upi"].includes(payout_mode)) {
       throw new Error("Invalid payout_mode");
@@ -1120,53 +1116,37 @@ app.post("/payouts/update", requireAuth, async (req, res) => {
       }
     }
 
-    if (payout_mode === "upi" && !upi_id) {
-      throw new Error("Missing UPI ID");
+    if (payout_mode === "upi") {
+      if (!upi_id) {
+        throw new Error("Missing UPI ID");
+      }
     }
 
-    // Fetch current status
-    const { data: existing, error: fetchError } = await supabase
+    const { error } = await supabase
       .from("user_kyc")
-      .select("status")
-      .eq("user_id", user_id)
-      .maybeSingle();
-
-    if (fetchError) throw fetchError;
-
-    if (existing?.status === "approved") {
-      return res.status(403).json({
-        success: false,
-        error: "Approved payout info cannot be changed"
-      });
-    }
-
-    // Upsert payout info
-    const { error } = await supabase.from("user_kyc").upsert(
-      {
+      .upsert({
         user_id,
         payout_mode,
         bank_account_number: bank_account_number || null,
         account_holder_name: account_holder_name || null,
         ifsc_code: ifsc_code || null,
         upi_id: upi_id || null,
-        status: "pending",               // reset to pending on change
         submitted_at: new Date().toISOString()
-      },
-      { onConflict: "user_id" }
-    );
+      }, { onConflict: "user_id" });
 
     if (error) throw error;
 
     res.json({
       success: true,
-      message: "Payout info submitted for review"
+      message: "Payout info saved successfully"
     });
 
   } catch (err) {
-    console.error("❌ payout update:", err);
+    console.error("❌ UPDATE payout info:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 app.get("/payouts/info/:user_id", requireAuth, async (req, res) => {
   try {
