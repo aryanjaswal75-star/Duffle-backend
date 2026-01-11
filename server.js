@@ -1095,6 +1095,7 @@ app.get("/admin/payouts", async (req, res) => {
 // =======================
 // SET / UPDATE USER PAYOUT INFO
 // =======================
+
 app.post("/payouts/update", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
@@ -1116,33 +1117,44 @@ app.post("/payouts/update", requireAuth, async (req, res) => {
       }
     }
 
-    if (payout_mode === "upi") {
-      if (!upi_id) {
-        throw new Error("Missing UPI ID");
-      }
+    if (payout_mode === "upi" && !upi_id) {
+      throw new Error("Missing UPI ID");
     }
 
+    // Ensure KYC exists
+    const { data: kyc } = await supabase
+      .from("user_kyc")
+      .select("id")
+      .eq("user_id", user_id)
+      .maybeSingle();
+
+    if (!kyc) {
+      return res.status(400).json({
+        success: false,
+        error: "KYC not submitted yet"
+      });
+    }
+
+    // ✅ Update payout info only
     const { error } = await supabase
       .from("user_kyc")
-      .upsert({
-        user_id,
+      .update({
         payout_mode,
         bank_account_number: bank_account_number || null,
         account_holder_name: account_holder_name || null,
         ifsc_code: ifsc_code || null,
-        upi_id: upi_id || null,
-        submitted_at: new Date().toISOString()
-      }, { onConflict: "user_id" });
+        upi_id: upi_id || null
+      })
+      .eq("user_id", user_id);
 
     if (error) throw error;
 
     res.json({
       success: true,
-      message: "Payout info saved successfully"
+      message: "Payout info updated successfully"
     });
 
   } catch (err) {
-    console.error("❌ UPDATE payout info:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
