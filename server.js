@@ -269,107 +269,112 @@ app.post('/reset-password', async (req, res) => {
 });
 
 
+app.post("/user/update-info", async (req, res) => {
+  try {
+    const { user_id, name, email, current_password, new_password } = req.body;
+
+    if (!uuidValidate(user_id)) {
+      return res.status(400).json({ success: false, error: "Invalid user_id" });
+    }
+
+    // OPTIONAL password verification
+    if (current_password && new_password) {
+      const { data: user } = await supabase.auth.admin.getUserById(user_id);
+
+      const { error: verifyErr } =
+        await supabaseAnon.auth.signInWithPassword({
+          email: user.user.email,
+          password: current_password
+        });
+
+      if (verifyErr) {
+        return res.status(400).json({ success: false, error: "Wrong password" });
+      }
+
+      await supabase.auth.admin.updateUserById(user_id, {
+        password: new_password
+      });
+    }
+
+    await supabase.auth.admin.updateUserById(user_id, {
+      email,
+      user_metadata: { name }
+    });
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, error: "Server error" });
+  }
+});
 
 
 
 // =======================
 // KYC SUBMIT / REVIEW
 // =======================
-app.post('/user/update-info', requireAuth, async (req, res) => {
-try {
-const { name, email, current_password, new_password } = req.body;
-const userId = req.user.id;
-
-
-if (!name && !email && !new_password) throw new Error('Nothing to update');
-
-
-// Password change
-if (new_password) {
-if (!current_password) throw new Error('Current password required');
-
-
-const { data: signInData, error: signErr } = await supabaseAnon.auth.signInWithPassword({
-email: req.user.email,
-password: current_password
-});
-if (signErr || !signInData?.user) throw new Error('Current password is incorrect');
-
-
-const { error: passErr } = await supabase.auth.admin.updateUserById(userId, { password: new_password });
-if (passErr) throw passErr;
-}
-
-
-// Update email / name
-const authUpdates = {};
-const dbUpdates = {};
-if (email) authUpdates.email = email; dbUpdates.email = email;
-if (name) authUpdates.user_metadata = { name }; dbUpdates.name = name;
-
-
-if (Object.keys(authUpdates).length > 0) {
-const { error: authErr } = await supabase.auth.admin.updateUserById(userId, authUpdates);
-if (authErr) throw authErr;
-const { error: dbErr } = await supabase.from('users').update(dbUpdates).eq('id', userId);
-if (dbErr) throw dbErr;
-}
-
-
-await supabase.from('user_audit').insert({
-user_id: userId,
-action: 'update_profile',
-meta: { name_updated: !!name, email_updated: !!email, password_changed: !!new_password }
-});
-
-
-res.json({ success: true, message: 'User info updated successfully' });
-} catch (err) {
-console.error('❌ /user/update-info error:', err);
-res.status(400).json({ success: false, error: err.message });
-}
-});
 
 
 /* =======================
 KYC SUBMIT / REVIEW
 ======================= */
-app.post('/kyc/submit', requireAuth, async (req, res) => {
-try {
-const { full_name, dob, document_type, document_number, document_url } = req.body;
-const user_id = req.user.id;
 
+app.post("/kyc/submit", async (req, res) => {
+  try {
+    const {
+      user_id,
+      full_name,
+      dob,
+      document_type,
+      document_number,
+      document_url
+    } = req.body;
 
-if (!full_name || !dob || !document_type || !document_number || !document_url) {
-return res.status(400).json({ success: false, error: 'All fields are required' });
-}
-if (document_type !== 'PAN') return res.status(400).json({ success: false, error: 'Only PAN card KYC accepted' });
-const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-if (!panRegex.test(document_number.toUpperCase())) return res.status(400).json({ success: false, error: 'Invalid PAN format' });
+    if (!uuidValidate(user_id)) {
+      return res.status(400).json({ error: "Invalid user_id" });
+    }
 
+    await supabase.rpc("submit_kyc", {
+      p_user_id: user_id,
+      p_full_name: full_name,
+      p_dob: dob,
+      p_document_type: document_type,
+      p_document_number: document_number.toUpperCase(),
+      p_document_url: document_url
+    });
 
-await supabase.rpc('submit_kyc', [user_id, full_name, dob, document_type, document_number.toUpperCase(), document_url]);
-res.json({ success: true, message: 'KYC submitted successfully' });
-} catch (err) {
-console.error('❌ /kyc/submit error:', err);
-res.status(500).json({ success: false, error: err.message });
-}
+    res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, error: "KYC submit failed" });
+  }
+});
+
+app.post("/kyc/review", async (req, res) => {
+  try {
+    const { user_id, status, remarks } = req.body;
+
+    if (!uuidValidate(user_id)) {
+      return res.status(400).json({ error: "Invalid user_id" });
+    }
+
+    await supabase
+      .from("kyc_requests")
+      .update({
+        status,
+        remarks,
+        reviewed_at: new Date().toISOString()
+      })
+      .eq("user_id", user_id);
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, error: "Review failed" });
+  }
 });
 
 
-app.post('/kyc/review', requireAdmin, async (req, res) => {
-try {
-const { user_id, status } = req.body;
-if (!user_id || !status) throw new Error('Missing fields');
-if (!['approved','rejected'].includes(status)) throw new Error('Invalid status');
-
-
-await supabase.rpc('review_kyc', { p_user_id: user_id, p_status: status });
-res.json({ success: true, message: `KYC ${status} successfully` });
-} catch (err) {
-res.status(400).json({ success: false, error: err.message });
-}
-});
 /* =======================
    PRODUCTS, PURCHASES, RESELL
 ======================= */
