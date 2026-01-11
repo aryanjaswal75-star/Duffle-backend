@@ -594,11 +594,13 @@ app.post("/resell/cancel", async (req, res) => {
 // =======================
 // CONTENT UPLOAD (RLS-SAFE)
 // =======================
+
+// CONTENT UPLOAD (RLS-safe, server-side)
 app.post("/content/upload", requireAuth, upload.single("file"), async (req, res) => {
   try {
     const { title, description } = req.body;
     const file = req.file;
-    const creator_id = req.user.id; // ✅ Authenticated user
+    const creator_id = req.user.id; // Authenticated user
 
     // ✅ Validate input
     if (!title) return res.status(400).json({ success: false, error: "Title is required" });
@@ -609,8 +611,8 @@ app.post("/content/upload", requireAuth, upload.single("file"), async (req, res)
     const fileName = `${uuidv4()}.${fileExt}`;
     const bucketName = "content";
 
-    // ✅ Ensure bucket exists
-    const { data: buckets } = await supabase.storage.listBuckets();
+    // ✅ Ensure bucket exists (service role bypasses RLS for storage)
+    const { data: buckets } = await supabase.listBuckets();
     if (!buckets.some(b => b.name === bucketName)) {
       await supabase.storage.createBucket(bucketName, { public: true });
     }
@@ -624,7 +626,7 @@ app.post("/content/upload", requireAuth, upload.single("file"), async (req, res)
     // ✅ Get public URL
     const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
 
-    // ✅ Insert content record (RLS-safe)
+    // ✅ Insert content row using service_role client (bypasses RLS safely)
     const { data: contentData, error: dbError } = await supabase
       .from("content")
       .insert([{
