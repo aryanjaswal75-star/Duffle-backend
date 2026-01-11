@@ -571,37 +571,58 @@ app.post("/resell/cancel", async (req, res) => {
 /* =======================
    CONTENT UPLOAD / WATCH / TRENDING
 ======================= */
+
+// =======================
+// UPDATE USER INFO (SECURE)
+// =======================
 app.post("/content/upload", upload.single("file"), async (req, res) => {
   try {
     const { title, description, creator_id } = req.body;
     const file = req.file;
+
     if (!file) throw new Error("File required");
     if (!creator_id || !uuidValidate(creator_id)) throw new Error("Invalid creator_id");
 
+    // Generate a unique filename
     const fileExt = file.originalname.split(".").pop();
     const fileName = `${uuidv4()}.${fileExt}`;
     const bucketName = "content";
 
+    // Ensure the bucket exists
     const { data: buckets } = await supabase.storage.listBuckets();
     if (!buckets.some(b => b.name === bucketName)) {
       await supabase.storage.createBucket(bucketName, { public: true });
     }
 
-    const { error: uploadError } = await supabase.storage.from(bucketName).upload(fileName, file.buffer, { contentType: file.mimetype, upsert: false });
+    // Upload to Supabase storage
+    const { error: uploadError } = await supabase.storage
+      .from(bucketName)
+      .upload(fileName, file.buffer, { contentType: file.mimetype, upsert: false });
     if (uploadError) throw uploadError;
 
+    // Generate public URL
     const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
-    const { data: contentData } = await supabase.from("content").insert([{ creator_id, title, description, video_url: publicURL, file_type: file.mimetype.startsWith("image") ? "image" : "video", upload_status: "uploaded" }]).select().single();
+
+    // Insert into content table
+    const { data: contentData } = await supabase.from("content")
+      .insert([{
+        creator_id,
+        title,
+        description,
+        video_url: publicURL,
+        file_type: file.mimetype.startsWith("image") ? "image" : "video",
+        upload_status: "uploaded"
+      }])
+      .select()
+      .single();
 
     res.json({ success: true, content: contentData });
+
   } catch (err) {
+    console.error("❌ /content/upload error:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
-// =======================
-// UPDATE USER INFO (SECURE)
-// =======================
 
 
 // ==============================
