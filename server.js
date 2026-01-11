@@ -592,21 +592,7 @@ app.post("/resell/cancel", async (req, res) => {
 
 
 // =======================
-// CONTENT UPLOAD (RLS-SAFE)
-// =======================
-import express from 'express';
-import cors from 'cors';
-import { createClient } from '@supabase/supabase-js';
 
-const app = express();
-app.use(cors());
-app.use(express.json());
-
-// Supabase client with **SERVICE ROLE KEY** for server-side operations
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
 
 // ===========================
 // Upload Content Endpoint
@@ -651,7 +637,6 @@ app.post('/upload-content', async (req, res) => {
   }
 });
 
-app.listen(3000, () => console.log('Server running on port 3000'));
 
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
