@@ -297,33 +297,19 @@ app.post("/reset-password", async (req, res) => {
 });
 
 
-/* ======================= KYC (PAN example) ======================= */
-app.post("/kyc/submit", async (req, res) => {
+/* ======================= SUBMIT KYC ======================= */
+app.post("/kyc/submit", requireAuth, async (req, res) => {
   try {
     const { user_id, full_name, dob, document_number, document_url } = req.body;
 
-    if (!user_id || !full_name || !dob || !document_number || !document_url) {
-      return res.status(400).json({ success: false, error: "Missing required fields" });
-    }
+    if (!user_id || !full_name || !dob || !document_number || !document_url)
+      return res.status(400).json({ success: false, error: "Missing fields" });
 
-    if (!uuidValidate(user_id)) {
-      return res.status(400).json({ success: false, error: "Invalid user_id" });
-    }
+    if (!uuidValidate(user_id)) return res.status(400).json({ success: false, error: "Invalid user_id" });
 
     const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-    if (!panRegex.test(document_number.toUpperCase())) {
+    if (!panRegex.test(document_number.toUpperCase()))
       return res.status(400).json({ success: false, error: "Invalid PAN format" });
-    }
-
-    const { data: userExists } = await supabase
-      .from("users")
-      .select("id")
-      .eq("id", user_id)
-      .maybeSingle();
-
-    if (!userExists) {
-      return res.status(404).json({ success: false, error: "User not found" });
-    }
 
     const { error } = await supabase.rpc("submit_kyc", {
       p_user_id: user_id,
@@ -343,14 +329,13 @@ app.post("/kyc/submit", async (req, res) => {
   }
 });
 
-
+/* ======================= REVIEW KYC ======================= */
 app.post("/kyc/review", requireAdmin, async (req, res) => {
   try {
     const { user_id, status } = req.body;
 
-    if (!user_id || !["approved", "rejected"].includes(status)) {
+    if (!user_id || !["approved", "rejected"].includes(status))
       return res.status(400).json({ success: false, error: "Invalid user_id or status" });
-    }
 
     const { error } = await supabase.rpc("review_kyc", {
       p_user_id: user_id,
@@ -359,10 +344,9 @@ app.post("/kyc/review", requireAdmin, async (req, res) => {
 
     if (error) throw error;
 
-    await logAdminAction("admin", "kyc_review", { user_id, status });
-
     res.json({ success: true, message: `KYC ${status} successfully` });
   } catch (err) {
+    console.error(err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
