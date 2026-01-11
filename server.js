@@ -267,102 +267,7 @@ app.post('/reset-password', async (req, res) => {
 });
 
 
-// Update user info (name, email, password)
-app.post('/user/update-info', async (req, res) => {
-  try {
-    const {
-      user_id,
-      name,
-      email,
-      current_password,
-      new_password
-    } = req.body;
 
-    if (!user_id || !uuidValidate(user_id)) {
-      throw new Error("Invalid user_id");
-    }
-
-    if (!name && !email && !new_password) {
-      throw new Error("Nothing to update");
-    }
-
-    // ======================
-    // 1️⃣ PASSWORD UPDATE (VERIFY OLD PASSWORD)
-    // ======================
-    if (new_password) {
-      if (!current_password) {
-        throw new Error("Current password required");
-      }
-
-      // Fetch user email
-      const { data: authUser } = await supabase.auth.admin.getUserById(user_id);
-      if (!authUser?.user?.email) {
-        throw new Error("User not found");
-      }
-
-      // Verify old password
-      const { error: signErr } = await supabaseAnon.auth.signInWithPassword({
-        email: authUser.user.email,
-        password: current_password
-      });
-      if (signErr) {
-        throw new Error("Current password is incorrect");
-      }
-
-      // Update password
-      const { error: passErr } =
-        await supabase.auth.admin.updateUserById(user_id, {
-          password: new_password
-        });
-      if (passErr) throw passErr;
-    }
-
-    // ======================
-    // 2️⃣ UPDATE AUTH USER (EMAIL / NAME)
-    // ======================
-    const updates = {};
-    if (email) updates.email = email;
-    if (name) updates.user_metadata = { name };
-
-    if (Object.keys(updates).length > 0) {
-      const { error: authErr } =
-        await supabase.auth.admin.updateUserById(user_id, updates);
-      if (authErr) throw authErr;
-    }
-
-    // ======================
-    // 3️⃣ UPDATE public.users
-    // ======================
-    const publicUpdates = {};
-    if (name) publicUpdates.name = name;
-    if (email) publicUpdates.email = email;
-
-    if (Object.keys(publicUpdates).length > 0) {
-      const { error } = await supabase
-        .from('users')
-        .upsert([{ id: user_id, ...publicUpdates }], { onConflict: ['id'] });
-      if (error) throw error;
-    }
-
-    await logAdminAction(user_id, 'update_user_info', {
-      name,
-      email,
-      password_changed: !!new_password
-    });
-
-    res.json({
-      success: true,
-      message: "User info updated successfully",
-      user_id
-    });
-
-  } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
-  }
-});
 
 
 // =======================
@@ -1260,6 +1165,11 @@ app.get("/recommendations/:user_id", requireAuth, async (req, res) => {
     const { user_id } = req.params;
     if (!uuidValidate(user_id)) throw new Error("Invalid user_id");
 
+    // Ensure the requester is the same user
+    if (req.user.id !== user_id) {
+      return res.status(403).json({ success: false, error: "You can only view your own recommendations" });
+    }
+
     // 1️⃣ Get all content the user watched
     const { data: watched, error: watchErr } = await supabase
       .from("content_views")
@@ -1275,47 +1185,35 @@ app.get("/recommendations/:user_id", requireAuth, async (req, res) => {
       .select("id, tags")
       .in("id", watchedContentIds);
 
-    const userTags = watchedContent.flatMap(c => c.tags || []);
+    const userTags = new Set();
+    watchedContent.forEach(c => {
+      if (c.tags && Array.isArray(c.tags)) {
+        c.tags.forEach(tag => userTags.add(tag));
+      }
+    });
 
-    // 3️⃣ Get likes of this user
-    const { data: likedContent } = await supabase
-      .from("content_likes")
-      .select("content_id")
-      .eq("user_id", user_id);
-
-    const likedContentIds = likedContent.map(l => l.content_id);
-
-    // 4️⃣ Fetch all content not yet watched
+    // 3️⃣ Recommend other content that shares tags but not yet watched
     const { data: allContent } = await supabase
       .from("content")
       .select("*")
       .not("id", "in", `(${watchedContentIds.map(id => `'${id}'`).join(",")})`);
 
-    // 5️⃣ Fetch all content views for trending weight
-    const { data: allViews } = await supabase.from("content_views").select("content_id, watch_time");
-
-    const totalWatchTimeMap = {};
-    allViews.forEach(v => {
-      if (!v.content_id || !uuidValidate(v.content_id)) return;
-      totalWatchTimeMap[v.content_id] = (totalWatchTimeMap[v.content_id] || 0) + parseFloat(v.watch_time || 0);
+    const recommendations = allContent.filter(c => {
+      if (!c.tags || !Array.isArray(c.tags)) return false;
+      return c.tags.some(tag => userTags.has(tag));
     });
 
-    // 6️⃣ Score each content
-    const recommendations = allContent.map(c => {
-      const tagMatches = c.tags?.filter(t => userTags.includes(t))?.length || 0;
+    // 4️⃣ Sort recommendations by total watch time (optional)
+    const { data: viewsData } = await supabase.from("content_views").select("content_id, watch_time");
+    const watchTimeMap = {};
+    viewsData.forEach(v => {
+      watchTimeMap[v.content_id] = (watchTimeMap[v.content_id] || 0) + parseFloat(v.watch_time || 0);
+    });
 
-      const watchTimeWeight = tagMatches; // basic weight
-      const likeWeight = likedContentIds.includes(c.id) ? 1 : 0;
-      const trendingWeight = (totalWatchTimeMap[c.id] || 0) / 1000; // normalize
+    recommendations.forEach(r => r.total_watch_time = watchTimeMap[r.id] || 0);
+    recommendations.sort((a, b) => b.total_watch_time - a.total_watch_time);
 
-      const score = 0.6 * watchTimeWeight + 0.3 * likeWeight + 0.1 * trendingWeight;
-      return { ...c, score };
-    })
-    .filter(c => c.score > 0)
-    .sort((a,b) => b.score - a.score)
-    .slice(0, 20);
-
-    res.json({ success: true, recommendations });
+    res.json({ success: true, recommendations: recommendations.slice(0, 10) });
 
   } catch (err) {
     console.error("❌ /recommendations error:", err);
