@@ -38,6 +38,19 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 /* =======================
    MIDDLEWARES
 ======================= */
+function requireAdmin(req, res, next) {
+  const adminKey = req.headers["x-admin-key"];
+
+  if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
+    return res.status(403).json({
+      success: false,
+      error: "Admin access denied"
+    });
+  }
+
+  next();
+}
+
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
