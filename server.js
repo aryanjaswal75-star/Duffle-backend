@@ -1095,83 +1095,102 @@ app.get("/admin/payouts", async (req, res) => {
 // =======================
 // SET / UPDATE USER PAYOUT INFO
 // =======================
-// GET USER PAYOUT INFO
 app.get("/payouts/info/:user_id", requireAuth, async (req, res) => {
   try {
     const { user_id } = req.params;
 
-    if (!req.user || req.user.id !== user_id) {
+    // User can only fetch their own info
+    if (req.user.id !== user_id) {
       return res.status(403).json({ success: false, error: "Access denied" });
     }
 
-    const { data: kyc, error } = await supabase
-      .from("kyc")
-      .select("*")
+    const { data, error } = await supabase
+      .from("user_kyc")
+      .select(
+        "payout_mode, bank_account_number, account_holder_name, ifsc_code, upi_id, status, updated_at"
+      )
       .eq("user_id", user_id)
       .maybeSingle();
 
-    if (error) return res.status(500).json({ success: false, error: error.message });
-    if (!kyc) return res.status(404).json({ success: false, error: "Payout info not found" });
+    if (error) throw error;
+    if (!data) {
+      return res.status(404).json({ success: false, error: "Payout info not found" });
+    }
 
-    res.json({
-      success: true,
-      payoutInfo: {
-        payout_mode: kyc.payout_mode || null,
-        bank_account_number: kyc.bank_account_number || null,
-        account_holder_name: kyc.account_holder_name || null,
-        ifsc_code: kyc.ifsc_code || null,
-        upi_id: kyc.upi_id || null
-      }
-    });
+    res.json({ success: true, payoutInfo: data });
   } catch (err) {
-    console.error("❌ /payouts/info error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error("❌ GET payout info:", err);
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
-// UPDATE USER PAYOUT INFO
 app.post("/payouts/update", requireAuth, async (req, res) => {
   try {
-    const { user_id, payout_mode, bank_account_number, account_holder_name, ifsc_code, upi_id } = req.body;
+    const {
+      user_id,
+      payout_mode,
+      bank_account_number,
+      account_holder_name,
+      ifsc_code,
+      upi_id
+    } = req.body;
 
-    if (!req.user || req.user.id !== user_id) {
-      return res.status(403).json({ success: false, error: "Can only update your own payout info" });
+    if (req.user.id !== user_id) {
+      return res.status(403).json({ success: false, error: "Access denied" });
     }
 
     if (!["bank", "upi"].includes(payout_mode)) {
-      return res.status(400).json({ success: false, error: "Invalid payout_mode" });
+      throw new Error("Invalid payout_mode");
     }
 
     if (payout_mode === "bank") {
       if (!bank_account_number || !account_holder_name || !ifsc_code) {
-        return res.status(400).json({ success: false, error: "Missing bank details" });
+        throw new Error("Missing bank details");
       }
-    } else if (payout_mode === "upi") {
-      if (!upi_id) return res.status(400).json({ success: false, error: "Missing UPI ID" });
     }
 
-    const { error } = await supabase.from("kyc").upsert({
-      user_id,
-      payout_mode,
-      bank_account_number: bank_account_number || null,
-      account_holder_name: account_holder_name || null,
-      ifsc_code: ifsc_code?.toUpperCase() || null,
-      upi_id: upi_id || null
-    }, { onConflict: "user_id" });
+    if (payout_mode === "upi" && !upi_id) {
+      throw new Error("Missing UPI ID");
+    }
 
-    if (error) return res.status(500).json({ success: false, error: error.message });
+    // Prevent changes if already approved
+    const { data: existing } = await supabase
+      .from("user_kyc")
+      .select("status")
+      .eq("user_id", user_id)
+      .maybeSingle();
+
+    if (existing?.status === "approved") {
+      return res.status(403).json({
+        success: false,
+        error: "Approved payout info cannot be changed"
+      });
+    }
+
+    const { error } = await supabase.from("user_kyc").upsert(
+      {
+        user_id,
+        payout_mode,
+        bank_account_number: bank_account_number || null,
+        account_holder_name: account_holder_name || null,
+        ifsc_code: ifsc_code || null,
+        upi_id: upi_id || null,
+        updated_at: new Date().toISOString()
+      },
+      { onConflict: "user_id" }
+    );
+
+    if (error) throw error;
 
     res.json({
       success: true,
-      message: "Payout info saved successfully",
-      payoutInfo: { payout_mode, bank_account_number, account_holder_name, ifsc_code, upi_id }
+      message: "Payout info saved successfully"
     });
   } catch (err) {
-    console.error("❌ /payouts/update error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error("❌ UPDATE payout info:", err);
+    res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 // Like a content
 app.post("/content/like", requireAuth, async (req, res) => {
