@@ -254,7 +254,6 @@ app.post("/reset-password", async (req, res) => {
     if (!access_token || !new_password)
       return res.status(400).json({ success: false, error: "Token & new password required" });
 
-    // Create a Supabase client with the recovery token
     const client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, {
       global: { headers: { Authorization: `Bearer ${access_token}` } }
     });
@@ -264,78 +263,105 @@ app.post("/reset-password", async (req, res) => {
 
     res.json({ success: true, message: "Password reset successfully" });
   } catch (err) {
-    console.error("❌ /reset-password error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-
-
-/* =======================
-   KYC (PAN example)
-======================= */
-
-// ------------------------------
-// Submit KYC (PAN only)
-// ------------------------------
-app.post('/kyc/submit', authenticateToken, async (req, res) => {
-  const { full_name, dob, document_type, document_number, document_url } = req.body;
-  const user_id = req.user.id;
-
-  // ✅ Validate required fields
-  if (!full_name || !dob || !document_type || !document_number || !document_url) {
-    return res.status(400).json({ error: 'All fields are required' });
-  }
-
-  // ✅ Enforce PAN only
-  if (document_type !== 'PAN') {
-    return res.status(400).json({ error: 'Only PAN card KYC is accepted' });
-  }
-
-  // ✅ Optional: Basic PAN format validation on server-side
-  const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-  if (!panRegex.test(document_number.toUpperCase())) {
-    return res.status(400).json({ error: 'Invalid PAN format. Example: ABCDE1234F' });
-  }
-
+// Update user info (name, email, password)
+app.post('/user/update-info', requireAuth, async (req, res) => {
   try {
-    await pool.query(
-      `SELECT submit_kyc($1::uuid, $2::text, $3::date, $4::text, $5::text, $6::text)`,
-      [user_id, full_name, dob, document_type, document_number.toUpperCase(), document_url]
-    );
-    res.json({ success: true, message: 'KYC submitted successfully (PAN card)' });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
-  }
-});
-app.post('/kyc/review', async (req, res) => {
-  try {
-    const { admin_email, user_id, status } = req.body;
+    const { name, email, current_password, new_password } = req.body;
+    const userId = req.user.id;
 
-    if (!admin_email || !user_id || !status) {
-      return res.status(400).json({ error: 'Missing required fields' });
+    if (!name && !email && !new_password) throw new Error("Nothing to update");
+
+    // Password change
+    if (new_password) {
+      if (!current_password) throw new Error("Current password required");
+      const { data: signInData, error: signErr } = await supabaseAnon.auth.signInWithPassword({
+        email: req.user.email,
+        password: current_password
+      });
+      if (signErr || !signInData?.user) throw new Error("Current password is incorrect");
+
+      const { error: passErr } = await supabase.auth.admin.updateUserById(userId, { password: new_password });
+      if (passErr) throw passErr;
     }
 
-    if (!['approved','rejected'].includes(status)) {
-      return res.status(400).json({ error: 'Status must be approved or rejected' });
+    // Update email / name
+    const authUpdates = {};
+    const dbUpdates = {};
+    if (email) authUpdates.email = email;
+    if (name) authUpdates.user_metadata = { name };
+    if (email) dbUpdates.email = email;
+    if (name) dbUpdates.name = name;
+
+    if (Object.keys(authUpdates).length > 0) {
+      const { error: authErr } = await supabase.auth.admin.updateUserById(userId, authUpdates);
+      if (authErr) throw authErr;
+
+      const { error: dbErr } = await supabase.from('users').update(dbUpdates).eq('id', userId);
+      if (dbErr) throw dbErr;
     }
 
-    // Set Supabase session to act as admin (required for SECURITY DEFINER functions)
-    await supabase.rpc('set_config', { key: 'request.jwt.claims.role', value: 'admin' });
-    await supabase.rpc('set_config', { key: 'request.jwt.claims.email', value: admin_email });
-
-    const { data, error } = await supabase.rpc('review_kyc', {
-      p_user_id: user_id,
-      p_status: status
+    await supabase.from("user_audit").insert({
+      user_id: userId,
+      action: "update_profile",
+      meta: { name_updated: !!name, email_updated: !!email, password_changed: !!new_password }
     });
 
-    if (error) throw error;
+    res.json({ success: true, message: "User info updated successfully" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
 
+// =======================
+// KYC SUBMIT / REVIEW
+// =======================
+app.post('/kyc/submit', requireAuth, async (req, res) => {
+  try {
+    const { full_name, dob, document_type, document_number, document_url } = req.body;
+    const user_id = req.user.id;
+
+    if (!full_name || !dob || !document_type || !document_number || !document_url) {
+      return res.status(400).json({ success: false, error: 'All fields are required' });
+    }
+
+    if (document_type !== 'PAN') {
+      return res.status(400).json({ success: false, error: 'Only PAN card KYC is accepted' });
+    }
+
+    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+    if (!panRegex.test(document_number.toUpperCase())) {
+      return res.status(400).json({ success: false, error: 'Invalid PAN format. Example: ABCDE1234F' });
+    }
+
+    await supabase.rpc('submit_kyc', [
+      user_id,
+      full_name,
+      dob,
+      document_type,
+      document_number.toUpperCase(),
+      document_url
+    ]);
+
+    res.json({ success: true, message: 'KYC submitted successfully (PAN card)' });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/kyc/review', requireAdmin, async (req, res) => {
+  try {
+    const { user_id, status } = req.body;
+    if (!user_id || !status) throw new Error("Missing fields");
+    if (!['approved','rejected'].includes(status)) throw new Error("Invalid status");
+
+    await supabase.rpc('review_kyc', { p_user_id: user_id, p_status: status });
     res.json({ success: true, message: `KYC ${status} successfully` });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 /* =======================
