@@ -274,58 +274,70 @@ app.post("/reset-password", async (req, res) => {
 /* =======================
    KYC (PAN example)
 ======================= */
-app.post("/kyc/submit", async (req, res) => {
+
+// ------------------------------
+// Submit KYC (PAN only)
+// ------------------------------
+app.post('/kyc/submit', authenticateToken, async (req, res) => {
+  const { full_name, dob, document_type, document_number, document_url } = req.body;
+  const user_id = req.user.id;
+
+  // ✅ Validate required fields
+  if (!full_name || !dob || !document_type || !document_number || !document_url) {
+    return res.status(400).json({ error: 'All fields are required' });
+  }
+
+  // ✅ Enforce PAN only
+  if (document_type !== 'PAN') {
+    return res.status(400).json({ error: 'Only PAN card KYC is accepted' });
+  }
+
+  // ✅ Optional: Basic PAN format validation on server-side
+  const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+  if (!panRegex.test(document_number.toUpperCase())) {
+    return res.status(400).json({ error: 'Invalid PAN format. Example: ABCDE1234F' });
+  }
+
   try {
-    const { user_id, full_name, dob, document_number, document_url } = req.body;
-
-    // 1️⃣ Required fields
-    if (!user_id || !full_name || !dob || !document_number || !document_url) {
-      return res.status(400).json({ success: false, error: "Missing required fields" });
-    }
-
-    // 2️⃣ Validate UUID
-    if (!uuidValidate(user_id)) return res.status(400).json({ success: false, error: "Invalid user_id format" });
-
-    // 3️⃣ Validate DOB format (YYYY-MM-DD)
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) return res.status(400).json({ success: false, error: "Invalid DOB format" });
-
-    // 4️⃣ Validate PAN format (example)
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-    if (!panRegex.test(document_number.toUpperCase())) return res.status(400).json({ success: false, error: "Invalid PAN format" });
-
-    // 5️⃣ Check if user exists
-    const { data: userExists, error: userError } = await supabase
-      .from("users")
-      .select("id")
-      .eq("id", user_id)
-      .maybeSingle();
-
-    if (userError) throw userError;
-    if (!userExists) return res.status(404).json({ success: false, error: "User not found" });
-
-    // 6️⃣ Insert or update KYC using service key
-    const { error: kycError } = await supabase.from("kyc").upsert({
-      user_id,
-      full_name,
-      dob,
-      document_type: "PAN",
-      document_number: document_number.toUpperCase(),
-      document_url,
-      status: "pending",
-      created_at: new Date()
-    }, { onConflict: "user_id" });
-
-    if (kycError) throw kycError;
-
-    res.status(200).json({ success: true, message: "KYC submitted successfully" });
-
+    await pool.query(
+      `SELECT submit_kyc($1::uuid, $2::text, $3::date, $4::text, $5::text, $6::text)`,
+      [user_id, full_name, dob, document_type, document_number.toUpperCase(), document_url]
+    );
+    res.json({ success: true, message: 'KYC submitted successfully (PAN card)' });
   } catch (err) {
-    console.error("❌ /kyc/submit error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error(err);
+    res.status(500).json({ error: err.message });
   }
 });
+app.post('/kyc/review', async (req, res) => {
+  try {
+    const { admin_email, user_id, status } = req.body;
 
+    if (!admin_email || !user_id || !status) {
+      return res.status(400).json({ error: 'Missing required fields' });
+    }
 
+    if (!['approved','rejected'].includes(status)) {
+      return res.status(400).json({ error: 'Status must be approved or rejected' });
+    }
+
+    // Set Supabase session to act as admin (required for SECURITY DEFINER functions)
+    await supabase.rpc('set_config', { key: 'request.jwt.claims.role', value: 'admin' });
+    await supabase.rpc('set_config', { key: 'request.jwt.claims.email', value: admin_email });
+
+    const { data, error } = await supabase.rpc('review_kyc', {
+      p_user_id: user_id,
+      p_status: status
+    });
+
+    if (error) throw error;
+
+    res.json({ success: true, message: `KYC ${status} successfully` });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: err.message });
+  }
+});
 /* =======================
    PRODUCTS, PURCHASES, RESELL
 ======================= */
