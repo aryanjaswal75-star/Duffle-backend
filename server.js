@@ -250,16 +250,31 @@ app.post("/forgot-password", async (req, res) => {
 });
 
 
-app.post('/reset-password', async (req, res) => {
+/* ======================= RESET PASSWORD ======================= */
+app.post("/reset-password", async (req, res) => {
   try {
     const { access_token, new_password } = req.body;
-    if (!access_token || !new_password) throw new Error("access_token and new_password required");
 
-    const client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, {
-      global: { headers: { Authorization: `Bearer ${access_token}` } }
+    if (!access_token || !new_password) {
+      throw new Error("access_token & new_password required");
+    }
+
+    const client = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_ANON_KEY,
+      {
+        global: {
+          headers: {
+            Authorization: `Bearer ${access_token}`
+          }
+        }
+      }
+    );
+
+    const { error } = await client.auth.updateUser({
+      password: new_password
     });
 
-    const { error } = await client.auth.updateUser({ password: new_password });
     if (error) throw error;
 
     res.json({ success: true, message: "Password reset successful" });
@@ -269,169 +284,157 @@ app.post('/reset-password', async (req, res) => {
 });
 
 
-app.post('/user/update-info', async (req, res) => {
+/* ======================= KYC (PAN example) ======================= */
+app.post("/kyc/submit", async (req, res) => {
   try {
-    const {
-      user_id,
-      name,
-      email,
-      current_password,
-      new_password
-    } = req.body;
+    const { user_id, full_name, dob, document_number, document_url } = req.body;
+
+    if (!user_id || !full_name || !dob || !document_number || !document_url) {
+      return res.status(400).json({ success: false, error: "Missing required fields" });
+    }
+
+    if (!uuidValidate(user_id)) {
+      return res.status(400).json({ success: false, error: "Invalid user_id" });
+    }
+
+    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+    if (!panRegex.test(document_number.toUpperCase())) {
+      return res.status(400).json({ success: false, error: "Invalid PAN format" });
+    }
+
+    const { data: userExists } = await supabase
+      .from("users")
+      .select("id")
+      .eq("id", user_id)
+      .maybeSingle();
+
+    if (!userExists) {
+      return res.status(404).json({ success: false, error: "User not found" });
+    }
+
+    const { error } = await supabase.rpc("submit_kyc", {
+      p_user_id: user_id,
+      p_full_name: full_name,
+      p_dob: dob,
+      p_document_type: "PAN",
+      p_document_number: document_number.toUpperCase(),
+      p_document_url: document_url
+    });
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "KYC submitted successfully" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+
+app.post("/kyc/review", requireAdmin, async (req, res) => {
+  try {
+    const { user_id, status } = req.body;
+
+    if (!user_id || !["approved", "rejected"].includes(status)) {
+      return res.status(400).json({ success: false, error: "Invalid user_id or status" });
+    }
+
+    const { error } = await supabase.rpc("review_kyc", {
+      p_user_id: user_id,
+      p_status: status
+    });
+
+    if (error) throw error;
+
+    await logAdminAction("admin", "kyc_review", { user_id, status });
+
+    res.json({ success: true, message: `KYC ${status} successfully` });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/* ======================= UPDATE USER INFO (SECURE) ======================= */
+app.post("/user/update-info", requireAuth, async (req, res) => {
+  try {
+    const { user_id, name, email, current_password, new_password } = req.body;
 
     if (!user_id || !uuidValidate(user_id)) {
       throw new Error("Invalid user_id");
+    }
+
+    if (req.user.id !== user_id) {
+      return res.status(403).json({
+        success: false,
+        error: "You are not allowed to update this user"
+      });
     }
 
     if (!name && !email && !new_password) {
       throw new Error("Nothing to update");
     }
 
-    // ======================
-    // 1️⃣ PASSWORD UPDATE (VERIFY OLD PASSWORD)
-    // ======================
     if (new_password) {
       if (!current_password) {
         throw new Error("Current password required");
       }
 
-      // Fetch user email
-      const { data: authUser } = await supabase.auth.admin.getUserById(user_id);
-      if (!authUser?.user?.email) {
-        throw new Error("User not found");
-      }
+      const { data: signInData, error: signErr } =
+        await supabaseAnon.auth.signInWithPassword({
+          email: req.user.email,
+          password: current_password
+        });
 
-      // Verify old password
-      const { error: signErr } = await supabaseAnon.auth.signInWithPassword({
-        email: authUser.user.email,
-        password: current_password
-      });
-      if (signErr) {
+      if (signErr || !signInData?.user) {
         throw new Error("Current password is incorrect");
       }
 
-      // Update password
       const { error: passErr } =
         await supabase.auth.admin.updateUserById(user_id, {
           password: new_password
         });
+
       if (passErr) throw passErr;
     }
 
-    // ======================
-    // 2️⃣ UPDATE AUTH USER (EMAIL / NAME)
-    // ======================
-    const updates = {};
-    if (email) updates.email = email;
-    if (name) updates.user_metadata = { name };
+    const authUpdates = {};
+    const dbUpdates = {};
 
-    if (Object.keys(updates).length > 0) {
+    if (email) {
+      authUpdates.email = email;
+      dbUpdates.email = email;
+    }
+
+    if (name) {
+      authUpdates.user_metadata = { name };
+      dbUpdates.name = name;
+    }
+
+    if (Object.keys(authUpdates).length > 0) {
       const { error: authErr } =
-        await supabase.auth.admin.updateUserById(user_id, updates);
+        await supabase.auth.admin.updateUserById(user_id, authUpdates);
       if (authErr) throw authErr;
+
+      const { error: dbErr } =
+        await supabase.from("users").update(dbUpdates).eq("id", user_id);
+      if (dbErr) throw dbErr;
     }
 
-    // ======================
-    // 3️⃣ UPDATE public.users
-    // ======================
-    const publicUpdates = {};
-    if (name) publicUpdates.name = name;
-    if (email) publicUpdates.email = email;
-
-    if (Object.keys(publicUpdates).length > 0) {
-      const { error } = await supabase
-        .from('users')
-        .upsert([{ id: user_id, ...publicUpdates }], { onConflict: ['id'] });
-      if (error) throw error;
-    }
-
-    await logAdminAction(user_id, 'update_user_info', {
-      name,
-      email,
-      password_changed: !!new_password
-    });
-
-    res.json({
-      success: true,
-      message: "User info updated successfully",
-      user_id
-    });
-
-  } catch (err) {
-    res.status(400).json({
-      success: false,
-      error: err.message
-    });
-  }
-});
-
-
-
-// =======================
-// KYC SUBMIT / REVIEW
-// =======================
-
-
-/* =======================
-KYC SUBMIT / REVIEW
-======================= */
-
-app.post("/kyc/submit", async (req, res) => {
-  try {
-    const {
+    await supabase.from("user_audit").insert({
       user_id,
-      full_name,
-      dob,
-      document_type,
-      document_number,
-      document_url
-    } = req.body;
-
-    if (!uuidValidate(user_id)) {
-      return res.status(400).json({ error: "Invalid user_id" });
-    }
-
-    await supabase.rpc("submit_kyc", {
-      p_user_id: user_id,
-      p_full_name: full_name,
-      p_dob: dob,
-      p_document_type: document_type,
-      p_document_number: document_number.toUpperCase(),
-      p_document_url: document_url
+      action: "update_profile",
+      meta: {
+        name_updated: !!name,
+        email_updated: !!email,
+        password_changed: !!new_password
+      }
     });
 
-    res.json({ success: true });
+    res.json({ success: true, message: "User info updated successfully" });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, error: "KYC submit failed" });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
-
-app.post("/kyc/review", async (req, res) => {
-  try {
-    const { user_id, status, remarks } = req.body;
-
-    if (!uuidValidate(user_id)) {
-      return res.status(400).json({ error: "Invalid user_id" });
-    }
-
-    await supabase
-      .from("kyc_requests")
-      .update({
-        status,
-        remarks,
-        reviewed_at: new Date().toISOString()
-      })
-      .eq("user_id", user_id);
-
-    res.json({ success: true });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, error: "Review failed" });
-  }
-});
-
-
 /* =======================
    PRODUCTS, PURCHASES, RESELL
 ======================= */
