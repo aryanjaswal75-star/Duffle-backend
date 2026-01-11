@@ -407,7 +407,7 @@ app.post('/api/kyc/review', requireAdmin, async (req, res) => {
 /* =======================
    UPDATE USER INFO
 ======================= */
-// POST /user/update-info (no Bearer token required)
+// POST /user/update-info (no Bearer token, but current_password required for all updates)
 app.post("/user/update-info", async (req, res) => {
   try {
     const { user_id, name, email, current_password, new_password } = req.body;
@@ -416,8 +416,8 @@ app.post("/user/update-info", async (req, res) => {
       throw new Error("Invalid user_id");
     }
 
-    if (!name && !email && !new_password) {
-      throw new Error("Nothing to update");
+    if (!current_password) {
+      throw new Error("Current password is required for any update");
     }
 
     // 1️⃣ Fetch the user from Supabase
@@ -430,29 +430,24 @@ app.post("/user/update-info", async (req, res) => {
     if (userErr) throw userErr;
     if (!userData) throw new Error("User not found");
 
-    // 2️⃣ Password update requires current_password
-    if (new_password) {
-      if (!current_password) throw new Error("Current password required");
+    // 2️⃣ Verify current password
+    const { data: signInData, error: signErr } = await supabase.auth.signInWithPassword({
+      email: userData.email,
+      password: current_password
+    });
 
-      const { data: signInData, error: signErr } = await supabase.auth.signInWithPassword({
-        email: userData.email,
-        password: current_password
-      });
-
-      if (signErr || !signInData?.user) {
-        throw new Error("Current password is incorrect");
-      }
-
-      // Update password via admin API
-      const { error: passErr } = await supabase.auth.admin.updateUserById(user_id, {
-        password: new_password
-      });
-      if (passErr) throw passErr;
+    if (signErr || !signInData?.user) {
+      throw new Error("Current password is incorrect");
     }
 
-    // 3️⃣ Update name/email in Supabase
+    // 3️⃣ Prepare updates
     const authUpdates = {};
     const dbUpdates = {};
+
+    if (new_password) {
+      // Update password via admin API
+      authUpdates.password = new_password;
+    }
 
     if (email) {
       authUpdates.email = email;
@@ -464,15 +459,18 @@ app.post("/user/update-info", async (req, res) => {
       dbUpdates.name = name;
     }
 
+    // 4️⃣ Apply updates if any
     if (Object.keys(authUpdates).length > 0) {
       const { error: authErr } = await supabase.auth.admin.updateUserById(user_id, authUpdates);
       if (authErr) throw authErr;
 
-      const { error: dbErr } = await supabase.from("users").update(dbUpdates).eq("id", user_id);
-      if (dbErr) throw dbErr;
+      if (Object.keys(dbUpdates).length > 0) {
+        const { error: dbErr } = await supabase.from("users").update(dbUpdates).eq("id", user_id);
+        if (dbErr) throw dbErr;
+      }
     }
 
-    // 4️⃣ Log audit
+    // 5️⃣ Log audit
     await supabase.from("user_audit").insert({
       user_id,
       action: "update_profile",
