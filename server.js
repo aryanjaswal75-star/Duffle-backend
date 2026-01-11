@@ -7,6 +7,12 @@ import { v4 as uuidv4, validate as uuidValidate } from 'uuid';
 import multer from 'multer';
 import Razorpay from "razorpay";
 import crypto from "crypto";
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
 app.use(cors());
