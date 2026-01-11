@@ -204,26 +204,7 @@ app.post("/login", async (req, res) => {
 });
 
 // Forgot / Reset Password
-import express from "express";
-import { createClient } from "@supabase/supabase-js";
 
-const app = express();
-app.use(express.json());
-
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_ANON_KEY
-);
-import express from "express";
-import { createClient } from "@supabase/supabase-js";
-
-const app = express();
-app.use(express.json());
-
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_ANON_KEY
-);
 
 app.post("/forgot-password", async (req, res) => {
   try {
