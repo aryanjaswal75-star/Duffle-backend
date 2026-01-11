@@ -47,14 +47,18 @@ function requireAdmin(req, res, next) {
 }
 
 async function requireAuth(req, res, next) {
-  const token = req.headers.authorization?.replace("Bearer ", "");
-  if (!token) return res.status(401).json({ success: false, error: "Unauthorized" });
+  try {
+    const token = req.headers.authorization?.replace("Bearer ", "");
+    if (!token) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-  const { data: { user }, error } = await supabase.auth.getUser(token);
-  if (error || !user) return res.status(401).json({ success: false, error: "Invalid token" });
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) return res.status(401).json({ success: false, error: "Invalid token" });
 
-  req.user = user;
-  next();
+    req.user = data.user;
+    next();
+  } catch (err) {
+    return res.status(500).json({ success: false, error: "Auth middleware failed" });
+  }
 }
 
 /* =======================
@@ -108,7 +112,9 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (!paymentData || paymentData.status === "paid") return res.json({ success: true });
 
-      await supabase.from("razorpay_payments").update({ status: "paid", razorpay_payment_id: paymentId }).eq("order_id", order_id);
+      await supabase.from("razorpay_payments")
+        .update({ status: "paid", razorpay_payment_id: paymentId })
+        .eq("order_id", order_id);
 
       if (paymentData.product_symbol === "premium_plan") {
         await supabase.rpc("purchase_paid_plan", { p_user_id: paymentData.user_id, p_amount: paymentData.amount });
@@ -123,12 +129,14 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     }
 
     // Payout events
-    if (event.event.startsWith("payout.")) {
-      const { id: payout_id, status } = event.payload.payout.entity;
+    if (event.event?.startsWith("payout.")) {
+      const { id: payout_id, status } = event.payload.payout.entity || {};
       let updateData = {};
       if (status === "processed") updateData.payout_status = "processed";
       if (status === "failed") updateData.payout_status = "failed";
-      if (Object.keys(updateData).length > 0) await supabase.from("seller_payouts").update(updateData).eq("payout_id", payout_id);
+      if (payout_id && Object.keys(updateData).length > 0) {
+        await supabase.from("seller_payouts").update(updateData).eq("payout_id", payout_id);
+      }
     }
 
     res.json({ success: true });
@@ -137,7 +145,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 
 /* =======================
    USERS
