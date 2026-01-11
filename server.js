@@ -300,11 +300,13 @@ app.post("/reset-password", async (req, res) => {
 /* =======================
    KYC SUBMIT
 ======================= */
-app.post('/api/kyc/submit', requireAuth, async (req, res) => {
-  const { full_name, dob, document_type, document_number, document_url } = req.body;
-  const user_id = req.user.id;
+/* =======================
+   KYC SUBMIT
+======================= */
+app.post('/api/kyc/submit', async (req, res) => {
+  const { user_id, full_name, dob, document_type, document_number, document_url } = req.body;
 
-  if (!full_name || !dob || !document_type || !document_number || !document_url) {
+  if (!user_id || !full_name || !dob || !document_type || !document_number || !document_url) {
     return res.status(400).json({ success: false, error: 'All KYC fields are required' });
   }
 
@@ -315,11 +317,9 @@ app.post('/api/kyc/submit', requireAuth, async (req, res) => {
       .select('*')
       .eq('user_id', user_id)
       .maybeSingle();
-
     if (fetchError) throw fetchError;
 
     if (existingKyc?.status === 'approved') {
-      await logAdminAction(user_id, 'attempt_resubmit_kyc', { existingKycId: existingKyc.id });
       return res.status(200).json({
         success: true,
         message: 'KYC already approved and cannot be updated',
@@ -327,7 +327,7 @@ app.post('/api/kyc/submit', requireAuth, async (req, res) => {
       });
     }
 
-    // 2️⃣ Insert or update pending KYC using RPC
+    // 2️⃣ Insert or update pending KYC
     const { error: kycError } = await supabase.rpc('submit_kyc', {
       p_user_id: user_id,
       p_full_name: full_name,
@@ -344,8 +344,7 @@ app.post('/api/kyc/submit', requireAuth, async (req, res) => {
       .select('*')
       .eq('user_id', user_id)
       .maybeSingle();
-
-    await logAdminAction(user_id, 'submit_kyc', { kycId: updatedKyc?.id });
+    if (updatedError) throw updatedError;
 
     res.json({ success: true, message: 'KYC submitted successfully', kyc: updatedKyc });
   } catch (err) {
@@ -353,17 +352,17 @@ app.post('/api/kyc/submit', requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 /* =======================
-   KYC REVIEW (ADMIN)
+   KYC REVIEW
 ======================= */
-app.post('/api/kyc/review', requireAdmin, async (req, res) => {
+app.post('/api/kyc/review', async (req, res) => {
   const { user_id: kyc_user_id, status } = req.body;
 
-  if (!kyc_user_id || !uuidValidate(kyc_user_id)) return res.status(400).json({ error: 'Invalid user_id' });
-  if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ error: 'Invalid status' });
+  if (!kyc_user_id) return res.status(400).json({ success: false, error: 'user_id is required' });
+  if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ success: false, error: 'Invalid status' });
 
   try {
+    // Fetch KYC
     const { data: existingKyc, error: fetchError } = await supabase
       .from('user_kyc')
       .select('*')
@@ -371,10 +370,8 @@ app.post('/api/kyc/review', requireAdmin, async (req, res) => {
       .maybeSingle();
     if (fetchError) throw fetchError;
 
-    if (!existingKyc) return res.status(404).json({ error: 'KYC record not found' });
-
+    if (!existingKyc) return res.status(404).json({ success: false, error: 'KYC record not found' });
     if (existingKyc.status === 'approved') {
-      await logAdminAction(req.user.id, 'attempt_review_approved_kyc', { kycId: existingKyc.id });
       return res.status(200).json({
         success: true,
         message: 'KYC already approved and cannot be updated',
@@ -382,6 +379,7 @@ app.post('/api/kyc/review', requireAdmin, async (req, res) => {
       });
     }
 
+    // Update KYC status
     const { error: reviewError } = await supabase.rpc('review_kyc', {
       p_user_id: kyc_user_id,
       p_status: status
@@ -394,8 +392,6 @@ app.post('/api/kyc/review', requireAdmin, async (req, res) => {
       .eq('user_id', kyc_user_id)
       .maybeSingle();
     if (updatedError) throw updatedError;
-
-    await logAdminAction(req.user.id, 'review_kyc', { kycId: updatedKyc.id, status });
 
     res.json({ success: true, message: `KYC ${status} successfully`, kyc: updatedKyc });
   } catch (err) {
