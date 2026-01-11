@@ -590,33 +590,19 @@ app.post("/resell/cancel", async (req, res) => {
 // CONTENT UPLOAD ENDPOINT
 // =========================
 
-app.post("/content/upload", upload.single("file"), async (req, res) => {
+
+// =======================
+// CONTENT UPLOAD (RLS-SAFE)
+// =======================
+app.post("/content/upload", requireAuth, upload.single("file"), async (req, res) => {
   try {
-    const { title, description, creator_id } = req.body;
+    const { title, description } = req.body;
     const file = req.file;
+    const creator_id = req.user.id; // ✅ Authenticated user
 
-    // ✅ Check file exists
-    if (!file) {
-      return res.status(400).json({
-        success: false,
-        error: "File is missing. Make sure you send it with key 'file' in multipart/form-data."
-      });
-    }
-
-    // ✅ Validate creator_id
-    if (!creator_id || !uuidValidate(creator_id)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid or missing creator_id"
-      });
-    }
-
-    if (!title) {
-      return res.status(400).json({
-        success: false,
-        error: "Title is required"
-      });
-    }
+    // ✅ Validate input
+    if (!title) return res.status(400).json({ success: false, error: "Title is required" });
+    if (!file) return res.status(400).json({ success: false, error: "File is missing" });
 
     // ✅ Prepare file info
     const fileExt = file.originalname?.split(".").pop() || "bin";
@@ -632,26 +618,21 @@ app.post("/content/upload", upload.single("file"), async (req, res) => {
     // ✅ Upload file
     const { error: uploadError } = await supabase.storage
       .from(bucketName)
-      .upload(fileName, file.buffer, {
-        contentType: file.mimetype,
-        upsert: false
-      });
-
+      .upload(fileName, file.buffer, { contentType: file.mimetype, upsert: false });
     if (uploadError) throw uploadError;
 
     // ✅ Get public URL
     const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
 
-    // ✅ Insert content record
+    // ✅ Insert content record (RLS-safe)
     const { data: contentData, error: dbError } = await supabase
       .from("content")
       .insert([{
         creator_id,
         title,
         description: description || "",
-        video_url: publicURL,
-        file_type: file.mimetype.startsWith("image") ? "image" : "video",
-        upload_status: "uploaded"
+        content_url: publicURL,
+        file_type: file.mimetype.startsWith("image") ? "image" : "video"
       }])
       .select()
       .single();
@@ -665,7 +646,6 @@ app.post("/content/upload", upload.single("file"), async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
