@@ -597,46 +597,94 @@ app.post("/resell/cancel", async (req, res) => {
 // ===========================
 // Upload Content Endpoint
 // ===========================
-app.post('/upload-content', async (req, res) => {
+
+app.post("/upload-content", upload.single("file"), async (req, res) => {
+  const { title, description, category, file_type } = req.body;
+  const file = req.file;
+  const creator_id = req.body.creator_id; // Or get from JWT auth
+
+  if (!file) return res.status(400).json({ success: false, error: "No file uploaded" });
+
   try {
-    const { jwt, title, description, category, content_url, file_type } = req.body;
+    // 1️⃣ Upload file to Supabase Storage
+    const bucket = "content-files"; // make sure this exists
+    const fileExt = path.extname(file.originalname);
+    const fileName = `${Date.now()}_${file.originalname}`;
+    const filePath = fileName;
 
-    if (!jwt) return res.status(401).json({ success: false, error: 'Missing JWT token' });
+    const { data: uploadData, error: uploadError } = await supabase.storage
+      .from(bucket)
+      .upload(filePath, fs.createReadStream(file.path), {
+        contentType: file.mimetype,
+        upsert: false
+      });
 
-    // Create a Supabase client **with user's JWT** to respect RLS
-    const userClient = createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY,
-      { global: { headers: { Authorization: `Bearer ${jwt}` } } }
-    );
+    if (uploadError) throw uploadError;
 
-    // Insert content
-    const { data, error } = await userClient
-      .from('content')
+    const { publicURL } = supabase.storage.from(bucket).getPublicUrl(filePath);
+
+    // 2️⃣ Generate thumbnail for video (if video)
+    let thumbnailURL = null;
+    if (file_type === "video") {
+      const thumbFileName = `thumb_${Date.now()}.png`;
+      const thumbPath = path.join("tmp", thumbFileName);
+
+      await new Promise((resolve, reject) => {
+        ffmpeg(file.path)
+          .screenshots({
+            count: 1,
+            folder: "tmp/",
+            filename: thumbFileName,
+            size: "320x240"
+          })
+          .on("end", resolve)
+          .on("error", reject);
+      });
+
+      // Upload thumbnail
+      const { error: thumbError } = await supabase.storage
+        .from(bucket)
+        .upload(`thumbnails/${thumbFileName}`, fs.createReadStream(thumbPath), {
+          contentType: "image/png",
+          upsert: false
+        });
+      if (thumbError) throw thumbError;
+
+      thumbnailURL = supabase.storage.from(bucket).getPublicUrl(`thumbnails/${thumbFileName}`).publicURL;
+
+      // Clean up thumbnail
+      fs.unlinkSync(thumbPath);
+    }
+
+    // 3️⃣ Insert into `content` table
+    const { data: contentData, error: contentError } = await supabase
+      .from("content")
       .insert([
         {
+          creator_id,
           title,
           description,
+          content_url: publicURL,
+          thumbnail_url: thumbnailURL,
           category,
-          content_url,
-          file_type,
+          file_type
         }
       ])
       .select()
       .single();
 
-    if (error) {
-      return res.status(400).json({ success: false, error: error.message });
-    }
+    if (contentError) throw contentError;
 
-    return res.json({ success: true, content: data });
+    // 4️⃣ Cleanup uploaded file
+    fs.unlinkSync(file.path);
 
+    res.json({ success: true, content: contentData });
   } catch (err) {
-    console.error(err);
-    return res.status(500).json({ success: false, error: 'Server error' });
+    console.error("Upload content error:", err);
+    if (file && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+    res.status(500).json({ success: false, error: "Server error", details: err.message });
   }
 });
-
 
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
