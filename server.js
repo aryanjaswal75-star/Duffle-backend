@@ -60,7 +60,18 @@ async function requireAuth(req, res, next) {
     return res.status(500).json({ success: false, error: "Auth middleware failed" });
   }
 }
+async function updatePassword(newPassword) {
+  const { data, error } = await supabase.auth.updateUser({
+    password: newPassword
+  });
 
+  if (error) {
+    console.error("Error updating password:", error.message);
+    return { success: false, error: error.message };
+  }
+  
+  return { success: true, data };
+}
 /* =======================
    ADMIN LOG HELPER
 ======================= */
