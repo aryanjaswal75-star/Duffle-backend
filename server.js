@@ -298,47 +298,49 @@ app.post("/reset-password", async (req, res) => {
 
 
 /* ======================= SUBMIT KYC ======================= */
-app.post("/kyc/submit", requireAuth, async (req, res) => {
+// POST /api/kyc/submit
+app.post('/api/kyc/submit', async (req, res) => {
+  const {
+    full_name,
+    dob,
+    document_type,
+    document_number,
+    document_url
+  } = req.body;
+
+  const user_id = req.user_id;
+  if (!user_id) return res.status(401).json({ error: 'User ID missing in header' });
+
   try {
-    const { user_id, full_name, dob, document_number, document_url } = req.body;
-
-    if (!user_id || !full_name || !dob || !document_number || !document_url)
-      return res.status(400).json({ success: false, error: "Missing fields" });
-
-    if (!uuidValidate(user_id)) return res.status(400).json({ success: false, error: "Invalid user_id" });
-
-    const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-    if (!panRegex.test(document_number.toUpperCase()))
-      return res.status(400).json({ success: false, error: "Invalid PAN format" });
-
-    const { error } = await supabase.rpc("submit_kyc", {
+    const { error } = await supabase.rpc('submit_kyc', {
       p_user_id: user_id,
       p_full_name: full_name,
       p_dob: dob,
-      p_document_type: "PAN",
-      p_document_number: document_number.toUpperCase(),
+      p_document_type: document_type,
+      p_document_number: document_number,
       p_document_url: document_url
     });
 
     if (error) throw error;
 
-    res.json({ success: true, message: "KYC submitted successfully" });
+    res.json({ success: true, message: 'KYC submitted successfully' });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
-/* ======================= REVIEW KYC ======================= */
-app.post("/kyc/review", requireAdmin, async (req, res) => {
+
+// POST /api/kyc/review
+app.post('/api/kyc/review', async (req, res) => {
+  const { user_id: kyc_user_id, status } = req.body;
+
+  // Check for admin (in real app, verify JWT role)
+  const role = req.headers['x-user-role'];
+  if (role !== 'admin') return res.status(403).json({ error: 'Unauthorized. Admin only.' });
+
   try {
-    const { user_id, status } = req.body;
-
-    if (!user_id || !["approved", "rejected"].includes(status))
-      return res.status(400).json({ success: false, error: "Invalid user_id or status" });
-
-    const { error } = await supabase.rpc("review_kyc", {
-      p_user_id: user_id,
+    const { error } = await supabase.rpc('review_kyc', {
+      p_user_id: kyc_user_id,
       p_status: status
     });
 
@@ -346,8 +348,7 @@ app.post("/kyc/review", requireAdmin, async (req, res) => {
 
     res.json({ success: true, message: `KYC ${status} successfully` });
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
