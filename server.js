@@ -297,7 +297,6 @@ app.post("/reset-password", async (req, res) => {
 });
 
 
-/* ======================= SUBMIT KYC ======================= */
 // POST /api/kyc/submit
 app.post('/api/kyc/submit', async (req, res) => {
   const {
@@ -312,6 +311,25 @@ app.post('/api/kyc/submit', async (req, res) => {
   if (!user_id) return res.status(401).json({ error: 'User ID missing in header' });
 
   try {
+    // 1️⃣ Check existing KYC first
+    const { data: existingKyc, error: fetchError } = await supabase
+      .from('user_kyc')
+      .select('*')
+      .eq('user_id', user_id)
+      .single();
+
+    if (fetchError && fetchError.code !== 'PGRST116') throw fetchError;
+
+    if (existingKyc && existingKyc.status === 'approved') {
+      // KYC already approved, return existing record
+      return res.status(200).json({
+        success: true,
+        message: 'KYC already approved',
+        kyc: existingKyc
+      });
+    }
+
+    // 2️⃣ Call Postgres function to insert/update pending/rejected KYC
     const { error } = await supabase.rpc('submit_kyc', {
       p_user_id: user_id,
       p_full_name: full_name,
@@ -323,7 +341,21 @@ app.post('/api/kyc/submit', async (req, res) => {
 
     if (error) throw error;
 
-    res.json({ success: true, message: 'KYC submitted successfully' });
+    // 3️⃣ Fetch and return updated KYC
+    const { data: updatedKyc, error: updatedError } = await supabase
+      .from('user_kyc')
+      .select('*')
+      .eq('user_id', user_id)
+      .single();
+
+    if (updatedError) throw updatedError;
+
+    res.json({
+      success: true,
+      message: 'KYC submitted successfully',
+      kyc: updatedKyc
+    });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
@@ -334,11 +366,36 @@ app.post('/api/kyc/submit', async (req, res) => {
 app.post('/api/kyc/review', async (req, res) => {
   const { user_id: kyc_user_id, status } = req.body;
 
-  // Check for admin (in real app, verify JWT role)
+  // Admin check
   const role = req.headers['x-user-role'];
   if (role !== 'admin') return res.status(403).json({ error: 'Unauthorized. Admin only.' });
 
+  if (!['approved', 'rejected'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid status. Must be approved or rejected.' });
+  }
+
   try {
+    // Fetch current KYC
+    const { data: existingKyc, error: fetchError } = await supabase
+      .from('user_kyc')
+      .select('*')
+      .eq('user_id', kyc_user_id)
+      .single();
+
+    if (fetchError || !existingKyc) {
+      return res.status(404).json({ error: 'KYC record not found' });
+    }
+
+    if (existingKyc.status === 'approved') {
+      // Already approved, return existing record
+      return res.status(200).json({
+        success: true,
+        message: 'KYC already approved and cannot be updated',
+        kyc: existingKyc
+      });
+    }
+
+    // Call Postgres function to review KYC
     const { error } = await supabase.rpc('review_kyc', {
       p_user_id: kyc_user_id,
       p_status: status
@@ -346,11 +403,26 @@ app.post('/api/kyc/review', async (req, res) => {
 
     if (error) throw error;
 
-    res.json({ success: true, message: `KYC ${status} successfully` });
+    // Fetch updated KYC
+    const { data: updatedKyc, error: updatedError } = await supabase
+      .from('user_kyc')
+      .select('*')
+      .eq('user_id', kyc_user_id)
+      .single();
+
+    if (updatedError) throw updatedError;
+
+    res.json({
+      success: true,
+      message: `KYC ${status} successfully`,
+      kyc: updatedKyc
+    });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 /* ======================= UPDATE USER INFO (SECURE) ======================= */
 app.post("/user/update-info", requireAuth, async (req, res) => {
