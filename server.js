@@ -1097,99 +1097,106 @@ app.get("/admin/payouts", async (req, res) => {
 // =======================
 // GET USER PAYOUT INFO
 // =======================
-app.get("/payouts/info/:user_id", requireAuth, async (req, res) => {
-  try {
-    const { user_id } = req.params;
-
-    if (!user_id || !uuidValidate(user_id)) {
-      throw new Error("Invalid user_id");
-    }
-
-    // Ownership check
-    if (req.user.id !== user_id) {
-      return res.status(403).json({ success: false, error: "You can only view your own payout info" });
-    }
-
-    const { data: kyc, error } = await supabase
-      .from("kyc")
-      .select("*")
-      .eq("user_id", user_id)
-      .maybeSingle();
-
-    if (error) throw error;
-    if (!kyc) return res.status(404).json({ success: false, error: "KYC/payout info not found" });
-
-    const payoutInfo = {
-      payout_mode: kyc.payout_mode || null, // 'bank' or 'upi'
-      bank_account_number: kyc.bank_account_number || null,
-      account_holder_name: kyc.account_holder_name || null,
-      ifsc_code: kyc.ifsc_code || null,
-      upi_id: kyc.upi_id || null
-    };
-
-    res.json({ success: true, payoutInfo });
-
-  } catch (err) {
-    console.error("❌ /payouts/info error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-
 // =======================
-// SET / UPDATE USER PAYOUT INFO
+// GET / POST USER PAYOUT INFO
 // =======================
-app.post("/payouts/update", requireAuth, async (req, res) => {
+app.all("/payouts", requireAuth, async (req, res) => {
   try {
-    const { user_id, payout_mode, bank_account_number, account_holder_name, ifsc_code, upi_id } = req.body;
+    const user_id = req.user.id; // always use logged-in user ID
 
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    // ----------------------
+    // GET: fetch payout info
+    // ----------------------
+    if (req.method === "GET") {
+      const { data: kyc, error } = await supabase
+        .from("kyc")
+        .select("*")
+        .eq("user_id", user_id)
+        .maybeSingle();
 
-    // Ownership check
-    if (req.user.id !== user_id) {
-      return res.status(403).json({ success: false, error: "You can only update your own payout info" });
+      if (error) throw error;
+      if (!kyc) return res.status(404).json({ success: false, error: "Payout info not found" });
+
+      const payoutInfo = {
+        payout_mode: kyc.payout_mode || null,
+        bank_account_number: kyc.bank_account_number || null,
+        account_holder_name: kyc.account_holder_name || null,
+        ifsc_code: kyc.ifsc_code || null,
+        upi_id: kyc.upi_id || null,
+        status: kyc.status || "pending",
+        updated_at: kyc.updated_at || null
+      };
+
+      return res.json({ success: true, payoutInfo });
     }
 
-    if (!["bank", "upi"].includes(payout_mode)) throw new Error("Invalid payout_mode");
+    // ----------------------
+    // POST: update payout info
+    // ----------------------
+    if (req.method === "POST") {
+      const { payout_mode, bank_account_number, account_holder_name, ifsc_code, upi_id } = req.body;
 
-    if (payout_mode === "bank") {
-      if (!bank_account_number || !account_holder_name || !ifsc_code) {
-        throw new Error("Missing bank details");
+      if (!["bank", "upi"].includes(payout_mode)) throw new Error("Invalid payout_mode");
+
+      if (payout_mode === "bank") {
+        if (!bank_account_number || !account_holder_name || !ifsc_code) {
+          throw new Error("Missing bank details");
+        }
+      } else if (payout_mode === "upi") {
+        if (!upi_id) throw new Error("Missing UPI ID");
       }
-    } else if (payout_mode === "upi") {
-      if (!upi_id) throw new Error("Missing UPI ID");
+
+      // Optional: fetch existing record
+      const { data: existingKyc } = await supabase
+        .from("kyc")
+        .select("*")
+        .eq("user_id", user_id)
+        .maybeSingle();
+
+      if (existingKyc?.status === "approved") {
+        return res.status(403).json({ success: false, error: "Approved payout info cannot be changed" });
+      }
+
+      // Upsert payout info
+      const { error } = await supabase.from("kyc").upsert({
+        user_id,
+        payout_mode,
+        bank_account_number: bank_account_number?.trim() || null,
+        account_holder_name: account_holder_name?.trim() || null,
+        ifsc_code: ifsc_code?.trim().toUpperCase() || null,
+        upi_id: upi_id?.trim() || null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: "user_id" });
+
+      if (error) throw error;
+
+      const payoutInfo = {
+        payout_mode,
+        bank_account_number: bank_account_number || null,
+        account_holder_name: account_holder_name || null,
+        ifsc_code: ifsc_code || null,
+        upi_id: upi_id || null,
+      };
+
+      return res.json({
+        success: true,
+        message: "Payout info saved successfully",
+        payoutInfo
+      });
     }
 
-    // Upsert into KYC / payout table
-    const { error } = await supabase.from("kyc").upsert({
-      user_id,
-      payout_mode,
-      bank_account_number: bank_account_number || null,
-      account_holder_name: account_holder_name || null,
-      ifsc_code: ifsc_code || null,
-      upi_id: upi_id || null
-    }, { onConflict: "user_id" });
-
-    if (error) throw error;
-
-    const payoutInfo = {
-      payout_mode,
-      bank_account_number: bank_account_number || null,
-      account_holder_name: account_holder_name || null,
-      ifsc_code: ifsc_code || null,
-      upi_id: upi_id || null
-    };
-
-    res.json({
-      success: true,
-      message: "Payout info saved successfully",
-      payoutInfo
-    });
+    // ----------------------
+    // Method not allowed
+    // ----------------------
+    res.set("Allow", "GET, POST");
+    res.status(405).json({ success: false, error: "Method not allowed" });
 
   } catch (err) {
-    console.error("❌ /payouts/update error:", err);
+    console.error("❌ /payouts error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 // Like a content
 app.post("/content/like", requireAuth, async (req, res) => {
   try {
