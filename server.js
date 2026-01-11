@@ -594,61 +594,67 @@ app.post("/resell/cancel", async (req, res) => {
 // =======================
 // CONTENT UPLOAD (RLS-SAFE)
 // =======================
-
-// CONTENT UPLOAD (RLS-safe, server-side)
-app.post("/content/upload", requireAuth, upload.single("file"), async (req, res) => {
+app.post('/content/upload', upload.single('file'), async (req, res) => {
   try {
-    const { title, description } = req.body;
+    const { title, description, category, file_type } = req.body;
     const file = req.file;
-    const creator_id = req.user.id; // Authenticated user
+    const user_id = req.headers['x-user-id']; // Pass auth user id in headers
 
-    // ✅ Validate input
-    if (!title) return res.status(400).json({ success: false, error: "Title is required" });
-    if (!file) return res.status(400).json({ success: false, error: "File is missing" });
-
-    // ✅ Prepare file info
-    const fileExt = file.originalname?.split(".").pop() || "bin";
-    const fileName = `${uuidv4()}.${fileExt}`;
-    const bucketName = "content";
-
-    // ✅ Ensure bucket exists (service role bypasses RLS for storage)
-    const { data: buckets } = await supabase.listBuckets();
-    if (!buckets.some(b => b.name === bucketName)) {
-      await supabase.storage.createBucket(bucketName, { public: true });
+    if (!user_id) {
+      return res.status(401).json({ success: false, error: 'Unauthorized' });
     }
 
-    // ✅ Upload file
-    const { error: uploadError } = await supabase.storage
+    if (!file) {
+      return res.status(400).json({ success: false, error: 'File is required' });
+    }
+
+    const bucketName = 'content'; // Supabase bucket
+    const fileExt = file.originalname.split('.').pop();
+    const fileName = `${uuidv4()}.${fileExt}`;
+
+    // 1️⃣ Upload file to Supabase Storage
+    const { data: uploadData, error: uploadError } = await supabase.storage
       .from(bucketName)
-      .upload(fileName, file.buffer, { contentType: file.mimetype, upsert: false });
-    if (uploadError) throw uploadError;
+      .upload(fileName, file.buffer, {
+        contentType: file.mimetype,
+      });
 
-    // ✅ Get public URL
-    const publicURL = `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucketName}/${fileName}`;
+    if (uploadError) {
+      console.error(uploadError);
+      return res.status(500).json({ success: false, error: uploadError.message });
+    }
 
-    // ✅ Insert content row using service_role client (bypasses RLS safely)
-    const { data: contentData, error: dbError } = await supabase
-      .from("content")
-      .insert([{
-        creator_id,
-        title,
-        description: description || "",
-        content_url: publicURL,
-        file_type: file.mimetype.startsWith("image") ? "image" : "video"
-      }])
+    // 2️⃣ Get public URL
+    const { data: publicData } = supabase.storage.from(bucketName).getPublicUrl(fileName);
+    const contentUrl = publicData.publicUrl;
+
+    // 3️⃣ Insert row in 'content' table
+    const { data: dbData, error: dbError } = await supabase
+      .from('content')
+      .insert([
+        {
+          creator_id: user_id,
+          title,
+          description,
+          category,
+          content_url: contentUrl,
+          file_type: file_type || 'video',
+        },
+      ])
       .select()
       .single();
 
-    if (dbError) throw dbError;
+    if (dbError) {
+      console.error(dbError);
+      return res.status(500).json({ success: false, error: dbError.message });
+    }
 
-    res.json({ success: true, content: contentData });
-
+    return res.json({ success: true, content: dbData });
   } catch (err) {
-    console.error("❌ /content/upload error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    console.error(err);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
-
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
