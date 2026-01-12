@@ -820,12 +820,14 @@ app.get("/upload-progress", requireAuth, async (req, res) => {
   }
 });
 
+
 cron.schedule("0 * * * *", async () => {
   try {
     const expiryTime = new Date(Date.now() - 24 * 60 * 60 * 1000); // 24h ago
-
-    // Use service_role key here, not user key, to bypass RLS
-    const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    const supabaseAdmin = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_SERVICE_ROLE_KEY
+    );
 
     const { data: oldUploads, error } = await supabaseAdmin
       .from("content_uploads")
@@ -838,11 +840,7 @@ cron.schedule("0 * * * *", async () => {
     for (const upload of oldUploads) {
       const tempDir = path.join("uploads_temp", upload.upload_id);
       await fs.promises.rm(tempDir, { recursive: true, force: true });
-
-      await supabaseAdmin
-        .from("content_uploads")
-        .delete()
-        .eq("id", upload.id);
+      await supabaseAdmin.from("content_uploads").delete().eq("id", upload.id);
     }
 
     console.log(`Cleanup cron removed ${oldUploads.length} old uploads.`);
@@ -1541,7 +1539,4 @@ app.get("/recommendations/:user_id", requireAuth, async (req, res) => {
   }
 });
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`🚀 Server running on port ${PORT}`);
-});
-
+app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
