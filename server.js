@@ -787,48 +787,70 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 app.get("/upload-progress", requireAuth, async (req, res) => {
   const { upload_id } = req.query;
+  const creator_id = req.user.id;
+
   if (!upload_id) return res.status(400).json({ success: false, error: "upload_id required" });
 
-  const { data: upload } = await supabase
-    .from("content_uploads")
-    .select("*")
-    .eq("upload_id", upload_id)
-    .maybeSingle();
+  try {
+    const { data: upload, error } = await supabase
+      .from("content_uploads")
+      .select("*")
+      .eq("upload_id", upload_id)
+      .eq("creator_id", creator_id) // ✅ enforce RLS: user can only access their own uploads
+      .maybeSingle();
 
-  if (!upload) return res.status(404).json({ success: false, error: "Upload not found" });
+    if (error) throw error;
+    if (!upload) return res.status(404).json({ success: false, error: "Upload not found" });
 
-  const progress = upload.total_chunks
-    ? Math.floor((upload.uploaded_chunks.length / upload.total_chunks) * 100)
-    : 100;
+    const progress = upload.total_chunks
+      ? Math.floor((upload.uploaded_chunks?.length || 0) / upload.total_chunks * 100)
+      : 100;
 
-  res.json({
-    success: true,
-    progress,
-    uploaded_chunks: upload.uploaded_chunks,
-    total_chunks: upload.total_chunks
-  });
+    res.json({
+      success: true,
+      progress,
+      uploaded_chunks: upload.uploaded_chunks,
+      total_chunks: upload.total_chunks
+    });
+  } catch (err) {
+    console.error("❌ /upload-progress error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
 });
+
 cron.schedule("0 * * * *", async () => {
   try {
-    const expiryTime = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const { data: oldUploads } = await supabase
+    const expiryTime = new Date(Date.now() - 24 * 60 * 60 * 1000); // 24h ago
+
+    // Use service_role key here, not user key, to bypass RLS
+    const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+
+    const { data: oldUploads, error } = await supabaseAdmin
       .from("content_uploads")
       .select("*")
       .lt("updated_at", expiryTime.toISOString())
       .eq("status", "in_progress");
 
+    if (error) throw error;
+
     for (const upload of oldUploads) {
       const tempDir = path.join("uploads_temp", upload.upload_id);
-      await fs.rm(tempDir, { recursive: true, force: true });
-      await supabase.from("content_uploads").delete().eq("id", upload.id);
+      await fs.promises.rm(tempDir, { recursive: true, force: true });
+
+      await supabaseAdmin
+        .from("content_uploads")
+        .delete()
+        .eq("id", upload.id);
     }
+
+    console.log(`Cleanup cron removed ${oldUploads.length} old uploads.`);
   } catch (err) {
-    console.error("Cleanup cron failed:", err);
+    console.error("❌ Cleanup cron failed:", err);
   }
 });
+
 
 
 // =======================
