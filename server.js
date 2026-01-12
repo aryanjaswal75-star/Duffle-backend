@@ -649,7 +649,6 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
   }
 });
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
-  const supabase = req.supabase;   // ✅ THIS IS THE FIX
   const creator_id = req.user.id; // MUST match auth.uid()
   const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
 
@@ -856,7 +855,8 @@ cron.schedule("0 * * * *", async () => {
 
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
-app.post("/content/watch", async (req, res) => {
+app.post("/content/watch", requireAuth, async (req, res) => {
+
   try {
     const { content_id, viewer_id, watch_increment, event_type, is_background } = req.body;
 
