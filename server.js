@@ -10,6 +10,9 @@ import crypto from "crypto";
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import ffmpeg from "fluent-ffmpeg"; // for video duration
+import cron from "node-cron";
+
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,6 +60,18 @@ function requireAdmin(req, res, next) {
   next();
 }
 
+const requireAuth = (req, res, next) => {
+  req.user = { id: "user-uuid-here" };
+  next();
+};
+// Helper to get video duration in seconds
+const getVideoDuration = (filePath) =>
+  new Promise((resolve, reject) => {
+    ffmpeg.ffprobe(filePath, (err, metadata) => {
+      if (err) return reject(err);
+      resolve(metadata.format.duration);
+    });
+  });
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
@@ -611,143 +626,67 @@ app.get("/content/feed/images", async (req, res) => {
 // ===========================
 
 
-app.post(
-  "/upload-content",
-  requireAuth,
-  upload.single("file"),
-  async (req, res) => {
-    try {
-      const creator_id = req.user.id;
-      const {
-        title,
-        description,
-        category,
-        upload_id,    // optional: chunked upload
-        chunk_index,  // optional
-        total_chunks, // optional
-        file_name,    // optional
-      } = req.body;
+// -----------------------------
+// /upload-content
+// -----------------------------
+app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
+  try {
+    const creator_id = req.user.id;
+    const {
+      title,
+      description,
+      category: clientCategory,
+      upload_id,
+      chunk_index,
+      total_chunks,
+      file_name,
+    } = req.body;
 
-      if (!title) throw new Error("Title is required");
-      if (!req.file) throw new Error("File is required");
+    if (!title) throw new Error("Title is required");
+    if (!req.file) throw new Error("File is required");
 
-      // --- 1️⃣ Detect file type ---
-      let file_type = null;
-      if (req.file.mimetype.startsWith("video/")) file_type = "video";
-      if (req.file.mimetype.startsWith("image/")) file_type = "image";
-      if (!file_type) throw new Error("Unsupported file type");
+    // --- Detect file type ---
+    let file_type = null;
+    if (req.file.mimetype.startsWith("video/")) file_type = "video";
+    if (req.file.mimetype.startsWith("image/")) file_type = "image";
+    if (!file_type) throw new Error("Unsupported file type");
 
-      // --- 2️⃣ Small file (single upload) ---
-      if (!upload_id) {
-        const fileExt = req.file.originalname.split(".").pop();
-        const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
+    // -----------------------------
+    // SMALL FILE (single upload)
+    // -----------------------------
+    if (!upload_id) {
+      const fileExt = req.file.originalname.split('.').pop();
+      const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
 
-        // Upload to Supabase Storage
-        const { error: uploadError } = await supabase.storage
-          .from("content")
-          .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
-        if (uploadError) throw uploadError;
+      // Save temporarily to disk for video duration check
+      const tempPath = path.join("uploads", `temp_${Date.now()}.${fileExt}`);
+      fs.writeFileSync(tempPath, req.file.buffer);
 
-        const { data: publicUrl } = supabase.storage
-          .from("content")
-          .getPublicUrl(filePath);
-
-        // Insert content record
-        const { data, error } = await supabase
-          .from("content")
-          .insert({
-            creator_id,
-            title,
-            description,
-            category,
-            file_type,
-            content_url: publicUrl.publicUrl,
-            created_at: new Date(),
-          })
-          .select()
-          .single();
-        if (error) throw error;
-
-        return res.json({ success: true, content: data });
+      // Auto-detect category
+      let finalCategory = "post"; // default
+      if (file_type === "video") {
+        const duration = await getVideoDuration(tempPath);
+        finalCategory = duration <= 60 ? "reels" : "long";
       }
 
-      // --- 3️⃣ Chunked upload (large file) ---
-      if (!chunk_index || !total_chunks || !file_name)
-        throw new Error(
-          "chunk_index, total_chunks, and file_name are required for chunked uploads"
-        );
-
-      // Track chunks folder
-      const tempDir = path.join("uploads", upload_id);
-      fs.mkdirSync(tempDir, { recursive: true });
-
-      // Save chunk
-      const chunkPath = path.join(tempDir, `chunk_${chunk_index}`);
-      fs.writeFileSync(chunkPath, req.file.buffer);
-
-      // Upsert content_uploads tracker
-      const { data: uploadTracker, error: trackerError } = await supabase
-        .from("content_uploads")
-        .upsert({
-          creator_id,
-          upload_id,
-          file_name,
-          file_type,
-          total_chunks: parseInt(total_chunks),
-          uploaded_chunks: fs.readdirSync(tempDir).length,
-          status:
-            fs.readdirSync(tempDir).length >= total_chunks
-              ? "completed"
-              : "in_progress",
-          updated_at: new Date(),
-        })
-        .select()
-        .single();
-      if (trackerError) throw trackerError;
-
-      // Check if all chunks uploaded
-      const uploadedChunks = fs.readdirSync(tempDir).length;
-      if (uploadedChunks < total_chunks) {
-        return res.json({
-          success: true,
-          message: `Chunk ${chunk_index} uploaded`,
-          upload_id,
-        });
-      }
-
-      // --- 4️⃣ Merge chunks ---
-      const finalFileName = `${creator_id}/${Date.now()}_${file_name}`;
-      const finalPath = path.join("uploads", finalFileName);
-      const writeStream = fs.createWriteStream(finalPath);
-
-      for (let i = 0; i < total_chunks; i++) {
-        const chunk = fs.readFileSync(path.join(tempDir, `chunk_${i}`));
-        writeStream.write(chunk);
-      }
-      writeStream.end();
-      await new Promise((resolve) => writeStream.on("finish", resolve));
-
-      // Upload merged file to Supabase
-      const buffer = fs.readFileSync(finalPath);
+      // Upload to Supabase
       const { error: uploadError } = await supabase.storage
         .from("content")
-        .upload(finalFileName, buffer, {
-          contentType: file_type === "video" ? "video/mp4" : "image/jpeg",
-        });
+        .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
       if (uploadError) throw uploadError;
 
       const { data: publicUrl } = supabase.storage
         .from("content")
-        .getPublicUrl(finalFileName);
+        .getPublicUrl(filePath);
 
-      // Insert into content table
+      // Insert DB record
       const { data, error } = await supabase
         .from("content")
         .insert({
           creator_id,
           title,
           description,
-          category,
+          category: clientCategory || finalCategory,
           file_type,
           content_url: publicUrl.publicUrl,
           created_at: new Date(),
@@ -756,17 +695,126 @@ app.post(
         .single();
       if (error) throw error;
 
-      // Cleanup temp files
-      fs.rmSync(tempDir, { recursive: true, force: true });
-      fs.unlinkSync(finalPath);
+      // Cleanup temp file
+      fs.unlinkSync(tempPath);
 
-      res.json({ success: true, content: data });
-    } catch (err) {
-      console.error(err);
-      res.status(400).json({ success: false, error: err.message });
+      return res.json({ success: true, content: data });
     }
+
+    // -----------------------------
+    // LARGE FILE (chunked upload)
+    // -----------------------------
+    if (!chunk_index || !total_chunks || !file_name)
+      throw new Error("Chunk index, total chunks, and file_name are required for chunked uploads");
+
+    const tempDir = path.join("uploads", upload_id);
+    fs.mkdirSync(tempDir, { recursive: true });
+    const chunkPath = path.join(tempDir, `chunk_${chunk_index}`);
+    fs.writeFileSync(chunkPath, req.file.buffer);
+
+    // Update/Insert content_uploads table
+    const { data: existingUpload } = await supabase
+      .from("content_uploads")
+      .select("*")
+      .eq("upload_id", upload_id)
+      .single();
+
+    if (existingUpload) {
+      await supabase
+        .from("content_uploads")
+        .update({ uploaded_chunks: existingUpload.uploaded_chunks + 1, updated_at: new Date() })
+        .eq("upload_id", upload_id);
+    } else {
+      await supabase.from("content_uploads").insert({
+        creator_id,
+        upload_id,
+        file_name,
+        file_type,
+        total_chunks: parseInt(total_chunks),
+        uploaded_chunks: 1,
+      });
+    }
+
+    const uploadedChunks = fs.readdirSync(tempDir).length;
+    if (uploadedChunks < total_chunks) {
+      return res.json({ success: true, message: `Chunk ${chunk_index} uploaded`, upload_id });
+    }
+
+    // Merge chunks
+    const finalFileName = `${creator_id}/${Date.now()}_${file_name}`;
+    const finalPath = path.join("uploads", finalFileName);
+    const writeStream = fs.createWriteStream(finalPath);
+    for (let i = 0; i < total_chunks; i++) {
+      const chunk = fs.readFileSync(path.join(tempDir, `chunk_${i}`));
+      writeStream.write(chunk);
+    }
+    writeStream.end();
+    await new Promise((resolve) => writeStream.on("finish", resolve));
+
+    // Auto-detect category for videos
+    let finalCategory = clientCategory || "post";
+    if (file_type === "video") {
+      const duration = await getVideoDuration(finalPath);
+      finalCategory = duration <= 60 ? "reels" : "long";
+    }
+
+    // Upload merged file to Supabase
+    const buffer = fs.readFileSync(finalPath);
+    const { error: uploadError } = await supabase.storage
+      .from("content")
+      .upload(finalFileName, buffer, { contentType: file_type === "video" ? "video/mp4" : "image/jpeg" });
+    if (uploadError) throw uploadError;
+
+    const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(finalFileName);
+
+    // Insert content record
+    const { data, error } = await supabase
+      .from("content")
+      .insert({
+        creator_id,
+        title,
+        description,
+        category: finalCategory,
+        file_type,
+        content_url: publicUrl.publicUrl,
+        created_at: new Date(),
+      })
+      .select()
+      .single();
+    if (error) throw error;
+
+    // Cleanup temp files
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.unlinkSync(finalPath);
+
+    res.json({ success: true, content: data });
+  } catch (err) {
+    console.error(err);
+    res.status(400).json({ success: false, error: err.message });
   }
-);
+});
+
+// -----------------------------
+// Cleanup cron same as before
+// -----------------------------
+cron.schedule("0 * * * *", async () => {
+  try {
+    const expiryTime = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const { data: oldUploads } = await supabase
+      .from("content_uploads")
+      .select("*")
+      .lt("updated_at", expiryTime.toISOString())
+      .eq("status", "in_progress");
+
+    for (const upload of oldUploads) {
+      const tempDir = path.join("uploads", upload.upload_id);
+      if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
+      await supabase.from("content_uploads").delete().eq("id", upload.id);
+    }
+  } catch (err) {
+    console.error("Cleanup cron failed:", err);
+  }
+});
 
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
