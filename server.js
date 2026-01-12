@@ -824,7 +824,8 @@ cron.schedule("0 * * * *", async () => {
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
 const MIN_PING_INTERVAL = 15; // seconds
-const MIN_VIEW_WATCH_TIME = 15; // seconds
+const MAX_WATCH_PER_PING = 60; // seconds max counted per ping
+const MIN_VIEW_WATCH_TIME = 15; // seconds required to count as a view
 
 app.post("/content/watch", async (req, res) => {
   try {
@@ -840,7 +841,7 @@ app.post("/content/watch", async (req, res) => {
 
     const now = new Date();
 
-    // Get existing watch record
+    // Fetch existing watch record
     const { data: watchData } = await supabase
       .from("content_views")
       .select("*")
@@ -850,7 +851,7 @@ app.post("/content/watch", async (req, res) => {
 
     let watch_time_increment = 0;
 
-    // New watch record on start
+    // 1️⃣ New watch record on start
     if (!watchData && event_type === "start") {
       await supabase.from("content_views").insert({
         content_id,
@@ -868,7 +869,8 @@ app.post("/content/watch", async (req, res) => {
 
       // Only increment if minimum ping interval passed
       if (seconds_since_last >= MIN_PING_INTERVAL) {
-        watch_time_increment = seconds_since_last;
+        // Limit max watch counted per ping
+        watch_time_increment = Math.min(seconds_since_last, MAX_WATCH_PER_PING);
 
         // Update watch time
         await supabase.from("content_views").update({
@@ -879,28 +881,31 @@ app.post("/content/watch", async (req, res) => {
       }
     }
 
-    // On stop: record aggregated watch time & count view if >= MIN_VIEW_WATCH_TIME
+    // 2️⃣ On stop: finalize watch time & count view
     if (event_type === "stop" && watchData) {
       const total_watch = (watchData.watch_time || 0) + watch_time_increment;
 
       if (!is_background && total_watch >= MIN_VIEW_WATCH_TIME) {
-        await supabase.rpc("record_watch_time", {
-          p_content_id: content_id,
-          p_viewer_id: viewer_id,
-          p_watch_increment: total_watch,
-          p_is_background: false
-        });
+        // Increment total_watch_time & views_count in content table
+        await supabase.from("content").update({
+          total_watch_time: supabase.raw("total_watch_time + ?", [total_watch]),
+          views_count: supabase.raw("views_count + 1")
+        }).eq("id", content_id);
+
+        // Optionally, mark that user completed a counted view
+        await supabase.from("content_views").update({
+          counted_view: true
+        }).eq("id", watchData.id);
       }
     }
 
-    return res.json({ success: true });
+    return res.json({ success: true, watch_time_increment });
 
   } catch (err) {
     console.error(`❌ /content/watch error | content_id: ${req.body.content_id} viewer_id: ${req.body.viewer_id}`, err);
     return res.status(500).json({ success: false, error: "Server error" });
   }
 });
-
 
 
 
