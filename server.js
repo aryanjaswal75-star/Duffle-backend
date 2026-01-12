@@ -819,6 +819,7 @@ cron.schedule("0 * * * *", async () => {
   }
 });
 
+
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
@@ -835,7 +836,7 @@ app.post("/content/watch", async (req, res) => {
 
     const now = new Date();
 
-    // Upsert watch record: insert if not exists
+    // Get existing watch record
     const { data: watchData } = await supabase
       .from("content_views")
       .select("*")
@@ -846,11 +847,12 @@ app.post("/content/watch", async (req, res) => {
     let watch_time_increment = 0;
 
     if (!watchData && event_type === "start") {
+      // Create new watch record
       await supabase.from("content_views").insert({
         content_id,
         viewer_id,
-        last_event_at: now,
-        watch_time: 0
+        watch_time: 0,
+        last_event_at: now
       });
       return res.json({ success: true });
     }
@@ -859,41 +861,41 @@ app.post("/content/watch", async (req, res) => {
       const last_event_at = new Date(watchData.last_event_at || now);
       watch_time_increment = Math.max(0, (now - last_event_at) / 1000); // seconds
 
+      // Update viewer's watch time and last event
       await supabase.from("content_views").update({
         watch_time: (watchData.watch_time || 0) + watch_time_increment,
         last_event_at: now
       }).eq("id", watchData.id);
     }
 
-    // Only calculate payouts on stop
-    if (watchData && event_type === "stop") {
-      const { data: allViews } = await supabase
-        .from("content_views")
-        .select("*")
-        .eq("content_id", content_id);
+    // Only on stop event: record aggregated watch time and handle payouts
+    if (event_type === "stop" && watch_time_increment > 0) {
+      // Call DB function to update total watch time & views_count
+      await supabase.rpc("record_watch_time", {
+        p_content_id: content_id,
+        p_viewer_id: viewer_id,
+        p_watch_time: watch_time_increment
+      });
 
-      const totalWatchTime = allViews.reduce((sum, v) => sum + parseFloat(v.watch_time || 0), 0);
+      // Optional: handle payouts
+      const { data: contentData } = await supabase
+        .from("content")
+        .select("creator_id, ad_revenue, total_watch_time")
+        .eq("id", content_id)
+        .maybeSingle();
 
-      if (totalWatchTime > 0) {
-        const { data: contentData } = await supabase
-          .from("content")
-          .select("creator_id, ad_revenue")
-          .eq("id", content_id)
-          .maybeSingle();
+      if (contentData && contentData.total_watch_time > 0) {
+        const userWatchTime = watch_time_increment;
+        const totalWatchTime = parseFloat(contentData.total_watch_time) + userWatchTime;
+        const adRevenueTotal = parseFloat(contentData.ad_revenue) || 1;
 
-        if (contentData) {
-          const userWatchTime = (watchData.watch_time || 0) + watch_time_increment;
-          const adRevenueTotal = parseFloat(contentData.ad_revenue) || 1; // Use real ad revenue
+        const creatorRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.6;
+        const viewerRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.1;
 
-          const creatorRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.6;
-          const viewerRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.1;
-
-          // Insert payouts in batch
-          await supabase.from("seller_payouts").insert([
-            { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
-            { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
-          ]);
-        }
+        await supabase.from("seller_payouts").insert([
+          { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
+          { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
+        ]);
       }
     }
 
