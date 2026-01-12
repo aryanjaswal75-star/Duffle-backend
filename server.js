@@ -654,6 +654,7 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
 // -----------------------------
 // UPLOAD CONTENT (single or chunked)
 // -----------------------------
+/* ================= UPLOAD CONTENT ================= */
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
   const creator_id = req.user.id;
   const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
@@ -668,7 +669,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     else if (req.file.mimetype.startsWith("image/")) file_type = "image";
     else throw new Error("Unsupported file type");
 
-    // Small file (no chunking)
+    // ---------------- Small file (no chunking) ----------------
     if (!upload_id || !total_chunks) {
       const fileExt = req.file.originalname.split(".").pop();
       const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
@@ -679,8 +680,8 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       const tempPath = path.join(tempDir, `temp_${Date.now()}.${fileExt}`);
       await fs.writeFile(tempPath, req.file.buffer);
 
-      // Auto category
-      let finalCategory = "post";
+      // Auto category for videos
+      let finalCategory = clientCategory || "post";
       if (file_type === "video") {
         const duration = await getVideoDuration(tempPath);
         finalCategory = duration <= 60 ? "reels" : "long";
@@ -700,7 +701,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
           creator_id,
           title,
           description,
-          category: clientCategory || finalCategory,
+          category: finalCategory,
           file_type,
           content_url: publicUrl.publicUrl,
           created_at: new Date()
@@ -728,13 +729,20 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     await fs.writeFile(chunkPath, req.file.buffer);
 
     // Update DB
-    const { data: existingUpload } = await supabase.from("content_uploads").select("*").eq("upload_id", upload_id).maybeSingle();
+    const { data: existingUpload } = await supabase
+      .from("content_uploads")
+      .select("*")
+      .eq("upload_id", upload_id)
+      .maybeSingle();
     if (!existingUpload) throw new Error("Upload session not found");
 
-    await supabase.from("content_uploads").update({
-      uploaded_chunks: (existingUpload.uploaded_chunks || 0) + 1,
-      file_type
-    }).eq("upload_id", upload_id);
+    await supabase
+      .from("content_uploads")
+      .update({
+        uploaded_chunks: (existingUpload.uploaded_chunks || 0) + 1,
+        file_type
+      })
+      .eq("upload_id", upload_id);
 
     // If not all chunks uploaded, return
     const uploadedChunks = (await fs.readdir(chunkDir)).length;
@@ -746,15 +754,14 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     const finalFileName = `${creator_id}/${Date.now()}_${existingUpload.file_name}`;
     const finalPath = path.join("uploads_temp", finalFileName);
 
-    const writeStream = fs.createWriteStream(finalPath);
+    const writeStream = await fs.open(finalPath, "w");
     for (let i = 0; i < total_chunks; i++) {
       const data = await fs.readFile(path.join(chunkDir, `chunk_${i}`));
-      writeStream.write(data);
+      await writeStream.write(data);
     }
-    writeStream.end();
-    await new Promise(resolve => writeStream.on("finish", resolve));
+    await writeStream.close();
 
-    // Auto category for video
+    // Auto category for videos
     let finalCategory = clientCategory || "post";
     if (file_type === "video") {
       const duration = await getVideoDuration(finalPath);
@@ -785,7 +792,10 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     if (contentErr) throw contentErr;
 
     // Mark upload completed
-    await supabase.from("content_uploads").update({ status: "completed", updated_at: new Date() }).eq("upload_id", upload_id);
+    await supabase
+      .from("content_uploads")
+      .update({ status: "completed", updated_at: new Date() })
+      .eq("upload_id", upload_id);
 
     // Cleanup temp files
     await fs.rm(chunkDir, { recursive: true, force: true });
@@ -799,9 +809,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
   }
 });
 
-// -------------------- Upload Cleanup Cron --------------------
-
-
+/* ================= UPLOAD CLEANUP CRON ================= */
 cron.schedule("0 * * * *", async () => {
   try {
     const expiryTime = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -813,7 +821,7 @@ cron.schedule("0 * * * *", async () => {
 
     for (const upload of oldUploads) {
       const tempDir = path.join("uploads_temp", upload.upload_id);
-      if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
+      await fs.rm(tempDir, { recursive: true, force: true });
       await supabase.from("content_uploads").delete().eq("id", upload.id);
     }
   } catch (err) {
