@@ -618,10 +618,10 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       title,
       description,
       category,
-      upload_id,       // optional: for chunked upload
-      chunk_index,     // optional: for chunked upload
-      total_chunks,    // optional: for chunked upload
-      file_name,       // optional: original file name for chunks
+      upload_id,       // optional for chunked upload
+      chunk_index,     // optional for chunked upload
+      total_chunks,    // optional for chunked upload
+      file_name,       // optional original file name
     } = req.body;
 
     if (!title) throw new Error("Title is required");
@@ -635,10 +635,9 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
     // --- SMALL FILE (single upload) ---
     if (!upload_id) {
-      const fileExt = req.file.originalname.split('.').pop();
+      const fileExt = req.file.originalname.split(".").pop();
       const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
 
-      // Upload to Supabase
       const { error: uploadError } = await supabase.storage
         .from("content")
         .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
@@ -648,7 +647,6 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
         .from("content")
         .getPublicUrl(filePath);
 
-      // Insert content record
       const { data, error } = await supabase
         .from("content")
         .insert({
@@ -669,7 +667,29 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
     // --- LARGE FILE (chunked upload) ---
     if (!chunk_index || !total_chunks || !file_name)
-      throw new Error("Chunk index, total chunks, and file_name are required for chunked uploads");
+      throw new Error("chunk_index, total_chunks, and file_name are required for chunked uploads");
+
+    // --- 1️⃣ Create/update content_uploads record ---
+    const { data: existingUpload } = await supabase
+      .from("content_uploads")
+      .select("*")
+      .eq("upload_id", upload_id)
+      .single();
+
+    if (!existingUpload) {
+      // insert new tracker
+      await supabase.from("content_uploads").insert({
+        creator_id,
+        upload_id,
+        file_name,
+        file_type,
+        total_chunks,
+        uploaded_chunks: 0,
+        status: "in_progress",
+        created_at: new Date(),
+        updated_at: new Date(),
+      });
+    }
 
     const tempDir = path.join("uploads", upload_id);
     fs.mkdirSync(tempDir, { recursive: true });
@@ -678,13 +698,18 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     const chunkPath = path.join(tempDir, `chunk_${chunk_index}`);
     fs.writeFileSync(chunkPath, req.file.buffer);
 
-    // Check if all chunks uploaded
+    // Update uploaded_chunks in DB
     const uploadedChunks = fs.readdirSync(tempDir).length;
+    await supabase
+      .from("content_uploads")
+      .update({ uploaded_chunks: uploadedChunks, updated_at: new Date() })
+      .eq("upload_id", upload_id);
+
     if (uploadedChunks < total_chunks) {
       return res.json({ success: true, message: `Chunk ${chunk_index} uploaded`, upload_id });
     }
 
-    // Merge chunks
+    // --- 2️⃣ Merge chunks ---
     const finalFileName = `${creator_id}/${Date.now()}_${file_name}`;
     const finalPath = path.join("uploads", finalFileName);
     const writeStream = fs.createWriteStream(finalPath);
@@ -695,7 +720,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     writeStream.end();
     await new Promise((resolve) => writeStream.on("finish", resolve));
 
-    // Upload merged file to Supabase
+    // --- 3️⃣ Upload merged file to Supabase ---
     const buffer = fs.readFileSync(finalPath);
     const { error: uploadError } = await supabase.storage
       .from("content")
@@ -708,7 +733,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       .from("content")
       .getPublicUrl(finalFileName);
 
-    // Insert DB record
+    // --- 4️⃣ Insert content record ---
     const { data, error } = await supabase
       .from("content")
       .insert({
@@ -723,6 +748,12 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       .select()
       .single();
     if (error) throw error;
+
+    // --- 5️⃣ Mark upload as completed in DB ---
+    await supabase
+      .from("content_uploads")
+      .update({ status: "completed", updated_at: new Date() })
+      .eq("upload_id", upload_id);
 
     // Cleanup temp files
     fs.rmSync(tempDir, { recursive: true, force: true });
