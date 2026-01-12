@@ -824,7 +824,9 @@ cron.schedule("0 * * * *", async () => {
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
 // =======================
-// WATCH CONTENT (YouTube-style)
+// WATCH CONTENT 
+// =======================
+// =======================
 // =======================
 const MIN_PING_INTERVAL = 15; // seconds
 const MIN_VIEW_WATCH_TIME = 15; // seconds
@@ -835,6 +837,7 @@ app.post("/content/watch", async (req, res) => {
   try {
     const { content_id, viewer_id, event_type, is_background } = req.body;
 
+    // Validate payload
     if (!content_id || !viewer_id || !["start", "ping", "stop"].includes(event_type)) {
       return res.status(400).json({ success: false, error: "Invalid payload" });
     }
@@ -844,62 +847,81 @@ app.post("/content/watch", async (req, res) => {
 
     const now = new Date();
 
-    // Fetch existing watch record
-    const { data: watchData } = await supabase
+    // Check if content exists
+    const { data: contentData } = await supabase
+      .from("content")
+      .select("id")
+      .eq("id", content_id)
+      .maybeSingle();
+    if (!contentData) return res.status(404).json({ success: false, error: "Content not found" });
+
+    // Check if viewer exists
+    const { data: userData } = await supabase
+      .from("users")
+      .select("id")
+      .eq("id", viewer_id)
+      .maybeSingle();
+    if (!userData) return res.status(404).json({ success: false, error: "Viewer not found" });
+
+    // Fetch or create watch record
+    let { data: watchData } = await supabase
       .from("content_views")
       .select("*")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .maybeSingle();
 
-    let watch_time_increment = 0;
+    if (!watchData) {
+      const { data: newWatch } = await supabase
+        .from("content_views")
+        .insert({
+          content_id,
+          viewer_id,
+          watch_time: 0,
+          is_background: is_background || false,
+          last_event_at: now,
+          counted_view: false
+        })
+        .select()
+        .maybeSingle();
+      watchData = newWatch;
 
-    // New watch record
-    if (!watchData && event_type === "start") {
-      await supabase.from("content_views").insert({
-        content_id,
-        viewer_id,
-        watch_time: 0,
-        is_background: is_background || false,
-        last_event_at: now,
-        counted_view: false
-      });
-      return res.json({ success: true });
+      if (event_type === "start") return res.json({ success: true });
     }
 
-    if (watchData) {
-      const last_event_at = new Date(watchData.last_event_at || now);
-      const seconds_since_last = (now - last_event_at) / 1000;
+    // Calculate increment
+    let watch_time_increment = 0;
+    const last_event_at = new Date(watchData.last_event_at || now);
+    const seconds_since_last = (now - last_event_at) / 1000;
 
-      // Increment only if minimum ping interval passed
-      if (seconds_since_last >= MIN_PING_INTERVAL) {
-        // Max 60 seconds per ping to prevent cheating
-        watch_time_increment = Math.min(seconds_since_last, MAX_WATCH_INCREMENT);
+    if (seconds_since_last >= MIN_PING_INTERVAL) {
+      watch_time_increment = Math.min(seconds_since_last, MAX_WATCH_INCREMENT);
 
-        // Update watch_time
-        await supabase.from("content_views").update({
+      await supabase
+        .from("content_views")
+        .update({
           watch_time: (watchData.watch_time || 0) + watch_time_increment,
           last_event_at: now,
           is_background: is_background || false
-        }).eq("id", watchData.id);
-      }
+        })
+        .eq("id", watchData.id);
     }
 
-    // On stop: count view if qualifies
+    // Count view on stop if qualifies
     if (event_type === "stop" && watchData) {
       const total_watch = (watchData.watch_time || 0) + watch_time_increment;
 
       if (!is_background && total_watch >= MIN_VIEW_WATCH_TIME && !watchData.counted_view) {
-        // Update content table
-        await supabase.from("content").update({
-          total_watch_time: supabase.raw("total_watch_time + ?", [total_watch]),
-          views_count: supabase.raw("views_count + 1")
-        }).eq("id", content_id);
+        // Update content in one call
+        await supabase
+          .from("content")
+          .update({
+            total_watch_time: supabase.raw("total_watch_time + ?", [total_watch]),
+            views_count: supabase.raw("views_count + 1")
+          })
+          .eq("id", content_id);
 
-        // Mark view as counted
-        await supabase.from("content_views").update({
-          counted_view: true
-        }).eq("id", watchData.id);
+        await supabase.from("content_views").update({ counted_view: true }).eq("id", watchData.id);
       }
     }
 
@@ -911,39 +933,46 @@ app.post("/content/watch", async (req, res) => {
 });
 
 // =======================
-// STALE WATCH CLEANUP CRON
+// Optimized STALE WATCH CLEANUP
 // =======================
-
-
 cron.schedule("* * * * *", async () => {
   try {
     const now = new Date();
     const stale_cutoff = new Date(now - STALE_THRESHOLD_MINUTES * 60 * 1000);
 
+    // Get all stale uncounted watches
     const { data: staleWatches } = await supabase
       .from("content_views")
-      .select("*")
+      .select("id, content_id, watch_time, is_background")
       .lt("last_event_at", stale_cutoff)
       .eq("counted_view", false);
 
     if (!staleWatches || staleWatches.length === 0) return;
 
-    for (const watch of staleWatches) {
-      const total_watch = watch.watch_time || 0;
-
-      if (!watch.is_background && total_watch >= MIN_VIEW_WATCH_TIME) {
-        // Count as valid view
-        await supabase.from("content").update({
-          total_watch_time: supabase.raw("total_watch_time + ?", [total_watch]),
-          views_count: supabase.raw("views_count + 1")
-        }).eq("id", watch.content_id);
+    // Batch update content stats
+    const contentUpdates = {};
+    staleWatches.forEach(watch => {
+      if (!watch.is_background && (watch.watch_time || 0) >= MIN_VIEW_WATCH_TIME) {
+        contentUpdates[watch.content_id] = contentUpdates[watch.content_id] || { watch: 0, views: 0 };
+        contentUpdates[watch.content_id].watch += watch.watch_time;
+        contentUpdates[watch.content_id].views += 1;
       }
+    });
 
-      // Mark as counted to prevent double-counting
-      await supabase.from("content_views").update({
-        counted_view: true
-      }).eq("id", watch.id);
+    // Apply batched updates
+    for (const [contentId, stats] of Object.entries(contentUpdates)) {
+      await supabase
+        .from("content")
+        .update({
+          total_watch_time: supabase.raw("total_watch_time + ?", [stats.watch]),
+          views_count: supabase.raw("views_count + ?", [stats.views])
+        })
+        .eq("id", contentId);
     }
+
+    // Mark all stale watches as counted
+    const ids = staleWatches.map(w => w.id);
+    await supabase.from("content_views").update({ counted_view: true }).in("id", ids);
 
     console.log(`✅ Processed ${staleWatches.length} stale watches at ${now}`);
   } catch (err) {
