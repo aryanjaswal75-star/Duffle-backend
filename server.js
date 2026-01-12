@@ -598,47 +598,69 @@ app.post("/resell/cancel", async (req, res) => {
 // Upload Content Endpoint
 // ===========================
 
-app.post('/upload-content', upload.single('file'), async (req, res) => {
-  try {
-    const file = req.file;
-    const { creator_id, title, description, category, file_type } = req.body;
+app.post(
+  "/upload-content",
+  requireAuth,
+  upload.single("file"),
+  async (req, res) => {
+    try {
+      const creator_id = req.user.id;
+      const { title, description, category } = req.body;
+      const file = req.file;
 
-    if (!file) return res.status(400).json({ success: false, error: 'No file uploaded' });
+      if (!file) {
+        return res.status(400).json({ success: false, error: "No file uploaded" });
+      }
 
-    // Generate unique path in Supabase storage
-    const timestamp = Date.now();
-    const filePath = `${creator_id}/${timestamp}_${file.originalname}`;
+      if (!title) {
+        return res.status(400).json({ success: false, error: "Title required" });
+      }
 
-    // Upload to Supabase Storage
-    const { data, error: uploadError } = await supabase.storage
-      .from('content') // your bucket name
-      .upload(filePath, file.buffer, { contentType: file.mimetype });
+      const filePath = `${creator_id}/${Date.now()}_${file.originalname}`;
 
-    if (uploadError) throw uploadError;
+      // Upload to storage
+      const { error: uploadError } = await supabase.storage
+        .from("content")
+        .upload(filePath, file.buffer, {
+          contentType: file.mimetype
+        });
 
-    // Get public URL
-    const { data: publicData } = supabase.storage.from('content').getPublicUrl(filePath);
+      if (uploadError) throw uploadError;
 
-    // Insert into content table
-    const { error: dbError } = await supabase.from('content').insert([
-      {
-        creator_id,
-        title,
-        description,
-        category,
-        file_type: file_type || 'video',
-        content_url: publicData.publicUrl,
-      },
-    ]);
+      const { data: publicUrl } = supabase.storage
+        .from("content")
+        .getPublicUrl(filePath);
 
-    if (dbError) throw dbError;
+      // Insert into DB (service role → RLS bypass)
+      const { data, error } = await supabase
+        .from("content")
+        .insert({
+          creator_id,
+          title,
+          description,
+          category,
+          content_url: publicUrl.publicUrl
+        })
+        .select()
+        .single();
 
-    res.json({ success: true, url: publicData.publicUrl });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, error: 'Server error', details: err.message });
+      if (error) throw error;
+
+      res.json({
+        success: true,
+        content: data
+      });
+
+    } catch (err) {
+      console.error("❌ upload-content error:", err);
+      res.status(500).json({
+        success: false,
+        error: "Server error",
+        details: err.message
+      });
+    }
   }
-});
+);
 
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
