@@ -624,6 +624,10 @@ app.get("/content/feed/images", async (req, res) => {
 // ===========================
 // Upload Content Endpoint
 // ===========================
+app.post("/upload-content/init", requireAuth, (req, res) => {
+  const upload_id = uuidv4();
+  res.json({ success: true, upload_id });
+});
 
 
 // -------------------- /upload-content --------------------
