@@ -599,30 +599,39 @@ app.post("/resell/cancel", async (req, res) => {
 // ===========================
 
 app.post(
-  "/upload-content",
+  "/content/upload",
   requireAuth,
   upload.single("file"),
   async (req, res) => {
     try {
       const creator_id = req.user.id;
-      const { title, description, category } = req.body;
+      const { title, description, category, file_type } = req.body;
       const file = req.file;
 
-      if (!file) {
-        return res.status(400).json({ success: false, error: "No file uploaded" });
+      if (!file) throw new Error("File is required");
+      if (!title) throw new Error("Title is required");
+      if (!["video", "image"].includes(file_type)) {
+        throw new Error("Invalid file_type");
       }
 
-      if (!title) {
-        return res.status(400).json({ success: false, error: "Title required" });
+      // Validate mime
+      if (file_type === "video" && !file.mimetype.startsWith("video/")) {
+        throw new Error("Invalid video file");
       }
 
+      if (file_type === "image" && !file.mimetype.startsWith("image/")) {
+        throw new Error("Invalid image file");
+      }
+
+      // ✅ storage path FIX
       const filePath = `${creator_id}/${Date.now()}_${file.originalname}`;
 
-      // Upload to storage
+      // Upload to Supabase Storage
       const { error: uploadError } = await supabase.storage
         .from("content")
         .upload(filePath, file.buffer, {
-          contentType: file.mimetype
+          contentType: file.mimetype,
+          upsert: false
         });
 
       if (uploadError) throw uploadError;
@@ -631,7 +640,7 @@ app.post(
         .from("content")
         .getPublicUrl(filePath);
 
-      // Insert into DB (service role → RLS bypass)
+      // Insert content (creator_id MUST match auth.uid())
       const { data, error } = await supabase
         .from("content")
         .insert({
@@ -639,6 +648,7 @@ app.post(
           title,
           description,
           category,
+          file_type,
           content_url: publicUrl.publicUrl
         })
         .select()
@@ -652,15 +662,14 @@ app.post(
       });
 
     } catch (err) {
-      console.error("❌ upload-content error:", err);
-      res.status(500).json({
+      res.status(400).json({
         success: false,
-        error: "Server error",
-        details: err.message
+        error: err.message
       });
     }
   }
 );
+
 
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
