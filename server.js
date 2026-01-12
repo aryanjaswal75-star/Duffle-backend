@@ -1237,6 +1237,8 @@ app.get('/content/:id', async (req, res) => {
 
 // GET /content/trending
 // Returns top trending content based on views + total watch time
+// GET /content/trending
+// Returns top trending content based on views + total watch time
 app.get("/content/trending", async (req, res) => {
   try {
     // 1️⃣ Fetch all active content
@@ -1249,7 +1251,7 @@ app.get("/content/trending", async (req, res) => {
     if (!contentData || contentData.length === 0)
       return res.json({ success: true, content: [] });
 
-    // 2️⃣ Fetch all views for the content
+    // 2️⃣ Fetch all content views
     const { data: viewsData, error: viewsError } = await supabase
       .from("content_views")
       .select("*");
@@ -1269,28 +1271,30 @@ app.get("/content/trending", async (req, res) => {
       viewCountMap[content_id] = (viewCountMap[content_id] || 0) + 1;
     });
 
-    // 4️⃣ Compute a trending score (adjust weight as needed)
-    const VIEW_WEIGHT = 10;
-    const trendingScore: Record<string, number> = {};
-
-    Object.keys(watchTimeMap).forEach(content_id => {
-      const totalTime = watchTimeMap[content_id];
-      const totalViews = viewCountMap[content_id] || 0;
-      trendingScore[content_id] = totalTime + totalViews * VIEW_WEIGHT;
-    });
-
-    // 5️⃣ Sort content by trending score descending
-    const trendingContent = contentData
-      .filter(c => trendingScore[c.id])
-      .sort((a, b) => trendingScore[b.id] - trendingScore[a.id])
+    // 4️⃣ Map content with aggregated stats
+    const trending = contentData
+      .map(c => ({
+        id: c.id,
+        creator_id: c.creator_id,
+        title: c.title,
+        description: c.description,
+        content_url: c.content_url,
+        file_type: c.file_type,
+        created_at: c.created_at,
+        total_watch_time: watchTimeMap[c.id] || 0,
+        total_views: viewCountMap[c.id] || 0,
+        trending_score: (viewCountMap[c.id] || 0) + (watchTimeMap[c.id] || 0) // simple score
+      }))
+      .sort((a, b) => b.trending_score - a.trending_score)
       .slice(0, 20); // top 20 trending
 
-    res.json({ success: true, content: trendingContent });
-  } catch (err: any) {
+    res.json({ success: true, content: trending });
+  } catch (err) {
     console.error("❌ /content/trending error:", err);
-    res.status(400).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // GET ALL PAYOUTS (ADMIN)
