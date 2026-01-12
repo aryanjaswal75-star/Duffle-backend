@@ -609,6 +609,7 @@ app.get("/content/feed/images", async (req, res) => {
 // Upload Content Endpoint
 // ===========================
 
+
 app.post(
   "/upload-content",
   requireAuth,
@@ -621,21 +622,37 @@ app.post(
 
       if (!file) throw new Error("File is required");
       if (!title) throw new Error("Title is required");
-      if (!["video", "image"].includes(file_type))
+
+      // ✅ Validate file_type
+      if (!["video", "image"].includes(file_type)) {
         throw new Error("Invalid file_type");
+      }
+
+      // ✅ Validate MIME
+      if (file_type === "video" && !file.mimetype.startsWith("video/")) {
+        throw new Error("Please upload a valid video");
+      }
+
+      if (file_type === "image" && !file.mimetype.startsWith("image/")) {
+        throw new Error("Please upload a valid image");
+      }
 
       const filePath = `${creator_id}/${Date.now()}_${file.originalname}`;
 
-      await supabase.storage
+      // Upload to Supabase Storage
+      const { error: uploadError } = await supabase.storage
         .from("content")
         .upload(filePath, file.buffer, {
           contentType: file.mimetype
         });
 
+      if (uploadError) throw uploadError;
+
       const { data: publicUrl } = supabase.storage
         .from("content")
         .getPublicUrl(filePath);
 
+      // Insert content record
       const { data, error } = await supabase
         .from("content")
         .insert({
@@ -643,7 +660,7 @@ app.post(
           title,
           description,
           category,
-          file_type,
+          file_type, // ✅ CORRECT COLUMN
           content_url: publicUrl.publicUrl
         })
         .select()
@@ -652,8 +669,12 @@ app.post(
       if (error) throw error;
 
       res.json({ success: true, content: data });
+
     } catch (err) {
-      res.status(400).json({ success: false, error: err.message });
+      res.status(400).json({
+        success: false,
+        error: err.message
+      });
     }
   }
 );
