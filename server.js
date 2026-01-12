@@ -649,7 +649,7 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
   }
 });
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
-  const supabase = req.supabase; // ✅ user-authenticated Supabase client
+  const supabase = req.supabase; // user-authenticated client
   const creator_id = req.user.id; // must match auth.uid()
   const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
 
@@ -723,11 +723,11 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
         const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(finalFileName);
 
-        // ✅ Insert into content table (RLS-compliant)
+        // Insert into content table (RLS-compliant)
         const { data: contentData, error: insertError } = await supabase
           .from("content")
           .insert({
-            creator_id, // must match auth.uid()
+            creator_id,
             title,
             description,
             category: finalCategory,
@@ -796,6 +796,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 app.get("/upload-progress", requireAuth, async (req, res) => {
   const { upload_id } = req.query;
