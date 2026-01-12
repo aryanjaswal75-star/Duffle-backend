@@ -823,10 +823,14 @@ cron.schedule("0 * * * *", async () => {
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
+const MIN_PING_INTERVAL = 15; // seconds
+const MIN_VIEW_WATCH_TIME = 15; // seconds
+
 app.post("/content/watch", async (req, res) => {
   try {
-    const { content_id, viewer_id, event_type } = req.body;
+    const { content_id, viewer_id, event_type, is_background } = req.body;
 
+    // Validate request
     if (!content_id || !viewer_id || !["start", "ping", "stop"].includes(event_type)) {
       return res.status(400).json({ success: false, error: "Invalid payload" });
     }
@@ -846,12 +850,13 @@ app.post("/content/watch", async (req, res) => {
 
     let watch_time_increment = 0;
 
+    // New watch record on start
     if (!watchData && event_type === "start") {
-      // Create new watch record
       await supabase.from("content_views").insert({
         content_id,
         viewer_id,
         watch_time: 0,
+        is_background: is_background || false,
         last_event_at: now
       });
       return res.json({ success: true });
@@ -859,43 +864,32 @@ app.post("/content/watch", async (req, res) => {
 
     if (watchData) {
       const last_event_at = new Date(watchData.last_event_at || now);
-      watch_time_increment = Math.max(0, (now - last_event_at) / 1000); // seconds
+      const seconds_since_last = (now - last_event_at) / 1000;
 
-      // Update viewer's watch time and last event
-      await supabase.from("content_views").update({
-        watch_time: (watchData.watch_time || 0) + watch_time_increment,
-        last_event_at: now
-      }).eq("id", watchData.id);
+      // Only increment if minimum ping interval passed
+      if (seconds_since_last >= MIN_PING_INTERVAL) {
+        watch_time_increment = seconds_since_last;
+
+        // Update watch time
+        await supabase.from("content_views").update({
+          watch_time: (watchData.watch_time || 0) + watch_time_increment,
+          last_event_at: now,
+          is_background: is_background || false
+        }).eq("id", watchData.id);
+      }
     }
 
-    // Only on stop event: record aggregated watch time and handle payouts
-    if (event_type === "stop" && watch_time_increment > 0) {
-      // Call DB function to update total watch time & views_count
-      await supabase.rpc("record_watch_time", {
-        p_content_id: content_id,
-        p_viewer_id: viewer_id,
-        p_watch_time: watch_time_increment
-      });
+    // On stop: record aggregated watch time & count view if >= MIN_VIEW_WATCH_TIME
+    if (event_type === "stop" && watchData) {
+      const total_watch = (watchData.watch_time || 0) + watch_time_increment;
 
-      // Optional: handle payouts
-      const { data: contentData } = await supabase
-        .from("content")
-        .select("creator_id, ad_revenue, total_watch_time")
-        .eq("id", content_id)
-        .maybeSingle();
-
-      if (contentData && contentData.total_watch_time > 0) {
-        const userWatchTime = watch_time_increment;
-        const totalWatchTime = parseFloat(contentData.total_watch_time) + userWatchTime;
-        const adRevenueTotal = parseFloat(contentData.ad_revenue) || 1;
-
-        const creatorRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.6;
-        const viewerRevenue = (userWatchTime / totalWatchTime) * adRevenueTotal * 0.1;
-
-        await supabase.from("seller_payouts").insert([
-          { seller_id: contentData.creator_id, amount: creatorRevenue, status: "initiated", source: "ad", related_user_id: viewer_id },
-          { seller_id: viewer_id, amount: viewerRevenue, status: "initiated", source: "ad", related_user_id: contentData.creator_id }
-        ]);
+      if (!is_background && total_watch >= MIN_VIEW_WATCH_TIME) {
+        await supabase.rpc("record_watch_time", {
+          p_content_id: content_id,
+          p_viewer_id: viewer_id,
+          p_watch_increment: total_watch,
+          p_is_background: false
+        });
       }
     }
 
@@ -903,9 +897,10 @@ app.post("/content/watch", async (req, res) => {
 
   } catch (err) {
     console.error(`❌ /content/watch error | content_id: ${req.body.content_id} viewer_id: ${req.body.viewer_id}`, err);
-    return res.status(500).json({ success: false });
+    return res.status(500).json({ success: false, error: "Server error" });
   }
 });
+
 
 
 
