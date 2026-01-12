@@ -617,33 +617,36 @@ app.post(
   async (req, res) => {
     try {
       const creator_id = req.user.id;
-      const { title, description, category, file_type } = req.body;
+      const { title, description, category } = req.body;
       const file = req.file;
 
       if (!file) throw new Error("File is required");
       if (!title) throw new Error("Title is required");
 
-      // ✅ Validate file_type
-      if (!["video", "image"].includes(file_type)) {
-        throw new Error("Invalid file_type");
-      }
+      /* =========================
+         AUTO DETECT FILE TYPE
+      ========================= */
+      let file_type = null;
 
-      // ✅ Validate MIME
-      if (file_type === "video" && !file.mimetype.startsWith("video/")) {
-        throw new Error("Please upload a valid video");
-      }
+      if (file.mimetype.startsWith("video/")) file_type = "video";
+      if (file.mimetype.startsWith("image/")) file_type = "image";
 
-      if (file_type === "image" && !file.mimetype.startsWith("image/")) {
-        throw new Error("Please upload a valid image");
-      }
+      if (!file_type) throw new Error("Unsupported file type");
 
-      const filePath = `${creator_id}/${Date.now()}_${file.originalname}`;
+      /* =========================
+         STORAGE PATH
+      ========================= */
+      const fileExt = file.originalname.split('.').pop();
+      const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
 
-      // Upload to Supabase Storage
+      /* =========================
+         UPLOAD TO SUPABASE STORAGE
+      ========================= */
       const { error: uploadError } = await supabase.storage
         .from("content")
         .upload(filePath, file.buffer, {
-          contentType: file.mimetype
+          contentType: file.mimetype,
+          upsert: false
         });
 
       if (uploadError) throw uploadError;
@@ -652,23 +655,29 @@ app.post(
         .from("content")
         .getPublicUrl(filePath);
 
-      // Insert content record
+      /* =========================
+         INSERT DB RECORD
+      ========================= */
       const { data, error } = await supabase
         .from("content")
         .insert({
           creator_id,
           title,
           description,
-          category,
-          file_type, // ✅ CORRECT COLUMN
-          content_url: publicUrl.publicUrl
+          category,              // reels | post | long
+          file_type,             // video | image
+          content_url: publicUrl.publicUrl,
+          created_at: new Date()
         })
         .select()
         .single();
 
       if (error) throw error;
 
-      res.json({ success: true, content: data });
+      res.json({
+        success: true,
+        content: data
+      });
 
     } catch (err) {
       res.status(400).json({
@@ -1047,6 +1056,41 @@ app.get('/content', async (req, res) => {
     if (error) throw error;
 
     res.json({ success: true, content: data });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+app.get("/content/feed", requireAuth, async (req, res) => {
+  try {
+    const { page = 1, limit = 10 } = req.query;
+    const offset = (page - 1) * limit;
+
+    const { data, error } = await supabase
+      .from("content")
+      .select(`
+        id,
+        creator_id,
+        title,
+        description,
+        content_url,
+        file_type,
+        views_count,
+        total_watch_time,
+        created_at
+      `)
+      .eq("is_active", true)
+      .order("views_count", { ascending: false })
+      .order("total_watch_time", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) throw error;
+
+    res.json({
+      success: true,
+      page: Number(page),
+      content: data
+    });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
