@@ -823,15 +823,18 @@ cron.schedule("0 * * * *", async () => {
 // =======================
 // WATCH CONTENT (auto watchtime + ad revenue only)
 // =======================
+// =======================
+// WATCH CONTENT (YouTube-style)
+// =======================
 const MIN_PING_INTERVAL = 15; // seconds
-const MAX_WATCH_PER_PING = 60; // seconds max counted per ping
-const MIN_VIEW_WATCH_TIME = 15; // seconds required to count as a view
+const MIN_VIEW_WATCH_TIME = 15; // seconds
+const MAX_WATCH_INCREMENT = 60; // seconds per ping
+const STALE_THRESHOLD_MINUTES = 5; // cron cleanup threshold
 
 app.post("/content/watch", async (req, res) => {
   try {
     const { content_id, viewer_id, event_type, is_background } = req.body;
 
-    // Validate request
     if (!content_id || !viewer_id || !["start", "ping", "stop"].includes(event_type)) {
       return res.status(400).json({ success: false, error: "Invalid payload" });
     }
@@ -851,14 +854,15 @@ app.post("/content/watch", async (req, res) => {
 
     let watch_time_increment = 0;
 
-    // 1️⃣ New watch record on start
+    // New watch record
     if (!watchData && event_type === "start") {
       await supabase.from("content_views").insert({
         content_id,
         viewer_id,
         watch_time: 0,
         is_background: is_background || false,
-        last_event_at: now
+        last_event_at: now,
+        counted_view: false
       });
       return res.json({ success: true });
     }
@@ -867,12 +871,12 @@ app.post("/content/watch", async (req, res) => {
       const last_event_at = new Date(watchData.last_event_at || now);
       const seconds_since_last = (now - last_event_at) / 1000;
 
-      // Only increment if minimum ping interval passed
+      // Increment only if minimum ping interval passed
       if (seconds_since_last >= MIN_PING_INTERVAL) {
-        // Limit max watch counted per ping
-        watch_time_increment = Math.min(seconds_since_last, MAX_WATCH_PER_PING);
+        // Max 60 seconds per ping to prevent cheating
+        watch_time_increment = Math.min(seconds_since_last, MAX_WATCH_INCREMENT);
 
-        // Update watch time
+        // Update watch_time
         await supabase.from("content_views").update({
           watch_time: (watchData.watch_time || 0) + watch_time_increment,
           last_event_at: now,
@@ -881,29 +885,69 @@ app.post("/content/watch", async (req, res) => {
       }
     }
 
-    // 2️⃣ On stop: finalize watch time & count view
+    // On stop: count view if qualifies
     if (event_type === "stop" && watchData) {
       const total_watch = (watchData.watch_time || 0) + watch_time_increment;
 
-      if (!is_background && total_watch >= MIN_VIEW_WATCH_TIME) {
-        // Increment total_watch_time & views_count in content table
+      if (!is_background && total_watch >= MIN_VIEW_WATCH_TIME && !watchData.counted_view) {
+        // Update content table
         await supabase.from("content").update({
           total_watch_time: supabase.raw("total_watch_time + ?", [total_watch]),
           views_count: supabase.raw("views_count + 1")
         }).eq("id", content_id);
 
-        // Optionally, mark that user completed a counted view
+        // Mark view as counted
         await supabase.from("content_views").update({
           counted_view: true
         }).eq("id", watchData.id);
       }
     }
 
-    return res.json({ success: true, watch_time_increment });
-
+    return res.json({ success: true });
   } catch (err) {
     console.error(`❌ /content/watch error | content_id: ${req.body.content_id} viewer_id: ${req.body.viewer_id}`, err);
     return res.status(500).json({ success: false, error: "Server error" });
+  }
+});
+
+// =======================
+// STALE WATCH CLEANUP CRON
+// =======================
+import cron from "node-cron";
+
+cron.schedule("* * * * *", async () => {
+  try {
+    const now = new Date();
+    const stale_cutoff = new Date(now - STALE_THRESHOLD_MINUTES * 60 * 1000);
+
+    const { data: staleWatches } = await supabase
+      .from("content_views")
+      .select("*")
+      .lt("last_event_at", stale_cutoff)
+      .eq("counted_view", false);
+
+    if (!staleWatches || staleWatches.length === 0) return;
+
+    for (const watch of staleWatches) {
+      const total_watch = watch.watch_time || 0;
+
+      if (!watch.is_background && total_watch >= MIN_VIEW_WATCH_TIME) {
+        // Count as valid view
+        await supabase.from("content").update({
+          total_watch_time: supabase.raw("total_watch_time + ?", [total_watch]),
+          views_count: supabase.raw("views_count + 1")
+        }).eq("id", watch.content_id);
+      }
+
+      // Mark as counted to prevent double-counting
+      await supabase.from("content_views").update({
+        counted_view: true
+      }).eq("id", watch.id);
+    }
+
+    console.log(`✅ Processed ${staleWatches.length} stale watches at ${now}`);
+  } catch (err) {
+    console.error("❌ Cron stale watch cleanup error", err);
   }
 });
 
