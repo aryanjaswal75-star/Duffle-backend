@@ -649,6 +649,7 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
   }
 });
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
+  const supabase = req.supabase;   // ✅ THIS IS THE FIX
   const creator_id = req.user.id; // MUST match auth.uid()
   const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
 
@@ -1233,57 +1234,59 @@ app.get('/content/:id', async (req, res) => {
 // =======================
 // GET TRENDING CONTENT
 // =======================
-app.get('/content/trending', async (req, res) => {
+
+// GET /content/trending
+// Returns top trending content based on views + total watch time
+app.get("/content/trending", async (req, res) => {
   try {
-    // 1️⃣ Fetch all content
+    // 1️⃣ Fetch all active content
     const { data: contentData, error: contentError } = await supabase
-      .from('content')
-      .select('*');
+      .from("content")
+      .select("*")
+      .eq("is_active", true);
 
     if (contentError) throw contentError;
-    if (!contentData || contentData.length === 0) return res.json({ success: true, content: [] });
+    if (!contentData || contentData.length === 0)
+      return res.json({ success: true, content: [] });
 
-    // 2️⃣ Fetch all content views
+    // 2️⃣ Fetch all views for the content
     const { data: viewsData, error: viewsError } = await supabase
-      .from('content_views')
-      .select('*');
+      .from("content_views")
+      .select("*");
 
     if (viewsError) throw viewsError;
 
-    // 3️⃣ Aggregate watch time per content safely
-    const watchTimeMap = {};
-    const viewCountMap = {};
+    // 3️⃣ Aggregate watch time and view count per content
+    const watchTimeMap: Record<string, number> = {};
+    const viewCountMap: Record<string, number> = {};
 
     viewsData.forEach(v => {
       const { content_id, watch_time } = v;
-
-      // ✅ Ignore invalid UUIDs
       if (!content_id || !uuidValidate(content_id)) return;
 
       const time = parseFloat(watch_time || 0);
-      if (!watchTimeMap[content_id]) watchTimeMap[content_id] = 0;
-      if (!viewCountMap[content_id]) viewCountMap[content_id] = 0;
-
-      watchTimeMap[content_id] += time;
-      viewCountMap[content_id] += 1;
+      watchTimeMap[content_id] = (watchTimeMap[content_id] || 0) + time;
+      viewCountMap[content_id] = (viewCountMap[content_id] || 0) + 1;
     });
 
-    // 4️⃣ Attach total watch time and total views to each content
-    const enrichedContent = contentData.map(c => ({
-      ...c,
-      total_watch_time: watchTimeMap[c.id] || 0,
-      total_views: viewCountMap[c.id] || 0
-    }));
+    // 4️⃣ Compute a trending score (adjust weight as needed)
+    const VIEW_WEIGHT = 10;
+    const trendingScore: Record<string, number> = {};
 
-    // 5️⃣ Sort by total_watch_time descending
-    enrichedContent.sort((a, b) => b.total_watch_time - a.total_watch_time);
+    Object.keys(watchTimeMap).forEach(content_id => {
+      const totalTime = watchTimeMap[content_id];
+      const totalViews = viewCountMap[content_id] || 0;
+      trendingScore[content_id] = totalTime + totalViews * VIEW_WEIGHT;
+    });
 
-    // 6️⃣ Return top 10 trending
-    const topTrending = enrichedContent.slice(0, 10);
+    // 5️⃣ Sort content by trending score descending
+    const trendingContent = contentData
+      .filter(c => trendingScore[c.id])
+      .sort((a, b) => trendingScore[b.id] - trendingScore[a.id])
+      .slice(0, 20); // top 20 trending
 
-    res.json({ success: true, content: topTrending });
-
-  } catch (err) {
+    res.json({ success: true, content: trendingContent });
+  } catch (err: any) {
     console.error("❌ /content/trending error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
