@@ -104,10 +104,11 @@ async function logAdminAction(actor, action, meta = {}) {
   }
 }
 
-/* =======================
-   MULTER SETUP
-======================= */
-const upload = multer({ storage: multer.memoryStorage() });
+// Multer setup for memory storage
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 200 * 1024 * 1024 }, // max 200MB per chunk
+});
 
 /* =======================
    HEALTH CHECK
@@ -612,45 +613,42 @@ app.get("/content/feed/images", async (req, res) => {
 
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
   try {
+    const creator_id = req.user.id;
     const {
       title,
       description,
       category,
-      file_type,
-      upload_id,     // for chunked uploads
-      chunk_index,   // for chunked uploads
-      total_chunks,  // for chunked uploads
-      file_name,     // original file name
+      upload_id,       // optional: for chunked upload
+      chunk_index,     // optional: for chunked upload
+      total_chunks,    // optional: for chunked upload
+      file_name,       // optional: original file name for chunks
     } = req.body;
 
-    const creator_id = req.user.id;
-    const file = req.file;
-
-    if (!file) throw new Error("File is required");
     if (!title) throw new Error("Title is required");
-    if (!["video", "image"].includes(file_type)) throw new Error("Invalid file_type");
+    if (!req.file) throw new Error("File is required");
 
-    // Validate MIME type
-    if (file_type === "video" && !file.mimetype.startsWith("video/")) {
-      throw new Error("Please upload a valid video file");
-    }
-    if (file_type === "image" && !file.mimetype.startsWith("image/")) {
-      throw new Error("Please upload a valid image file");
-    }
+    // --- Detect file type ---
+    let file_type = null;
+    if (req.file.mimetype.startsWith("video/")) file_type = "video";
+    if (req.file.mimetype.startsWith("image/")) file_type = "image";
+    if (!file_type) throw new Error("Unsupported file type");
 
-    // ---------- Small file (normal upload) ----------
-    if (!upload_id || !chunk_index || !total_chunks) {
-      // single upload
-      const filePath = `${creator_id}/${Date.now()}_${file.originalname}`;
+    // --- SMALL FILE (single upload) ---
+    if (!upload_id) {
+      const fileExt = req.file.originalname.split('.').pop();
+      const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
 
+      // Upload to Supabase
       const { error: uploadError } = await supabase.storage
         .from("content")
-        .upload(filePath, file.buffer, { contentType: file.mimetype });
-
+        .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
       if (uploadError) throw uploadError;
 
-      const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(filePath);
+      const { data: publicUrl } = supabase.storage
+        .from("content")
+        .getPublicUrl(filePath);
 
+      // Insert content record
       const { data, error } = await supabase
         .from("content")
         .insert({
@@ -660,62 +658,57 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
           category,
           file_type,
           content_url: publicUrl.publicUrl,
+          created_at: new Date(),
         })
         .select()
         .single();
-
       if (error) throw error;
 
       return res.json({ success: true, content: data });
     }
 
-    // ---------- Large file (chunked/resumable upload) ----------
-    const uploadDir = path.join("uploads", upload_id);
-    fs.mkdirSync(uploadDir, { recursive: true });
+    // --- LARGE FILE (chunked upload) ---
+    if (!chunk_index || !total_chunks || !file_name)
+      throw new Error("Chunk index, total chunks, and file_name are required for chunked uploads");
 
-    // save chunk
-    const chunkPath = path.join(uploadDir, `chunk_${chunk_index}`);
-    fs.writeFileSync(chunkPath, file.buffer);
+    const tempDir = path.join("uploads", upload_id);
+    fs.mkdirSync(tempDir, { recursive: true });
 
-    // check uploaded chunks
-    const uploadedChunks = fs.readdirSync(uploadDir).length;
+    // Save chunk
+    const chunkPath = path.join(tempDir, `chunk_${chunk_index}`);
+    fs.writeFileSync(chunkPath, req.file.buffer);
 
+    // Check if all chunks uploaded
+    const uploadedChunks = fs.readdirSync(tempDir).length;
     if (uploadedChunks < total_chunks) {
-      // still waiting for other chunks
-      return res.json({
-        success: true,
-        message: `Chunk ${chunk_index} uploaded`,
-        upload_id,
-        uploadedChunks,
-      });
+      return res.json({ success: true, message: `Chunk ${chunk_index} uploaded`, upload_id });
     }
 
-    // merge chunks
+    // Merge chunks
     const finalFileName = `${creator_id}/${Date.now()}_${file_name}`;
     const finalPath = path.join("uploads", finalFileName);
     const writeStream = fs.createWriteStream(finalPath);
-
     for (let i = 0; i < total_chunks; i++) {
-      const chunk = fs.readFileSync(path.join(uploadDir, `chunk_${i}`));
+      const chunk = fs.readFileSync(path.join(tempDir, `chunk_${i}`));
       writeStream.write(chunk);
     }
-
     writeStream.end();
     await new Promise((resolve) => writeStream.on("finish", resolve));
 
-    // upload merged file to Supabase
+    // Upload merged file to Supabase
     const buffer = fs.readFileSync(finalPath);
     const { error: uploadError } = await supabase.storage
       .from("content")
       .upload(finalFileName, buffer, {
         contentType: file_type === "video" ? "video/mp4" : "image/jpeg",
       });
-
     if (uploadError) throw uploadError;
 
-    const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(finalFileName);
+    const { data: publicUrl } = supabase.storage
+      .from("content")
+      .getPublicUrl(finalFileName);
 
-    // insert into content table
+    // Insert DB record
     const { data, error } = await supabase
       .from("content")
       .insert({
@@ -725,14 +718,14 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
         category,
         file_type,
         content_url: publicUrl.publicUrl,
+        created_at: new Date(),
       })
       .select()
       .single();
-
     if (error) throw error;
 
-    // cleanup
-    fs.rmSync(uploadDir, { recursive: true, force: true });
+    // Cleanup temp files
+    fs.rmSync(tempDir, { recursive: true, force: true });
     fs.unlinkSync(finalPath);
 
     res.json({ success: true, content: data });
