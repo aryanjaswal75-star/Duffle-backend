@@ -649,41 +649,43 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
   }
 });
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
-  const creator_id = req.user.id;
+  const creator_id = req.user.id; // MUST match auth.uid()
   const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
 
   if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
 
   try {
-    // Determine file type
     let file_type = req.file.mimetype.startsWith("video/") ? "video" : "image";
 
+    // ---------------- Chunked Upload ----------------
     if (upload_id && total_chunks !== undefined) {
-      // -------- Chunked Upload --------
-      const { data: uploadData, error } = await supabase
+      const { data: uploadData, error: fetchError } = await supabase
         .from("content_uploads")
         .select("*")
         .eq("upload_id", upload_id)
+        .eq("creator_id", creator_id) // ✅ enforce RLS
         .maybeSingle();
 
-      if (!uploadData) throw new Error("Upload session not found");
+      if (!uploadData) throw new Error("Upload session not found or access denied");
 
+      // Store chunk
       const chunkDir = path.join("uploads_temp", upload_id);
       await fs.promises.mkdir(chunkDir, { recursive: true });
-
       const chunkPath = path.join(chunkDir, `chunk_${chunk_index}`);
       await fs.promises.writeFile(chunkPath, req.file.buffer);
 
-      // Update uploaded_chunks atomically
+      // Update uploaded_chunks
       const updatedChunks = Array.from(new Set([...(uploadData.uploaded_chunks || []), parseInt(chunk_index)]));
-      await supabase
+      const { error: updateError } = await supabase
         .from("content_uploads")
         .update({ uploaded_chunks: updatedChunks, file_type })
-        .eq("upload_id", upload_id);
+        .eq("upload_id", upload_id)
+        .eq("creator_id", creator_id); // ✅ enforce RLS
+      if (updateError) throw updateError;
 
       const progress = Math.floor((updatedChunks.length / total_chunks) * 100);
 
-      // Merge if complete
+      // Merge all chunks if complete
       if (updatedChunks.length === parseInt(total_chunks)) {
         const finalFileName = `${creator_id}/${Date.now()}_${uploadData.file_name}`;
         const finalPath = path.join("uploads_temp", finalFileName);
@@ -704,17 +706,18 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
         // Upload to Supabase Storage
         const fileBuffer = await fs.promises.readFile(finalPath);
-        const { error: uploadError } = await supabase.storage
+        const { error: storageError } = await supabase.storage
           .from("content")
           .upload(finalFileName, fileBuffer, { contentType: req.file.mimetype });
-        if (uploadError) throw uploadError;
+        if (storageError) throw storageError;
 
         const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(finalFileName);
 
-        const { data: contentData } = await supabase
+        // Insert into content table (RLS-compliant)
+        const { data: contentData, error: insertError } = await supabase
           .from("content")
           .insert({
-            creator_id,
+            creator_id, // ✅ must match auth.uid()
             title,
             description,
             category: finalCategory,
@@ -724,9 +727,15 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
           })
           .select()
           .single();
+        if (insertError) throw insertError;
 
         // Mark upload complete & cleanup
-        await supabase.from("content_uploads").update({ status: "completed" }).eq("upload_id", upload_id);
+        await supabase
+          .from("content_uploads")
+          .update({ status: "completed" })
+          .eq("upload_id", upload_id)
+          .eq("creator_id", creator_id); // ✅ enforce RLS
+
         await fs.promises.rm(chunkDir, { recursive: true, force: true });
         await fs.promises.unlink(finalPath);
 
@@ -736,7 +745,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       return res.json({ success: true, upload_id, progress, message: `Chunk ${chunk_index} uploaded` });
     }
 
-    // -------- Single Upload --------
+    // ---------------- Single Upload ----------------
     const fileExt = req.file.originalname.split(".").pop();
     const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
 
@@ -749,17 +758,17 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       await fs.promises.unlink(tempPath);
     }
 
-    const { error: uploadError } = await supabase.storage
+    const { error: storageError } = await supabase.storage
       .from("content")
       .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
-    if (uploadError) throw uploadError;
+    if (storageError) throw storageError;
 
     const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(filePath);
 
-    const { data: contentData } = await supabase
+    const { data: contentData, error: insertError } = await supabase
       .from("content")
       .insert({
-        creator_id,
+        creator_id, // ✅ must match auth.uid()
         title,
         description,
         category: finalCategory,
@@ -769,6 +778,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       })
       .select()
       .single();
+    if (insertError) throw insertError;
 
     res.json({ success: true, content: contentData, progress: 100 });
 
@@ -777,6 +787,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 app.get("/upload-progress", requireAuth, async (req, res) => {
   const { upload_id } = req.query;
   if (!upload_id) return res.status(400).json({ success: false, error: "upload_id required" });
