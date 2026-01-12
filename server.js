@@ -882,7 +882,7 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     if (error) throw error;
 
     res.json({ success: true, message: "Watch time recorded" });
-  } catch (err: any) {
+  } catch (err) {
     console.error(err);
     res.status(500).json({ success: false, error: err.message });
   }
