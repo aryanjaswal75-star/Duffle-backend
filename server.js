@@ -11,6 +11,9 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import ffmpeg from "fluent-ffmpeg"; // for video duration
+import ffmpegPath from 'ffmpeg-static';
+
+ffmpeg.setFfmpegPath(ffmpegPath);
 import cron from "node-cron";
 
 
