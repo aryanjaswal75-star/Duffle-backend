@@ -877,33 +877,38 @@ app.post("/content/watch", async (req, res) => {
     if (!token) return res.status(401).json({ success: false, error: "Unauthorized" });
 
     const { data: userData, error: userError } = await supabase.auth.getUser(token);
-    if (userError || !userData.user) return res.status(401).json({ success: false, error: "Invalid token" });
+    if (userError || !userData.user) 
+      return res.status(401).json({ success: false, error: "Invalid token" });
 
     const viewer_id = userData.user.id;
-    const { content_id, event_type } = req.body;
+    const { content_id, event_type, start_time } = req.body; // optional start_time
     if (!content_id || !event_type) 
       return res.status(400).json({ success: false, error: "content_id and event_type required" });
 
     const is_background = event_type === "pause";
-    let watch_increment = 1; // default first-time view to 1 second
 
-    // 2️⃣ Check last event for this content
+    // 2️⃣ Calculate watch_increment
     const { data: lastEvent } = await supabase
       .from("content_views")
-      .select("last_event_at, watch_time, is_background, view_counted")
+      .select("last_event_at, is_background")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .maybeSingle();
 
+    const now = Date.now();
+    let watch_increment = 0;
+
     if (lastEvent) {
       const lastTime = new Date(lastEvent.last_event_at).getTime();
-      const now = Date.now();
       watch_increment = (now - lastTime) / 1000;
       if (lastEvent.is_background) watch_increment = 0;
-      if (watch_increment < 0) watch_increment = 0;
+    } else if (start_time) {
+      watch_increment = (now - new Date(start_time).getTime()) / 1000;
     }
 
-    // 3️⃣ Call RPC (increments watch time and views if >= 15s)
+    if (watch_increment < 0) watch_increment = 0;
+
+    // 3️⃣ Call your existing RPC
     const { error: watchError } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
@@ -912,14 +917,14 @@ app.post("/content/watch", async (req, res) => {
     });
     if (watchError) throw watchError;
 
-    // 4️⃣ Fetch updated content stats
+    // 4️⃣ Fetch content stats
     const { data: contentData } = await supabase
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
       .maybeSingle();
 
-    // 5️⃣ Fetch viewer stats for this content
+    // 5️⃣ Fetch viewer watch time for this content
     const { data: viewerContentData } = await supabase
       .from("content_views")
       .select("watch_time, view_counted")
@@ -938,16 +943,16 @@ app.post("/content/watch", async (req, res) => {
 
     const total_watch_time = allViews?.reduce((sum, row) => sum + (row.watch_time || 0), 0) || 0;
 
-    // 7️⃣ Return everything
+    // 7️⃣ Return
     res.json({
       success: true,
       event: event_type,
-      content: contentData, // updated views_count + total_watch_time + estimated_revenue
+      content: contentData,
       viewer: {
         id: viewer_id,
         watch_time_for_content,
         total_watch_time,
-        view_counted // true if this session pushed the view over 15s and counted
+        view_counted
       }
     });
 
