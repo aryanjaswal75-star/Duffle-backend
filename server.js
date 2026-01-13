@@ -865,28 +865,25 @@ cron.schedule("0 * * * *", async () => {
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 app.post("/content/watch", requireAuth, async (req, res) => {
+  const supabase = req.supabase;
+  const viewer_id = req.user.id;
 
-  try {
-    const { content_id, viewer_id, watch_increment, event_type, is_background } = req.body;
+  const {
+    content_id,
+    watch_increment,
+    is_background = false
+  } = req.body;
 
-    if (!content_id || !viewer_id || !watch_increment)
-      return res.status(400).json({ error: "Missing required fields" });
+  await supabase.rpc("watch_content_event", {
+    p_content_id: content_id,
+    p_viewer_id: viewer_id,
+    p_watch_increment: Number(watch_increment),
+    p_is_background: Boolean(is_background)
+  });
 
-    const { error } = await supabase.rpc("record_watch_time", {
-      p_content_id: content_id,
-      p_viewer_id: viewer_id,
-      p_watch_increment: watch_increment,
-      p_is_background: is_background || false,
-    });
-
-    if (error) throw error;
-
-    res.json({ success: true, message: "Watch time recorded" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, error: err.message });
-  }
+  res.json({ success: true });
 });
+
 
 app.get("/earnings/:user_id", async (req, res) => {
   try {
@@ -1250,52 +1247,44 @@ app.get('/content/:id', async (req, res) => {
 // Returns top trending content based on views + total watch time
 app.get("/content/trending", async (req, res) => {
   try {
-    // 1️⃣ Fetch all active content
     const { data: contentData, error: contentError } = await supabase
       .from("content")
-      .select("*")
+      .select("id, creator_id, title, description, content_url, file_type, created_at")
       .eq("is_active", true);
 
     if (contentError) throw contentError;
-    if (!contentData || contentData.length === 0)
-      return res.json({ success: true, content: [] });
 
-    // 2️⃣ Fetch all content views
     const { data: viewsData, error: viewsError } = await supabase
       .from("content_views")
-      .select("*");
+      .select("content_id, watch_time");
 
     if (viewsError) throw viewsError;
 
-    // 3️⃣ Aggregate watch time and view count per content
-    const watchTimeMap: Record<string, number> = {};
-    const viewCountMap: Record<string, number> = {};
+    const watchTimeMap = {};
+    const viewCountMap = {};
 
     viewsData.forEach(v => {
-      const { content_id, watch_time } = v;
-      if (!content_id || !uuidValidate(content_id)) return;
-
-      const time = parseFloat(watch_time || 0);
-      watchTimeMap[content_id] = (watchTimeMap[content_id] || 0) + time;
-      viewCountMap[content_id] = (viewCountMap[content_id] || 0) + 1;
+      watchTimeMap[v.content_id] = (watchTimeMap[v.content_id] || 0) + parseFloat(v.watch_time);
+      viewCountMap[v.content_id] = (viewCountMap[v.content_id] || 0) + 1;
     });
 
-    // 4️⃣ Map content with aggregated stats
     const trending = contentData
-      .map(c => ({
-        id: c.id,
-        creator_id: c.creator_id,
-        title: c.title,
-        description: c.description,
-        content_url: c.content_url,
-        file_type: c.file_type,
-        created_at: c.created_at,
-        total_watch_time: watchTimeMap[c.id] || 0,
-        total_views: viewCountMap[c.id] || 0,
-        trending_score: (viewCountMap[c.id] || 0) + (watchTimeMap[c.id] || 0) // simple score
-      }))
+      .map(c => {
+        const wt = watchTimeMap[c.id] || 0;
+        const vc = viewCountMap[c.id] || 0;
+
+        // Example weighting
+        const score = (vc * 2) + (wt * 0.5);
+
+        return {
+          ...c,
+          total_watch_time: wt,
+          total_views: vc,
+          trending_score: score
+        };
+      })
       .sort((a, b) => b.trending_score - a.trending_score)
-      .slice(0, 20); // top 20 trending
+      .slice(0, 20);
 
     res.json({ success: true, content: trending });
   } catch (err) {
