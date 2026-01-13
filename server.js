@@ -16,6 +16,8 @@ import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 import cron from "node-cron";
 
+const TMP_UPLOAD_DIR = path.resolve("tmp/uploads");
+mkdirp.sync(TMP_UPLOAD_DIR);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -620,6 +622,28 @@ app.get("/content/feed/images", async (req, res) => {
 
   res.json({ success: true, data });
 });
+// GET /upload-content/resume?upload_id=...
+app.get("/upload-content/resume", requireAuth, async (req, res) => {
+  try {
+    const { upload_id } = req.query;
+    if (!upload_id) return res.status(400).json({ success: false, error: "upload_id is required" });
+
+    const uploadDir = path.join(TMP_UPLOAD_DIR, upload_id);
+
+    let uploadedChunks = [];
+    if (fs.existsSync(uploadDir)) {
+      // List all chunk files and extract their indices
+      uploadedChunks = fs.readdirSync(uploadDir)
+        .map(file => parseInt(file.split("_")[1]))
+        .filter(i => !isNaN(i));
+    }
+
+    return res.json({ success: true, uploadedChunks });
+  } catch (err) {
+    console.error("❌ /upload-content/resume error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
 
 // ===========================
 // Upload Content Endpoint
@@ -649,64 +673,61 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
-  const supabase = req.supabase; // RLS-safe user client
-  const supabaseAdmin = createClient(
-    process.env.SUPABASE_URL,
-    process.env.SUPABASE_SERVICE_ROLE_KEY
-  );
-  const creator_id = req.user.id;
-
-  const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
-
-  if (!req.file) {
-    return res.status(400).json({ success: false, error: "File is required" });
-  }
-
   try {
+    if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
+
+    const creator_id = req.user.id;
+    const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
+
+    // RLS-safe client for the logged-in user
+    const supabase = createClient(process.env.SUPABASE_URL, req.user.access_token);
+
+    // Admin client for storage uploads
+    const supabaseAdmin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+
     const file_type = req.file.mimetype.startsWith("video/") ? "video" : "image";
 
-    /* =====================================================
-       CHUNKED UPLOAD (memory-based)
-    ===================================================== */
+    // -----------------------
+    // Chunked/Resumable Upload
+    // -----------------------
     if (upload_id && total_chunks !== undefined) {
-      // 1️⃣ Fetch existing upload session
-      const { data: uploadData, error } = await supabase
-        .from("content_uploads")
-        .select("*")
-        .eq("upload_id", upload_id)
-        .maybeSingle();
+      // Path to temporary folder for this upload
+      const uploadDir = path.join(TMP_UPLOAD_DIR, upload_id);
+      mkdirp.sync(uploadDir);
 
-      if (error || !uploadData) {
-        throw new Error("Upload session not found or access denied");
-      }
+      // Save chunk to tmp folder
+      const chunkPath = path.join(uploadDir, `chunk_${chunk_index}`);
+      fs.writeFileSync(chunkPath, req.file.buffer);
 
-      // 2️⃣ Merge current chunk into uploaded_chunks
-      const uploadedChunks = uploadData.uploaded_chunks || [];
-      uploadedChunks[chunk_index] = req.file.buffer; // store chunk in memory
+      // Get list of uploaded chunks
+      const uploadedChunksFiles = fs.readdirSync(uploadDir);
+      const uploadedChunksCount = uploadedChunksFiles.length;
 
-      await supabase
-        .from("content_uploads")
-        .update({ uploaded_chunks: uploadedChunks, file_type })
-        .eq("upload_id", upload_id);
+      // Update content_uploads table (track progress)
+      await supabase.from("content_uploads")
+        .upsert({
+          upload_id,
+          creator_id,
+          file_type,
+          file_name: req.file.originalname,
+          total_chunks: Number(total_chunks),
+          uploaded_chunks: uploadedChunksCount,
+          status: uploadedChunksCount === Number(total_chunks) ? "completed" : "in_progress"
+        }, { onConflict: "upload_id" });
 
-      const progress = Math.floor((uploadedChunks.filter(Boolean).length / Number(total_chunks)) * 100);
-
-      // 3️⃣ If all chunks uploaded → merge & upload
-      if (uploadedChunks.filter(Boolean).length === Number(total_chunks)) {
-        // Merge chunks in memory
-        const finalBuffer = Buffer.concat(uploadedChunks);
-
-        const finalFileName = `${creator_id}/${Date.now()}_${uploadData.file_name}`;
-
-        // Category logic
-        let finalCategory = clientCategory || "post";
-        if (file_type === "video") {
-          const duration = await getVideoDurationFromBuffer(finalBuffer);
-          finalCategory = duration <= 60 ? "reels" : "long";
+      // If all chunks uploaded, merge and upload to Supabase Storage
+      if (uploadedChunksCount === Number(total_chunks)) {
+        const buffers = [];
+        for (let i = 0; i < Number(total_chunks); i++) {
+          const chunkData = fs.readFileSync(path.join(uploadDir, `chunk_${i}`));
+          buffers.push(chunkData);
         }
+        const finalBuffer = Buffer.concat(buffers);
+        const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
 
-        // Upload directly to Supabase Storage
+        // Upload to Supabase storage
         const { error: storageError } = await supabaseAdmin.storage
           .from("content")
           .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
@@ -715,14 +736,14 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
         const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
-        // Insert into content table
+        // Insert final content record (RLS-safe)
         const { data: contentData, error: insertError } = await supabase
           .from("content")
           .insert({
             creator_id,
             title,
             description,
-            category: finalCategory,
+            category: clientCategory || "post",
             file_type,
             content_url: publicUrl.publicUrl,
             created_at: new Date()
@@ -732,27 +753,22 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
         if (insertError) throw insertError;
 
-        // Mark upload as completed
-        await supabase.from("content_uploads").update({ status: "completed" }).eq("upload_id", upload_id);
+        // Clean up temporary chunks
+        fs.rmSync(uploadDir, { recursive: true, force: true });
 
         return res.json({ success: true, content: contentData, progress: 100 });
       }
 
+      // Return progress for ongoing uploads
+      const progress = Math.floor((uploadedChunksCount / Number(total_chunks)) * 100);
       return res.json({ success: true, upload_id, progress, message: `Chunk ${chunk_index} uploaded` });
     }
 
-    /* =====================================================
-       SINGLE UPLOAD (unchanged)
-    ===================================================== */
+    // -----------------------
+    // Single Upload
+    // -----------------------
     const fileExt = req.file.originalname.split(".").pop();
     const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
-
-    let finalCategory = clientCategory || "post";
-
-    if (file_type === "video") {
-      const duration = await getVideoDurationFromBuffer(req.file.buffer);
-      finalCategory = duration <= 60 ? "reels" : "long";
-    }
 
     const { error: storageError } = await supabaseAdmin.storage
       .from("content")
@@ -768,7 +784,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
         creator_id,
         title,
         description,
-        category: finalCategory,
+        category: clientCategory || "post",
         file_type,
         content_url: publicUrl.publicUrl,
         created_at: new Date()
@@ -785,6 +801,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
@@ -1262,12 +1279,9 @@ app.get('/content/:id', async (req, res) => {
 // GET TRENDING CONTENT
 // =======================
 
-// GET /content/trending
-// Returns top trending content based on views + total watch time
-// GET /content/trending
-// Returns top trending content based on views + total watch time
 app.get("/content/trending", async (req, res) => {
   try {
+    // 1️⃣ Get all active content
     const { data: contentData, error: contentError } = await supabase
       .from("content")
       .select("id, creator_id, title, description, content_url, file_type, created_at")
@@ -1275,12 +1289,14 @@ app.get("/content/trending", async (req, res) => {
 
     if (contentError) throw contentError;
 
+    // 2️⃣ Get all content views
     const { data: viewsData, error: viewsError } = await supabase
       .from("content_views")
       .select("content_id, watch_time");
 
     if (viewsError) throw viewsError;
 
+    // 3️⃣ Aggregate watch time and view count
     const watchTimeMap = {};
     const viewCountMap = {};
 
@@ -1289,30 +1305,27 @@ app.get("/content/trending", async (req, res) => {
       viewCountMap[v.content_id] = (viewCountMap[v.content_id] || 0) + 1;
     });
 
+    // 4️⃣ Compute trending score
     const trending = contentData
       .map(c => {
         const wt = watchTimeMap[c.id] || 0;
         const vc = viewCountMap[c.id] || 0;
 
-        // Example weighting
-        const score = (vc * 2) + (wt * 0.5);
+        // Example scoring: weight views higher but also include watch time
+        const score = vc * 2 + wt * 0.1;
 
-        return {
-          ...c,
-          total_watch_time: wt,
-          total_views: vc,
-          trending_score: score
-        };
+        return { ...c, score, views: vc, total_watch_time: wt };
       })
-      .sort((a, b) => b.trending_score - a.trending_score)
-      .slice(0, 20);
+      .sort((a, b) => b.score - a.score) // descending
+      .slice(0, 20); // top 20 trending
 
-    res.json({ success: true, content: trending });
+    res.json({ success: true, trending });
   } catch (err) {
     console.error("❌ /content/trending error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 // =======================
