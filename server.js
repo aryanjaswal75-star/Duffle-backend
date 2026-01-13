@@ -867,6 +867,7 @@ cron.schedule("0 * * * *", async () => {
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 app.post("/content/watch", async (req, res) => {
   try {
+    // 1️⃣ Authenticate
     let token = null;
     if (req.headers.authorization?.startsWith("Bearer ")) {
       token = req.headers.authorization.replace("Bearer ", "");
@@ -880,11 +881,13 @@ app.post("/content/watch", async (req, res) => {
 
     const viewer_id = userData.user.id;
     const { content_id, event_type } = req.body;
-    if (!content_id || !event_type) return res.status(400).json({ success: false, error: "content_id and event_type required" });
+    if (!content_id || !event_type) 
+      return res.status(400).json({ success: false, error: "content_id and event_type required" });
 
     const is_background = event_type === "pause";
-    let watch_increment = 0;
+    let watch_increment = 1; // default first-time view to 1 second
 
+    // 2️⃣ Check last event for this content
     const { data: lastEvent } = await supabase
       .from("content_views")
       .select("last_event_at, watch_time, is_background, view_counted")
@@ -897,8 +900,10 @@ app.post("/content/watch", async (req, res) => {
       const now = Date.now();
       watch_increment = (now - lastTime) / 1000;
       if (lastEvent.is_background) watch_increment = 0;
+      if (watch_increment < 0) watch_increment = 0;
     }
 
+    // 3️⃣ Call RPC (increments watch time and views if >= 15s)
     const { error: watchError } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
@@ -907,19 +912,51 @@ app.post("/content/watch", async (req, res) => {
     });
     if (watchError) throw watchError;
 
-    const { data: contentData, error: contentError } = await supabase
+    // 4️⃣ Fetch updated content stats
+    const { data: contentData } = await supabase
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
       .maybeSingle();
-    if (contentError) throw contentError;
 
-    res.json({ success: true, event: event_type, content: contentData });
+    // 5️⃣ Fetch viewer stats for this content
+    const { data: viewerContentData } = await supabase
+      .from("content_views")
+      .select("watch_time, view_counted")
+      .eq("content_id", content_id)
+      .eq("viewer_id", viewer_id)
+      .maybeSingle();
+
+    const watch_time_for_content = viewerContentData?.watch_time || 0;
+    const view_counted = viewerContentData?.view_counted || false;
+
+    // 6️⃣ Fetch viewer total watch time across all content
+    const { data: allViews } = await supabase
+      .from("content_views")
+      .select("watch_time")
+      .eq("viewer_id", viewer_id);
+
+    const total_watch_time = allViews?.reduce((sum, row) => sum + (row.watch_time || 0), 0) || 0;
+
+    // 7️⃣ Return everything
+    res.json({
+      success: true,
+      event: event_type,
+      content: contentData, // updated views_count + total_watch_time + estimated_revenue
+      viewer: {
+        id: viewer_id,
+        watch_time_for_content,
+        total_watch_time,
+        view_counted // true if this session pushed the view over 15s and counted
+      }
+    });
+
   } catch (err) {
     console.error("❌ /content/watch error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 app.get("/earnings/:user_id", async (req, res) => {
   try {
