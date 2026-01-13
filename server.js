@@ -864,24 +864,53 @@ cron.schedule("0 * * * *", async () => {
 
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
+
 app.post("/content/watch", requireAuth, async (req, res) => {
-  const supabase = req.supabase;
-  const viewer_id = req.user.id;
+  try {
+    const supabase = req.supabase;
+    const viewer_id = req.user.id;
 
-  const {
-    content_id,
-    watch_increment,
-    is_background = false
-  } = req.body;
+    const {
+      content_id,
+      watch_increment,   // seconds since last ping
+      is_background = false
+    } = req.body;
 
-  await supabase.rpc("watch_content_event", {
-    p_content_id: content_id,
-    p_viewer_id: viewer_id,
-    p_watch_increment: Number(watch_increment),
-    p_is_background: Boolean(is_background)
-  });
+    // 🛑 Basic validation
+    if (!content_id || typeof watch_increment !== "number") {
+      return res.status(400).json({
+        success: false,
+        error: "content_id and watch_increment required"
+      });
+    }
 
-  res.json({ success: true });
+    // 🛡 Abuse protection (YouTube-like)
+    // Client should send 1–10 seconds increments
+    if (watch_increment <= 0 || watch_increment > 15) {
+      return res.json({ success: true }); // silently ignore
+    }
+
+    // 🚀 Call SQL (this does ALL heavy logic)
+    const { error } = await supabase.rpc("watch_content_event", {
+      p_content_id: content_id,
+      p_viewer_id: viewer_id,
+      p_watch_increment: watch_increment,
+      p_is_background: Boolean(is_background)
+    });
+
+    if (error) {
+      console.error("watch_content_event error:", error);
+      return res.status(500).json({
+        success: false,
+        error: "Failed to record watch"
+      });
+    }
+
+    res.json({ success: true });
+  } catch (err) {
+    console.error("watch endpoint error:", err);
+    res.status(500).json({ success: false });
+  }
 });
 
 
