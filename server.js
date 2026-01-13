@@ -874,8 +874,8 @@ cron.schedule("0 * * * *", async () => {
 
 
 
+// Watch content endpoint
 app.post("/content/watch", requireAuth, async (req, res) => {
-  const supabase = req.supabase;
   const viewer_id = req.user.id;
   const { content_id, event_type } = req.body;
 
@@ -907,7 +907,7 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     if (event_type === "pause") is_background = true;
     if (event_type === "start" || event_type === "stop") is_background = false;
 
-    // Record watch time
+    // Record watch time via RPC
     const { error: watchError } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
@@ -951,6 +951,8 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
+
+export default app;
 
 
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
