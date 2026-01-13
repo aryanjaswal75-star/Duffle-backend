@@ -875,8 +875,6 @@ cron.schedule("0 * * * *", async () => {
 });
 
 
-
-
 app.post("/content/watch", async (req, res) => {
   try {
     // ✅ Accept token from header OR body
@@ -890,7 +888,7 @@ app.post("/content/watch", async (req, res) => {
     if (!token)
       return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
 
-    // Validate token with Supabase anon client
+    // Validate token
     const { data, error } = await supabaseAnon.auth.getUser(token);
     if (error || !data?.user)
       return res.status(401).json({ success: false, error: "Invalid token" });
@@ -946,7 +944,7 @@ app.post("/content/watch", async (req, res) => {
       .select("watch_time")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
-      .single();
+      .maybeSingle(); // <-- changed here
     if (viewerError) throw viewerError;
 
     // ✅ Fetch total watch time of user across all videos
@@ -954,7 +952,7 @@ app.post("/content/watch", async (req, res) => {
       .from("content_views")
       .select("SUM(watch_time) as total_watch_time")
       .eq("viewer_id", viewer_id)
-      .single();
+      .maybeSingle(); // <-- changed here
     if (totalUserError) throw totalUserError;
 
     return res.json({
@@ -966,8 +964,8 @@ app.post("/content/watch", async (req, res) => {
         estimated_revenue: contentData.estimated_revenue
       },
       viewer: {
-        watch_time_for_this_video: viewerData.watch_time,
-        total_watch_time_all_videos: totalUserWatchData.total_watch_time || 0
+        watch_time_for_this_video: viewerData?.watch_time || 0,
+        total_watch_time_all_videos: totalUserWatchData?.total_watch_time || 0
       }
     });
 
@@ -976,6 +974,8 @@ app.post("/content/watch", async (req, res) => {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
+
+
 
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 
@@ -1337,50 +1337,22 @@ app.get('/content/:id', async (req, res) => {
 
 app.get("/content/trending", async (req, res) => {
   try {
-    // 1️⃣ Get all active content
-    const { data: contentData, error: contentError } = await supabase
+    const { data, error } = await supabase
       .from("content")
-      .select("id, creator_id, title, description, content_url, file_type, created_at")
-      .eq("is_active", true);
+      .select("id, title, total_watch_time, views_count, thumbnail_url, estimated_revenue")
+      .eq("is_active", true)             // only active videos
+      .order("total_watch_time", { ascending: false })  // highest watch time first
+      .limit(20);                         // optional, top 20
 
-    if (contentError) throw contentError;
+    if (error) throw error;
 
-    // 2️⃣ Get all content views
-    const { data: viewsData, error: viewsError } = await supabase
-      .from("content_views")
-      .select("content_id, watch_time");
-
-    if (viewsError) throw viewsError;
-
-    // 3️⃣ Aggregate watch time and view count
-    const watchTimeMap = {};
-    const viewCountMap = {};
-
-    viewsData.forEach(v => {
-      watchTimeMap[v.content_id] = (watchTimeMap[v.content_id] || 0) + parseFloat(v.watch_time);
-      viewCountMap[v.content_id] = (viewCountMap[v.content_id] || 0) + 1;
-    });
-
-    // 4️⃣ Compute trending score
-    const trending = contentData
-      .map(c => {
-        const wt = watchTimeMap[c.id] || 0;
-        const vc = viewCountMap[c.id] || 0;
-
-        // Example scoring: weight views higher but also include watch time
-        const score = vc * 2 + wt * 0.1;
-
-        return { ...c, score, views: vc, total_watch_time: wt };
-      })
-      .sort((a, b) => b.score - a.score) // descending
-      .slice(0, 20); // top 20 trending
-
-    res.json({ success: true, trending });
+    return res.json({ success: true, trending: data });
   } catch (err) {
-    console.error("❌ /content/trending error:", err);
-    res.status(400).json({ success: false, error: err.message });
+    console.error(err);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
+
 
 
 
