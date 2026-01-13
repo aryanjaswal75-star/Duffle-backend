@@ -970,7 +970,8 @@ app.post("/content/watch", async (req, res) => {
       },
       viewer: {
         watch_time_for_this_video: viewerData?.watch_time || 0,
-        total_watch_time_all_videos: totalUserWatchData?.total_watch_time || 0
+        total_watch_time_all_videos: totalUserWatchTime
+
       }
     });
 
@@ -1303,6 +1304,30 @@ app.get("/content/feed", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+// =======================
+// GET TRENDING CONTENT
+// =======================
+// =======================
+// GET TRENDING CONTENT
+// =======================
+
+app.get("/content/trending", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("content")
+      .select("id, title, total_watch_time, views_count, thumbnail_url, estimated_revenue")
+      .eq("is_active", true)             // only active videos
+      .order("total_watch_time", { ascending: false })  // highest watch time first
+      .limit(20);                         // optional, top 20
+
+    if (error) throw error;
+
+    return res.json({ success: true, trending: data });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // =======================
 // GET SINGLE CONTENT BY ID
@@ -1332,30 +1357,6 @@ app.get('/content/:id', async (req, res) => {
     res.json({ success: true, content: data, total_watch_time: totalWatchTime, total_views: viewsData.length });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
-  }
-});
-// =======================
-// GET TRENDING CONTENT
-// =======================
-// =======================
-// GET TRENDING CONTENT
-// =======================
-
-app.get("/content/trending", async (req, res) => {
-  try {
-    const { data, error } = await supabase
-      .from("content")
-      .select("id, title, total_watch_time, views_count, thumbnail_url, estimated_revenue")
-      .eq("is_active", true)             // only active videos
-      .order("total_watch_time", { ascending: false })  // highest watch time first
-      .limit(20);                         // optional, top 20
-
-    if (error) throw error;
-
-    return res.json({ success: true, trending: data });
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ success: false, error: err.message });
   }
 });
 
