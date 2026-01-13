@@ -872,6 +872,10 @@ cron.schedule("0 * * * *", async () => {
   }
 });
 
+
+
+// POST /content/watch
+// server.js or content routes
 app.post("/content/watch", requireAuth, async (req, res) => {
   const supabase = req.supabase;
   const viewer_id = req.user.id;
@@ -882,13 +886,14 @@ app.post("/content/watch", requireAuth, async (req, res) => {
   }
 
   try {
-    // Fetch last watch event for this user
+    // 1️⃣ Fetch last watch record
     const { data: lastEvent } = await supabase
       .from("content_views")
       .select("last_event_at, watch_time, is_background, view_counted")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
-      .single();
+      .single()
+      .catch(() => ({ data: null }));
 
     let watch_increment = 0;
     let is_background = false;
@@ -898,15 +903,15 @@ app.post("/content/watch", requireAuth, async (req, res) => {
       const now = Date.now();
       watch_increment = (now - lastTime) / 1000; // seconds since last event
 
-      // If last event was background, ignore increment
+      // Ignore if last event was background
       if (lastEvent.is_background) watch_increment = 0;
     }
 
-    // Determine background flag
+    // 2️⃣ Determine background flag
     if (event_type === "pause") is_background = true;
     if (event_type === "start" || event_type === "stop") is_background = false;
 
-    // Record watch time using your RPC
+    // 3️⃣ Record watch time using RPC (atomic)
     const { error: watchError } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
@@ -915,14 +920,14 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     });
     if (watchError) throw watchError;
 
-    // Fetch updated content stats
+    // 4️⃣ Fetch updated content stats
     const { data: contentData } = await supabase
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
       .single();
 
-    // Fetch viewer watch time
+    // 5️⃣ Fetch viewer watch time
     const { data: viewerData } = await supabase
       .from("content_views")
       .select("watch_time")
@@ -948,9 +953,6 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
-
-
-// POST /content/watch
 
 
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
