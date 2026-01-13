@@ -875,17 +875,29 @@ cron.schedule("0 * * * *", async () => {
 });
 
 
-
-// Watch content endpoint
-app.post("/content/watch", requireAuth, async (req, res) => {
-  const viewer_id = req.user.id;
-  const { content_id, event_type } = req.body;
-
-  if (!content_id || !event_type) {
-    return res.status(400).json({ success: false, error: "content_id and event_type are required" });
-  }
-
+app.post("/content/watch", async (req, res) => {
   try {
+    // ✅ Accept token from header OR body
+    let token = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      token = req.headers.authorization.replace("Bearer ", "");
+    } else if (req.body.access_token) {
+      token = req.body.access_token;
+    }
+
+    if (!token) return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
+
+    // Validate token with Supabase anon client
+    const { data, error } = await supabaseAnon.auth.getUser(token);
+    if (error || !data?.user) return res.status(401).json({ success: false, error: "Invalid token" });
+
+    const viewer_id = data.user.id;
+    const { content_id, event_type } = req.body;
+
+    if (!content_id || !event_type) {
+      return res.status(400).json({ success: false, error: "content_id and event_type are required" });
+    }
+
     // Fetch last watch record
     const { data: lastEvent, error: lastEventError } = await supabase
       .from("content_views")
@@ -953,8 +965,6 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
-
-export default app;
 
 
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
