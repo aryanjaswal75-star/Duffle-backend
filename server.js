@@ -877,53 +877,113 @@ cron.schedule("0 * * * *", async () => {
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 
-app.post("/content/watch", requireAuth, async (req, res) => {
+app.post("/content/watch", async (req, res) => {
   try {
-    const supabase = req.supabase;
-    const viewer_id = req.user.id;
-
-    const {
-      content_id,
-      watch_increment,   // seconds since last ping
-      is_background = false
-    } = req.body;
-
-    // 🛑 Basic validation
-    if (!content_id || typeof watch_increment !== "number") {
-      return res.status(400).json({
-        success: false,
-        error: "content_id and watch_increment required"
-      });
+    // ✅ Accept token from header OR body
+    let token = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      token = req.headers.authorization.replace("Bearer ", "");
+    } else if (req.body.access_token) {
+      token = req.body.access_token;
     }
 
-    // 🛡 Abuse protection (YouTube-like)
-    // Client should send 1–10 seconds increments
-    if (watch_increment <= 0 || watch_increment > 15) {
-      return res.json({ success: true }); // silently ignore
+    if (!token)
+      return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
+
+    // Validate token
+    const { data: authData, error: authError } = await supabaseAnon.auth.getUser(token);
+    if (authError || !authData?.user)
+      return res.status(401).json({ success: false, error: "Invalid token" });
+
+    const viewer_id = authData.user.id;
+    const { content_id, event_type } = req.body;
+
+    if (!content_id || !event_type)
+      return res.status(400).json({ success: false, error: "content_id and event_type are required" });
+
+    // 1️⃣ Fetch last watch record to calculate increment
+    const { data: lastEvent } = await supabase
+      .from("content_views")
+      .select("last_event_at, is_background")
+      .eq("content_id", content_id)
+      .eq("viewer_id", viewer_id)
+      .maybeSingle();
+
+    let watch_increment = 0;
+    let is_background = false;
+
+    const now = Date.now();
+
+    if (lastEvent) {
+      const lastTime = new Date(lastEvent.last_event_at).getTime();
+      watch_increment = (now - lastTime) / 1000; // seconds since last event
+
+      // If last event was background, don’t count increment
+      if (lastEvent.is_background) watch_increment = 0;
     }
 
-    // 🚀 Call SQL (this does ALL heavy logic)
-    const { error } = await supabase.rpc("watch_content_event", {
+    // Determine new state
+    if (event_type === "pause") is_background = true;
+    if (event_type === "start" || event_type === "stop") is_background = false;
+
+    // Limit max increment per ping to prevent abuse
+    if (watch_increment > 60) watch_increment = 60;
+
+    // 2️⃣ Record watch time via RPC (SECURITY DEFINER)
+    const { error: watchError } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
       p_watch_increment: watch_increment,
-      p_is_background: Boolean(is_background)
+      p_is_background: is_background
+    });
+    if (watchError) throw watchError;
+
+    // 3️⃣ Fetch updated content stats
+    const { data: contentData, error: contentError } = await supabase
+      .from("content")
+      .select("views_count, total_watch_time, estimated_revenue")
+      .eq("id", content_id)
+      .single();
+    if (contentError) throw contentError;
+
+    // 4️⃣ Fetch viewer watch time for this content
+    const { data: viewerData, error: viewerError } = await supabase
+      .from("content_views")
+      .select("watch_time")
+      .eq("content_id", content_id)
+      .eq("viewer_id", viewer_id)
+      .maybeSingle();
+    if (viewerError) throw viewerError;
+
+    // 5️⃣ Total watch time across all videos
+    const { data: userViews, error: totalUserError } = await supabase
+      .from("content_views")
+      .select("watch_time")
+      .eq("viewer_id", viewer_id);
+    if (totalUserError) throw totalUserError;
+
+    const totalUserWatchTime = userViews.reduce((sum, row) => sum + Number(row.watch_time || 0), 0);
+
+    return res.json({
+      success: true,
+      event: event_type,
+      content: {
+        views_count: contentData.views_count,
+        total_watch_time: contentData.total_watch_time,
+        estimated_revenue: contentData.estimated_revenue
+      },
+      viewer: {
+        watch_time_for_this_video: viewerData?.watch_time || 0,
+        total_watch_time_all_videos: totalUserWatchTime
+      }
     });
 
-    if (error) {
-      console.error("watch_content_event error:", error);
-      return res.status(500).json({
-        success: false,
-        error: "Failed to record watch"
-      });
-    }
-
-    res.json({ success: true });
   } catch (err) {
-    console.error("watch endpoint error:", err);
-    res.status(500).json({ success: false });
+    console.error(err);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
+
 
 
 app.get("/earnings/:user_id", async (req, res) => {
