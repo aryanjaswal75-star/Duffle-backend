@@ -875,64 +875,71 @@ cron.schedule("0 * * * *", async () => {
 
 
 // POST /content/watch
-// body: { content_id, viewer_id, watch_increment, event_type, is_background }
-
-// server.js or routes/content.js
-
 app.post("/content/watch", requireAuth, async (req, res) => {
+  const supabase = req.supabase;
+  const viewer_id = req.user.id;
+  const { content_id, watch_increment, is_background = false, ad_revenue = 0 } = req.body;
+
+  if (!content_id || !watch_increment) {
+    return res.status(400).json({ success: false, error: "content_id and watch_increment are required" });
+  }
+
   try {
-    const supabase = req.supabase; // admin/service client
-    const viewer_id = req.user.id; // auth.uid()
-    const { content_id, watch_increment, is_background } = req.body;
-
-    if (!content_id) {
-      return res.status(400).json({ success: false, error: "content_id is required" });
-    }
-
-    if (!watch_increment || isNaN(watch_increment)) {
-      return res.status(400).json({ success: false, error: "watch_increment must be a number" });
-    }
-
-    // Call the PostgreSQL function to record watch
-    const { data, error } = await supabase.rpc("watch_content_event", {
+    // 1️⃣ Record watch time (atomic & concurrency safe)
+    const { error: watchError } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
       p_watch_increment: watch_increment,
-      p_is_background: is_background ?? false
+      p_is_background: is_background
     });
+    if (watchError) throw watchError;
 
-    if (error) {
-      console.error("Error recording watch event:", error);
-      return res.status(500).json({ success: false, error: error.message });
+    // 2️⃣ Distribute ad revenue if provided
+    if (ad_revenue > 0) {
+      const { error: revenueError } = await supabase.rpc("distribute_ad_revenue_incremental", {
+        p_content_id: content_id,
+        p_total_ad: ad_revenue
+      });
+      if (revenueError) throw revenueError;
     }
 
-    // Optional: fetch viewer's total watch time for this content
-    const { data: watchData, error: fetchError } = await supabase
+    // 3️⃣ Fetch updated content stats
+    const { data: contentData, error: contentError } = await supabase
+      .from("content")
+      .select("views_count, total_watch_time, estimated_revenue")
+      .eq("id", content_id)
+      .single();
+    if (contentError) throw contentError;
+
+    // 4️⃣ Fetch viewer-specific watch time
+    const { data: viewerData, error: viewerError } = await supabase
       .from("content_views")
-      .select("watch_time, view_counted")
+      .select("watch_time")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .single();
-
-    if (fetchError) {
-      console.error("Error fetching watch data:", fetchError);
-      return res.status(500).json({ success: false, error: fetchError.message });
-    }
+    if (viewerError) throw viewerError;
 
     return res.json({
       success: true,
-      content_id,
-      viewer_watch_time: watchData.watch_time,
-      view_counted: watchData.view_counted
+      content: {
+        views_count: contentData.views_count,
+        total_watch_time: contentData.total_watch_time,
+        estimated_revenue: contentData.estimated_revenue
+      },
+      viewer: {
+        watch_time: viewerData.watch_time
+      },
+      message: ad_revenue > 0 ? "Revenue distributed to creator and viewer" : "Watch time updated"
     });
 
   } catch (err) {
-    console.error("Unexpected error:", err);
+    console.error(err);
     return res.status(500).json({ success: false, error: err.message });
   }
 });
 
-
+// body: { content_id, viewer_id, watch_increment, event_type, is_background }
 
 app.get("/earnings/:user_id", async (req, res) => {
   try {
