@@ -874,26 +874,25 @@ cron.schedule("0 * * * *", async () => {
 
 
 
-// POST /content/watch
-// server.js or content routes
-
 app.post("/content/watch", requireAuth, async (req, res) => {
+  const supabase = req.supabase;
+  const viewer_id = req.user.id;
+  const { content_id, event_type } = req.body;
+
+  if (!content_id || !event_type) {
+    return res.status(400).json({ success: false, error: "content_id and event_type are required" });
+  }
+
   try {
-    const viewer_id = req.user.id;
-    const { content_id, event_type } = req.body;
-
-    if (!content_id || !event_type) {
-      return res.status(400).json({ success: false, error: "content_id and event_type are required" });
-    }
-
-    // 1️⃣ Fetch last watch record
-    const { data: lastEvent } = await supabase
+    // Fetch last watch record
+    const { data: lastEvent, error: lastEventError } = await supabase
       .from("content_views")
       .select("last_event_at, watch_time, is_background, view_counted")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
-      .single()
-      .catch(() => ({ data: null }));
+      .maybeSingle();
+
+    if (lastEventError) throw lastEventError;
 
     let watch_increment = 0;
     let is_background = false;
@@ -901,15 +900,14 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     if (lastEvent) {
       const lastTime = new Date(lastEvent.last_event_at).getTime();
       const now = Date.now();
-      watch_increment = (now - lastTime) / 1000; // seconds since last event
-      if (lastEvent.is_background) watch_increment = 0; // ignore background
+      watch_increment = (now - lastTime) / 1000; // seconds
+      if (lastEvent.is_background) watch_increment = 0;
     }
 
-    // 2️⃣ Map event_type to background
     if (event_type === "pause") is_background = true;
     if (event_type === "start" || event_type === "stop") is_background = false;
 
-    // 3️⃣ Call Supabase RPC to record watch time
+    // Record watch time
     const { error: watchError } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
@@ -918,26 +916,34 @@ app.post("/content/watch", requireAuth, async (req, res) => {
     });
     if (watchError) throw watchError;
 
-    // 4️⃣ Fetch updated content stats
-    const { data: contentData } = await supabase
+    // Fetch updated content stats
+    const { data: contentData, error: contentError } = await supabase
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
       .single();
+    if (contentError) throw contentError;
 
-    // 5️⃣ Fetch viewer-specific watch time
-    const { data: viewerData } = await supabase
+    // Fetch viewer watch time
+    const { data: viewerData, error: viewerError } = await supabase
       .from("content_views")
       .select("watch_time")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .single();
+    if (viewerError) throw viewerError;
 
     return res.json({
       success: true,
       event: event_type,
-      content: contentData,
-      viewer: viewerData
+      content: {
+        views_count: contentData.views_count,
+        total_watch_time: contentData.total_watch_time,
+        estimated_revenue: contentData.estimated_revenue
+      },
+      viewer: {
+        watch_time: viewerData.watch_time
+      }
     });
 
   } catch (err) {
