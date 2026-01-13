@@ -669,8 +669,12 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     chunk_index = chunk_index !== undefined ? Number(chunk_index) : undefined;
     total_chunks = total_chunks !== undefined ? Number(total_chunks) : undefined;
 
-    const supabase = createSupabaseUserClient(req.user.access_token);
-    const supabaseAdmin = createSupabaseAdminClient();
+    // Use anon client for user-scoped operations
+    const supabaseUser = supabaseAnon;
+      
+      // Use admin/service key for storage operations
+    const supabaseAdmin = supabase; // already created with SERVICE_KEY
+
 
     const file_type = req.file.mimetype.startsWith("video/") ? "video" : "image";
 
