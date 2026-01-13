@@ -16,8 +16,7 @@ import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 import cron from "node-cron";
 
-const TMP_UPLOAD_DIR = path.resolve("tmp/uploads");
-mkdirp.sync(TMP_UPLOAD_DIR);
+
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
