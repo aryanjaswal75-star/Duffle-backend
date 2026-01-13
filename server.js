@@ -795,11 +795,13 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     if (insertError) throw insertError;
 
     res.json({ success: true, content: contentData, progress: 100 });
+
   } catch (err) {
     console.error("❌ /upload-content error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 app.get("/upload-progress", requireAuth, async (req, res) => {
@@ -870,20 +872,12 @@ cron.schedule("0 * * * *", async () => {
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 
-// ===========================
-// POST /content/watch
-// ===========================
-// ===========================
-// WATCH CONTENT
-// ===========================
+
 app.post("/content/watch", async (req, res) => {
   try {
-    let token = null;
-    if (req.headers.authorization?.startsWith("Bearer ")) {
-      token = req.headers.authorization.replace("Bearer ", "");
-    } else if (req.body.access_token) {
-      token = req.body.access_token;
-    }
+    let token = req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.replace("Bearer ", "")
+      : req.body.access_token;
     if (!token) return res.status(401).json({ success: false, error: "Unauthorized" });
 
     const { data: userData, error: userError } = await supabaseAnon.auth.getUser(token);
@@ -897,9 +891,9 @@ app.post("/content/watch", async (req, res) => {
     let is_background = event_type === "pause";
 
     // Fetch last event
-    const { data: lastEvent } = await supabase
+    const { data: lastEvent } = await supabaseAdmin
       .from("content_views")
-      .select("last_event_at, watch_time, is_background, view_counted")
+      .select("last_event_at, watch_time, is_background")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .maybeSingle();
@@ -920,29 +914,24 @@ app.post("/content/watch", async (req, res) => {
     });
     if (watchError) throw watchError;
 
-    // Fetch updated content stats using admin (bypass RLS)
-    const { data: contentData, error: contentError } = await supabaseAdmin
+    // Fetch updated content stats
+    const { data: contentData } = await supabaseAdmin
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
       .single();
-    if (contentError) throw contentError;
 
-    // Fetch viewer watch time
-    const { data: viewerData, error: viewerError } = await supabaseAdmin
+    const { data: viewerData } = await supabaseAdmin
       .from("content_views")
       .select("watch_time")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .maybeSingle();
-    if (viewerError) throw viewerError;
 
-    // Total watch time across all videos
-    const { data: userViews, error: totalUserError } = await supabaseAdmin
+    const { data: userViews } = await supabaseAdmin
       .from("content_views")
       .select("watch_time")
       .eq("viewer_id", viewer_id);
-    if (totalUserError) throw totalUserError;
 
     const totalUserWatchTime = userViews.reduce((sum, row) => sum + Number(row.watch_time || 0), 0);
 
@@ -955,12 +944,12 @@ app.post("/content/watch", async (req, res) => {
         total_watch_time_all_videos: totalUserWatchTime
       }
     });
+
   } catch (err) {
     console.error("❌ /content/watch error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 app.get("/earnings/:user_id", async (req, res) => {
   try {
