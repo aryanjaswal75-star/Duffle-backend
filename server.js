@@ -875,6 +875,8 @@ cron.schedule("0 * * * *", async () => {
 });
 
 
+
+
 app.post("/content/watch", async (req, res) => {
   try {
     // ✅ Accept token from header OR body
@@ -885,11 +887,13 @@ app.post("/content/watch", async (req, res) => {
       token = req.body.access_token;
     }
 
-    if (!token) return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
+    if (!token)
+      return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
 
     // Validate token with Supabase anon client
     const { data, error } = await supabaseAnon.auth.getUser(token);
-    if (error || !data?.user) return res.status(401).json({ success: false, error: "Invalid token" });
+    if (error || !data?.user)
+      return res.status(401).json({ success: false, error: "Invalid token" });
 
     const viewer_id = data.user.id;
     const { content_id, event_type } = req.body;
@@ -899,14 +903,12 @@ app.post("/content/watch", async (req, res) => {
     }
 
     // Fetch last watch record
-    const { data: lastEvent, error: lastEventError } = await supabase
+    const { data: lastEvent } = await supabase
       .from("content_views")
       .select("last_event_at, watch_time, is_background, view_counted")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .maybeSingle();
-
-    if (lastEventError) throw lastEventError;
 
     let watch_increment = 0;
     let is_background = false;
@@ -938,7 +940,7 @@ app.post("/content/watch", async (req, res) => {
       .single();
     if (contentError) throw contentError;
 
-    // Fetch viewer watch time
+    // Fetch viewer watch time **for this content**
     const { data: viewerData, error: viewerError } = await supabase
       .from("content_views")
       .select("watch_time")
@@ -946,6 +948,14 @@ app.post("/content/watch", async (req, res) => {
       .eq("viewer_id", viewer_id)
       .single();
     if (viewerError) throw viewerError;
+
+    // ✅ Fetch total watch time of user across all videos
+    const { data: totalUserWatchData, error: totalUserError } = await supabase
+      .from("content_views")
+      .select("SUM(watch_time) as total_watch_time")
+      .eq("viewer_id", viewer_id)
+      .single();
+    if (totalUserError) throw totalUserError;
 
     return res.json({
       success: true,
@@ -956,7 +966,8 @@ app.post("/content/watch", async (req, res) => {
         estimated_revenue: contentData.estimated_revenue
       },
       viewer: {
-        watch_time: viewerData.watch_time
+        watch_time_for_this_video: viewerData.watch_time,
+        total_watch_time_all_videos: totalUserWatchData.total_watch_time || 0
       }
     });
 
@@ -965,7 +976,6 @@ app.post("/content/watch", async (req, res) => {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
-
 
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 
