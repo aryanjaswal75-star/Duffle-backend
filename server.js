@@ -78,20 +78,17 @@ const getVideoDuration = (filePath) =>
   });
 async function requireAuth(req, res, next) {
   try {
-    const token = req.headers.authorization?.replace("Bearer ", "").trim();
-    if (!token) return res.status(401).json({ success: false, error: "Unauthorized" });
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
 
-    let { data, error } = await supabaseAnon.auth.getUser(token);
+    const token = authHeader.replace("Bearer ", "");
+
+    // ✅ ALWAYS use anon client here
+    const { data, error } = await supabaseAnon.auth.getUser(token);
 
     if (error || !data?.user) {
-      const refreshToken = req.headers["x-refresh-token"];
-      if (refreshToken) {
-        const { data: refreshData, error: refreshError } = await supabaseAnon.auth.refreshSession({ refresh_token: refreshToken });
-        if (refreshError || !refreshData.session) return res.status(401).json({ success: false, error: "Token expired" });
-        req.user = refreshData.session.user;
-        req.new_access_token = refreshData.session.access_token;
-        return next();
-      }
       return res.status(401).json({ success: false, error: "Invalid token" });
     }
 
@@ -102,6 +99,7 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
+
 
 
 async function updatePassword(newPassword) {
