@@ -911,7 +911,7 @@ app.post("/content/watch", async (req, res) => {
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
-      .single();
+      .maybeSingle();
     if (contentError) throw contentError;
 
     res.json({ success: true, event: event_type, content: contentData });
