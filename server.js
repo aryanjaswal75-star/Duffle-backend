@@ -650,81 +650,105 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
   }
 });
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
-  const supabase = req.supabase; // user-authenticated client
-  const creator_id = req.user.id; // must match auth.uid()
-  const { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
+  const supabase = req.supabase; // user-authenticated (RLS safe)
+  const creator_id = req.user.id;
 
-  if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
+  const {
+    upload_id,
+    chunk_index,
+    total_chunks,
+    title,
+    description,
+    category: clientCategory
+  } = req.body;
+
+  if (!req.file) {
+    return res.status(400).json({ success: false, error: "File is required" });
+  }
 
   try {
-    // Determine file type
-    const file_type = req.file.mimetype.startsWith("video/") ? "video" : "image";
+    const file_type = req.file.mimetype.startsWith("video/")
+      ? "video"
+      : "image";
 
-    // ---------------- Chunked Upload ----------------
+    /* =====================================================
+       CHUNKED UPLOAD
+    ===================================================== */
     if (upload_id && total_chunks !== undefined) {
-      // Fetch existing upload session (RLS enforced)
-      const { data: uploadData, error: fetchError } = await supabase
+      const { data: uploadData, error } = await supabase
         .from("content_uploads")
         .select("*")
         .eq("upload_id", upload_id)
         .maybeSingle();
 
-      if (fetchError || !uploadData) throw new Error("Upload session not found or access denied");
+      if (error || !uploadData) {
+        throw new Error("Upload session not found or access denied");
+      }
 
-      // Store chunk on disk
       const chunkDir = path.join("uploads_temp", upload_id);
       await fs.promises.mkdir(chunkDir, { recursive: true });
+
       const chunkPath = path.join(chunkDir, `chunk_${chunk_index}`);
       await fs.promises.writeFile(chunkPath, req.file.buffer);
 
-      // Update uploaded_chunks in DB
-      const updatedChunks = Array.from(new Set([...(uploadData.uploaded_chunks || []), parseInt(chunk_index)]));
-      const { error: updateError } = await supabase
+      const updatedChunks = Array.from(
+        new Set([...(uploadData.uploaded_chunks || []), Number(chunk_index)])
+      );
+
+      await supabase
         .from("content_uploads")
         .update({ uploaded_chunks: updatedChunks, file_type })
         .eq("upload_id", upload_id);
 
-      if (updateError) throw updateError;
+      const progress = Math.floor(
+        (updatedChunks.length / Number(total_chunks)) * 100
+      );
 
-      const progress = Math.floor((updatedChunks.length / total_chunks) * 100);
-
-      // Merge all chunks if complete
-      if (updatedChunks.length === parseInt(total_chunks)) {
+      // ---- Merge when complete ----
+      if (updatedChunks.length === Number(total_chunks)) {
         const finalFileName = `${creator_id}/${Date.now()}_${uploadData.file_name}`;
         const finalPath = path.join("uploads_temp", finalFileName);
+
+        await fs.promises.mkdir(path.dirname(finalPath), { recursive: true });
+
         const writeStream = fs.createWriteStream(finalPath);
 
-        // Stream chunks sequentially
-        await new Promise((resolve, reject) => {
+        await new Promise(async (resolve, reject) => {
           writeStream.on("finish", resolve);
           writeStream.on("error", reject);
 
-          (async () => {
-            for (let i = 0; i < total_chunks; i++) {
-              const buffer = await fs.promises.readFile(path.join(chunkDir, `chunk_${i}`));
-              writeStream.write(buffer);
-            }
-            writeStream.end();
-          })();
+          for (let i = 0; i < total_chunks; i++) {
+            const buffer = await fs.promises.readFile(
+              path.join(chunkDir, `chunk_${i}`)
+            );
+            writeStream.write(buffer);
+          }
+          writeStream.end();
         });
 
-        // Determine final category
+        // Category logic
         let finalCategory = clientCategory || "post";
         if (file_type === "video") {
           const duration = await getVideoDuration(finalPath);
           finalCategory = duration <= 60 ? "reels" : "long";
         }
 
-        // Upload to Supabase Storage
+        // ---- Upload to Storage (ADMIN CLIENT) ----
         const fileBuffer = await fs.promises.readFile(finalPath);
-        const { error: storageError } = await supabase.storage
+
+        const { error: storageError } = await supabaseAdmin.storage
           .from("content")
-          .upload(finalFileName, fileBuffer, { contentType: req.file.mimetype });
+          .upload(finalFileName, fileBuffer, {
+            contentType: req.file.mimetype,
+            upsert: false
+          });
+
         if (storageError) throw storageError;
 
-        const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(finalFileName);
+        const { data: publicUrl } =
+          supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
-        // Insert into content table (RLS-compliant)
+        // ---- Insert content (RLS SAFE) ----
         const { data: contentData, error: insertError } = await supabase
           .from("content")
           .insert({
@@ -738,9 +762,9 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
           })
           .select()
           .single();
+
         if (insertError) throw insertError;
 
-        // Mark upload complete & cleanup
         await supabase
           .from("content_uploads")
           .update({ status: "completed" })
@@ -749,31 +773,52 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
         await fs.promises.rm(chunkDir, { recursive: true, force: true });
         await fs.promises.unlink(finalPath);
 
-        return res.json({ success: true, content: contentData, progress: 100 });
+        return res.json({
+          success: true,
+          content: contentData,
+          progress: 100
+        });
       }
 
-      return res.json({ success: true, upload_id, progress, message: `Chunk ${chunk_index} uploaded` });
+      return res.json({
+        success: true,
+        upload_id,
+        progress,
+        message: `Chunk ${chunk_index} uploaded`
+      });
     }
 
-    // ---------------- Single Upload ----------------
+    /* =====================================================
+       SINGLE UPLOAD
+    ===================================================== */
     const fileExt = req.file.originalname.split(".").pop();
     const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
 
     let finalCategory = clientCategory || "post";
+
     if (file_type === "video") {
-      const tempPath = path.join("uploads_temp", `temp_${Date.now()}.${fileExt}`);
+      const tempPath = path.join(
+        "uploads_temp",
+        `temp_${Date.now()}.${fileExt}`
+      );
+
       await fs.promises.writeFile(tempPath, req.file.buffer);
       const duration = await getVideoDuration(tempPath);
       finalCategory = duration <= 60 ? "reels" : "long";
       await fs.promises.unlink(tempPath);
     }
 
-    const { error: storageError } = await supabase.storage
+    const { error: storageError } = await supabaseAdmin.storage
       .from("content")
-      .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
+      .upload(filePath, req.file.buffer, {
+        contentType: req.file.mimetype,
+        upsert: false
+      });
+
     if (storageError) throw storageError;
 
-    const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(filePath);
+    const { data: publicUrl } =
+      supabaseAdmin.storage.from("content").getPublicUrl(filePath);
 
     const { data: contentData, error: insertError } = await supabase
       .from("content")
@@ -788,15 +833,20 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
       })
       .select()
       .single();
+
     if (insertError) throw insertError;
 
-    res.json({ success: true, content: contentData, progress: 100 });
-
+    res.json({
+      success: true,
+      content: contentData,
+      progress: 100
+    });
   } catch (err) {
     console.error("❌ /upload-content error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 app.get("/upload-progress", requireAuth, async (req, res) => {
