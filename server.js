@@ -877,53 +877,61 @@ cron.schedule("0 * * * *", async () => {
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 
+// server.js or routes/content.js
+
 app.post("/content/watch", requireAuth, async (req, res) => {
   try {
-    const supabase = req.supabase;
-    const viewer_id = req.user.id;
+    const supabase = req.supabase; // admin/service client
+    const viewer_id = req.user.id; // auth.uid()
+    const { content_id, watch_increment, is_background } = req.body;
 
-    const {
-      content_id,
-      watch_increment,   // seconds since last ping
-      is_background = false
-    } = req.body;
-
-    // 🛑 Basic validation
-    if (!content_id || typeof watch_increment !== "number") {
-      return res.status(400).json({
-        success: false,
-        error: "content_id and watch_increment required"
-      });
+    if (!content_id) {
+      return res.status(400).json({ success: false, error: "content_id is required" });
     }
 
-    // 🛡 Abuse protection (YouTube-like)
-    // Client should send 1–10 seconds increments
-    if (watch_increment <= 0 || watch_increment > 15) {
-      return res.json({ success: true }); // silently ignore
+    if (!watch_increment || isNaN(watch_increment)) {
+      return res.status(400).json({ success: false, error: "watch_increment must be a number" });
     }
 
-    // 🚀 Call SQL (this does ALL heavy logic)
-    const { error } = await supabase.rpc("watch_content_event", {
+    // Call the PostgreSQL function to record watch
+    const { data, error } = await supabase.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
       p_watch_increment: watch_increment,
-      p_is_background: Boolean(is_background)
+      p_is_background: is_background ?? false
     });
 
     if (error) {
-      console.error("watch_content_event error:", error);
-      return res.status(500).json({
-        success: false,
-        error: "Failed to record watch"
-      });
+      console.error("Error recording watch event:", error);
+      return res.status(500).json({ success: false, error: error.message });
     }
 
-    res.json({ success: true });
+    // Optional: fetch viewer's total watch time for this content
+    const { data: watchData, error: fetchError } = await supabase
+      .from("content_views")
+      .select("watch_time, view_counted")
+      .eq("content_id", content_id)
+      .eq("viewer_id", viewer_id)
+      .single();
+
+    if (fetchError) {
+      console.error("Error fetching watch data:", fetchError);
+      return res.status(500).json({ success: false, error: fetchError.message });
+    }
+
+    return res.json({
+      success: true,
+      content_id,
+      viewer_watch_time: watchData.watch_time,
+      view_counted: watchData.view_counted
+    });
+
   } catch (err) {
-    console.error("watch endpoint error:", err);
-    res.status(500).json({ success: false });
+    console.error("Unexpected error:", err);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
+
 
 
 app.get("/earnings/:user_id", async (req, res) => {
