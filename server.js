@@ -628,159 +628,6 @@ app.get("/content/feed/images", async (req, res) => {
 
 // ===========================
 // Upload Content Endpoint
-// ===========================
-app.post("/upload-content/init", requireAuth, async (req, res) => {
-  try {
-    const supabase = req.supabase; 
-    const upload_id = uuidv4();
-    const { file_name, total_chunks, file_type } = req.body;
-
-    if (!file_name) throw new Error("file_name is required");
-    if (!total_chunks || isNaN(parseInt(total_chunks))) throw new Error("total_chunks must be a number");
-
-    await supabase.from("content_uploads").insert({
-      upload_id,
-      creator_id: req.user.id,
-      file_name,
-      file_type: file_type || null,
-      total_chunks: parseInt(total_chunks),
-      uploaded_chunks: [], // store uploaded chunk indexes
-      status: "in_progress"
-    });
-
-    res.json({ success: true, upload_id });
-  } catch (err) {
-    console.error("❌ /upload-content/init error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-
-/**
- * POST /upload-content
- */
-app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
-  try {
-    if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
-
-    const creator_id = req.user.id;
-    let { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
-
-    if (!upload_id) upload_id = uuidv4();
-    chunk_index = chunk_index !== undefined ? Number(chunk_index) : undefined;
-    total_chunks = total_chunks !== undefined ? Number(total_chunks) : undefined;
-
-    // Use anon client for user-scoped operations
-    const supabaseUser = supabaseAnon;
-      
-      // Use admin/service key for storage operations
-    const supabaseAdmin = supabase; // already created with SERVICE_KEY
-
-
-    const file_type = req.file.mimetype.startsWith("video/") ? "video" : "image";
-
-    // -----------------------
-    // Chunked / Resumable Upload
-    // -----------------------
-    if (chunk_index !== undefined && total_chunks !== undefined) {
-      const uploadDir = path.join(TMP_UPLOAD_DIR, upload_id);
-      fs.mkdirSync(uploadDir, { recursive: true });
-
-      const chunkPath = path.join(uploadDir, `chunk_${chunk_index}`);
-      fs.writeFileSync(chunkPath, req.file.buffer);
-
-      const uploadedChunksFiles = fs.readdirSync(uploadDir);
-      const uploadedChunksCount = uploadedChunksFiles.length;
-
-      await supabase.from("content_uploads").upsert({
-        upload_id,
-        creator_id,
-        file_type,
-        file_name: req.file.originalname,
-        total_chunks,
-        uploaded_chunks: uploadedChunksCount,
-        status: uploadedChunksCount === total_chunks ? "completed" : "in_progress"
-      }, { onConflict: "upload_id" });
-
-      if (uploadedChunksCount === total_chunks) {
-        const buffers = [];
-        for (let i = 0; i < total_chunks; i++) {
-          const chunkFile = path.join(uploadDir, `chunk_${i}`);
-          if (!fs.existsSync(chunkFile)) throw new Error(`Missing chunk ${i}`);
-          buffers.push(fs.readFileSync(chunkFile));
-        }
-        const finalBuffer = Buffer.concat(buffers);
-        const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
-
-        const { error: storageError } = await supabaseAdmin.storage
-          .from("content")
-          .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
-
-        if (storageError) throw storageError;
-
-        const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
-
-        const { data: contentData, error: insertError } = await supabase
-          .from("content")
-          .insert({
-            creator_id,
-            title,
-            description,
-            category: clientCategory || "post",
-            file_type,
-            content_url: publicUrl.publicUrl,
-            created_at: new Date()
-          })
-          .select()
-          .single();
-
-        if (insertError) throw insertError;
-
-        fs.rmSync(uploadDir, { recursive: true, force: true });
-
-        return res.json({ success: true, content: contentData, progress: 100 });
-      }
-
-      const progress = Math.floor((uploadedChunksCount / total_chunks) * 100);
-      return res.json({ success: true, upload_id, progress, message: `Chunk ${chunk_index} uploaded` });
-    }
-
-    // -----------------------
-    // Single Upload
-    // -----------------------
-    const fileExt = req.file.originalname.split(".").pop();
-    const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
-
-    const { error: storageError } = await supabaseAdmin.storage
-      .from("content")
-      .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
-
-    if (storageError) throw storageError;
-
-    const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(filePath);
-
-    const { data: contentData, error: insertError } = await supabase
-      .from("content")
-      .insert({
-        creator_id,
-        title,
-        description,
-        category: clientCategory || "post",
-        file_type,
-        content_url: publicUrl.publicUrl,
-        created_at: new Date()
-      })
-      .select()
-      .single();
-
-    if (insertError) throw insertError;
-
-    res.json({ success: true, content: contentData, progress: 100 });
-
-  } catch (err) {
-    console.error("❌ /upload-content error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 /**
  * GET /upload-content/resume
@@ -807,6 +654,149 @@ app.get("/upload-content/resume", requireAuth, async (req, res) => {
 });
 
 
+// ===========================
+// POST /upload-content/init
+// ===========================
+app.post("/upload-content/init", requireAuth, async (req, res) => {
+  try {
+    const { file_name, total_chunks, file_type } = req.body;
+    if (!file_name) throw new Error("file_name is required");
+    if (!total_chunks || isNaN(parseInt(total_chunks))) throw new Error("total_chunks must be a number");
+
+    const upload_id = uuidv4();
+
+    await req.supabase.from("content_uploads").insert({
+      upload_id,
+      creator_id: req.user.id, // ✅ ok here, user client
+      file_name,
+      file_type: file_type || null,
+      total_chunks: parseInt(total_chunks),
+      uploaded_chunks: [], 
+      status: "in_progress"
+    });
+
+    res.json({ success: true, upload_id });
+  } catch (err) {
+    console.error("❌ /upload-content/init error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// ===========================
+// POST /upload-content
+// ===========================
+app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
+
+    const creator_id = req.user.id;
+    let { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
+
+    chunk_index = chunk_index !== undefined ? Number(chunk_index) : undefined;
+    total_chunks = total_chunks !== undefined ? Number(total_chunks) : undefined;
+
+    const file_type = req.file.mimetype.startsWith("video/") ? "video" : "image";
+
+    // -----------------------
+    // Chunked / Resumable Upload
+    // -----------------------
+    if (chunk_index !== undefined && total_chunks !== undefined) {
+      const uploadDir = path.join(TMP_UPLOAD_DIR, upload_id);
+      fs.mkdirSync(uploadDir, { recursive: true });
+
+      const chunkPath = path.join(uploadDir, `chunk_${chunk_index}`);
+      fs.writeFileSync(chunkPath, req.file.buffer);
+
+      const uploadedChunksFiles = fs.readdirSync(uploadDir);
+      const uploadedChunksCount = uploadedChunksFiles.length;
+
+      await req.supabase.from("content_uploads").upsert({
+        upload_id,
+        creator_id,
+        file_type,
+        file_name: req.file.originalname,
+        total_chunks,
+        uploaded_chunks: uploadedChunksCount,
+        status: uploadedChunksCount === total_chunks ? "completed" : "in_progress"
+      }, { onConflict: "upload_id" });
+
+      // Merge all chunks if completed
+      if (uploadedChunksCount === total_chunks) {
+        const buffers = [];
+        for (let i = 0; i < total_chunks; i++) {
+          const chunkFile = path.join(uploadDir, `chunk_${i}`);
+          if (!fs.existsSync(chunkFile)) throw new Error(`Missing chunk ${i}`);
+          buffers.push(fs.readFileSync(chunkFile));
+        }
+        const finalBuffer = Buffer.concat(buffers);
+        const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
+
+        // ✅ Upload to Supabase storage (admin)
+        const { error: storageError } = await supabaseAdmin.storage
+          .from("content")
+          .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
+        if (storageError) throw storageError;
+
+        const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
+
+        // ✅ Insert into content table using **user client (RLS-safe)**
+        const { data: contentData, error: insertError } = await req.supabase
+          .from("content")
+          .insert({
+            title,
+            description,
+            category: clientCategory || "post",
+            file_type,
+            content_url: publicUrl.publicUrl
+          })
+          .select()
+          .single();
+
+        if (insertError) throw insertError;
+
+        fs.rmSync(uploadDir, { recursive: true, force: true });
+
+        return res.json({ success: true, content: contentData, progress: 100 });
+      }
+
+      const progress = Math.floor((uploadedChunksCount / total_chunks) * 100);
+      return res.json({ success: true, upload_id, progress, message: `Chunk ${chunk_index} uploaded` });
+    }
+
+    // -----------------------
+    // Single File Upload
+    // -----------------------
+    const fileExt = req.file.originalname.split(".").pop();
+    const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
+
+    const { error: storageError } = await supabaseAdmin.storage
+      .from("content")
+      .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
+    if (storageError) throw storageError;
+
+    const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(filePath);
+
+    const { data: contentData, error: insertError } = await req.supabase
+      .from("content")
+      .insert({
+        title,
+        description,
+        category: clientCategory || "post",
+        file_type,
+        content_url: publicUrl.publicUrl
+      })
+      .select()
+      .single();
+
+    if (insertError) throw insertError;
+
+    res.json({ success: true, content: contentData, progress: 100 });
+
+  } catch (err) {
+    console.error("❌ /upload-content error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
 
 
 app.get("/upload-progress", requireAuth, async (req, res) => {
@@ -877,9 +867,14 @@ cron.schedule("0 * * * *", async () => {
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 
+// ===========================
+// POST /content/watch
+// ===========================
 app.post("/content/watch", async (req, res) => {
   try {
-    // ✅ Accept token from header OR body
+    const supabaseUser = req.supabase; // User-scoped client
+
+    // ✅ Accept token from header or body
     let token = null;
     if (req.headers.authorization?.startsWith("Bearer ")) {
       token = req.headers.authorization.replace("Bearer ", "");
@@ -887,24 +882,21 @@ app.post("/content/watch", async (req, res) => {
       token = req.body.access_token;
     }
 
-    if (!token)
-      return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
+    if (!token) return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
 
     // Validate token
-    const { data: authData, error: authError } = await supabaseAnon.auth.getUser(token);
-    if (authError || !authData?.user)
-      return res.status(401).json({ success: false, error: "Invalid token" });
+    const { data: tokenData, error: tokenError } = await supabaseAnon.auth.getUser(token);
+    if (tokenError || !tokenData?.user) return res.status(401).json({ success: false, error: "Invalid token" });
 
-    const viewer_id = authData.user.id;
+    const viewer_id = tokenData.user.id;
     const { content_id, event_type } = req.body;
 
-    if (!content_id || !event_type)
-      return res.status(400).json({ success: false, error: "content_id and event_type are required" });
+    if (!content_id || !event_type) return res.status(400).json({ success: false, error: "content_id and event_type are required" });
 
-    // 1️⃣ Fetch last watch record to calculate increment
-    const { data: lastEvent } = await supabase
+    // Fetch last watch record (if exists)
+    const { data: lastEvent } = await supabaseUser
       .from("content_views")
-      .select("last_event_at, is_background")
+      .select("last_event_at, watch_time, is_background, view_counted")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
       .maybeSingle();
@@ -912,25 +904,21 @@ app.post("/content/watch", async (req, res) => {
     let watch_increment = 0;
     let is_background = false;
 
-    const now = Date.now();
-
     if (lastEvent) {
       const lastTime = new Date(lastEvent.last_event_at).getTime();
-      watch_increment = (now - lastTime) / 1000; // seconds since last event
+      const now = Date.now();
+      watch_increment = (now - lastTime) / 1000; // seconds
 
-      // If last event was background, don’t count increment
+      // If last event was background, don't increment
       if (lastEvent.is_background) watch_increment = 0;
     }
 
-    // Determine new state
+    // Map event_type to is_background
     if (event_type === "pause") is_background = true;
     if (event_type === "start" || event_type === "stop") is_background = false;
 
-    // Limit max increment per ping to prevent abuse
-    if (watch_increment > 60) watch_increment = 60;
-
-    // 2️⃣ Record watch time via RPC (SECURITY DEFINER)
-    const { error: watchError } = await supabase.rpc("watch_content_event", {
+    // Call your atomic RPC function (RLS-safe)
+    const { error: watchError } = await supabaseUser.rpc("watch_content_event", {
       p_content_id: content_id,
       p_viewer_id: viewer_id,
       p_watch_increment: watch_increment,
@@ -938,16 +926,16 @@ app.post("/content/watch", async (req, res) => {
     });
     if (watchError) throw watchError;
 
-    // 3️⃣ Fetch updated content stats
-    const { data: contentData, error: contentError } = await supabase
+    // Fetch updated content stats
+    const { data: contentData, error: contentError } = await supabaseUser
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
       .single();
     if (contentError) throw contentError;
 
-    // 4️⃣ Fetch viewer watch time for this content
-    const { data: viewerData, error: viewerError } = await supabase
+    // Fetch viewer watch time for this content
+    const { data: viewerData, error: viewerError } = await supabaseUser
       .from("content_views")
       .select("watch_time")
       .eq("content_id", content_id)
@@ -955,8 +943,8 @@ app.post("/content/watch", async (req, res) => {
       .maybeSingle();
     if (viewerError) throw viewerError;
 
-    // 5️⃣ Total watch time across all videos
-    const { data: userViews, error: totalUserError } = await supabase
+    // Fetch total watch time across all videos
+    const { data: userViews, error: totalUserError } = await supabaseUser
       .from("content_views")
       .select("watch_time")
       .eq("viewer_id", viewer_id);
@@ -979,10 +967,11 @@ app.post("/content/watch", async (req, res) => {
     });
 
   } catch (err) {
-    console.error(err);
-    return res.status(500).json({ success: false, error: err.message });
+    console.error("❌ /content/watch error:", err);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
+
 
 
 
