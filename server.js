@@ -626,6 +626,7 @@ app.get("/content/feed/images", async (req, res) => {
 // ===========================
 app.post("/upload-content/init", requireAuth, async (req, res) => {
   try {
+    const supabase = req.supabase; 
     const upload_id = uuidv4();
     const { file_name, total_chunks, file_type } = req.body;
 
@@ -799,6 +800,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
 
 app.get("/upload-progress", requireAuth, async (req, res) => {
+  const supabase = req.supabase; 
   const { upload_id } = req.query;
   const creator_id = req.user.id;
 
