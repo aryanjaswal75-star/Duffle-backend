@@ -1248,7 +1248,8 @@ app.get('/content', async (req, res) => {
 });
 app.get("/content/feed", requireAuth, async (req, res) => {
   try {
-    const { page = 1, limit = 10 } = req.query;
+    const page = parseInt(req.query.page) || 1;
+    const limit = parseInt(req.query.limit) || 10;
     const offset = (page - 1) * limit;
 
     const { data, error } = await supabase
@@ -1274,16 +1275,16 @@ app.get("/content/feed", requireAuth, async (req, res) => {
 
     res.json({
       success: true,
-      page: Number(page),
+      page,
+      limit,
       content: data
     });
   } catch (err) {
+    console.error("❌ /content/feed error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// =======================
-// GET TRENDING CONTENT
-// =======================
+
 // =======================
 // GET TRENDING CONTENT
 // =======================
