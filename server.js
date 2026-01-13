@@ -948,12 +948,17 @@ app.post("/content/watch", async (req, res) => {
     if (viewerError) throw viewerError;
 
     // ✅ Fetch total watch time of user across all videos
-    const { data: totalUserWatchData, error: totalUserError } = await supabase
+    const { data: userViews, error: totalUserError } = await supabase
       .from("content_views")
-      .select("SUM(watch_time) as total_watch_time")
-      .eq("viewer_id", viewer_id)
-      .maybeSingle(); // <-- changed here
+      .select("watch_time")
+      .eq("viewer_id", viewer_id);
+
     if (totalUserError) throw totalUserError;
+
+    const totalUserWatchTime = userViews.reduce(
+      (sum, row) => sum + Number(row.watch_time || 0),
+      0
+    );
 
     return res.json({
       success: true,
