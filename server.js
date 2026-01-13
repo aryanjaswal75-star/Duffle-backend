@@ -1269,7 +1269,7 @@ app.get("/content/feed", requireAuth, async (req, res) => {
       .order("views_count", { ascending: false })
       .order("total_watch_time", { ascending: false })
       .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
+      .range(offset, offset + limit - 1); // Correct way to paginate
 
     if (error) throw error;
 
@@ -1277,7 +1277,7 @@ app.get("/content/feed", requireAuth, async (req, res) => {
       success: true,
       page,
       limit,
-      content: data
+      data
     });
   } catch (err) {
     console.error("❌ /content/feed error:", err);
