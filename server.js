@@ -896,9 +896,11 @@ cron.schedule("0 * * * *", async () => {
 });
 
 
+
 app.post("/content/watch", async (req, res) => {
   try {
-    // ✅ Accept token from header OR body
+    /* ───────────────────────── AUTH ───────────────────────── */
+
     let token = null;
     if (req.headers.authorization?.startsWith("Bearer ")) {
       token = req.headers.authorization.replace("Bearer ", "");
@@ -906,102 +908,147 @@ app.post("/content/watch", async (req, res) => {
       token = req.body.access_token;
     }
 
-    if (!token)
-      return res.status(401).json({ success: false, error: "Unauthorized: No token provided" });
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        error: "Unauthorized: No token provided"
+      });
+    }
 
-    // Validate token
-    const { data, error } = await supabaseAnon.auth.getUser(token);
-    if (error || !data?.user)
-      return res.status(401).json({ success: false, error: "Invalid token" });
+    const { data: authData, error: authError } =
+      await supabaseAnon.auth.getUser(token);
 
-    const viewer_id = data.user.id;
+    if (authError || !authData?.user) {
+      return res.status(401).json({
+        success: false,
+        error: "Invalid token"
+      });
+    }
+
+    const viewer_id = authData.user.id;
     const { content_id, event_type } = req.body;
 
     if (!content_id || !event_type) {
-      return res.status(400).json({ success: false, error: "content_id and event_type are required" });
+      return res.status(400).json({
+        success: false,
+        error: "content_id and event_type are required"
+      });
     }
 
-    // Fetch last watch record
-    const { data: lastEvent } = await supabase
+    if (!["start", "pause", "stop"].includes(event_type)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid event_type"
+      });
+    }
+
+    /* ───────────────────────── LAST EVENT ───────────────────────── */
+
+    const { data: lastRows, error: lastError } = await supabase
       .from("content_views")
-      .select("last_event_at, watch_time, is_background, view_counted")
+      .select("last_event_at, is_background")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
-      .maybeSingle();
+      .limit(1);
+
+    if (lastError) throw lastError;
+
+    const lastEvent = lastRows?.[0] ?? null;
+
+    /* ───────────────────────── WATCH CALC ───────────────────────── */
 
     let watch_increment = 0;
-    let is_background = false;
+    const now = Date.now();
 
-    if (lastEvent) {
+    if (
+      lastEvent &&
+      lastEvent.last_event_at &&
+      event_type !== "start" &&          // don't count on start
+      !lastEvent.is_background           // don't count background time
+    ) {
       const lastTime = new Date(lastEvent.last_event_at).getTime();
-      const now = Date.now();
-      watch_increment = (now - lastTime) / 1000; // seconds
-      if (lastEvent.is_background) watch_increment = 0;
+      watch_increment = Math.max(0, Math.floor((now - lastTime) / 1000));
     }
 
-    if (event_type === "pause") is_background = true;
-    if (event_type === "start" || event_type === "stop") is_background = false;
+    const is_background = event_type === "pause";
 
-    // Record watch time via RPC
-    const { error: watchError } = await supabase.rpc("watch_content_event", {
-      p_content_id: content_id,
-      p_viewer_id: viewer_id,
-      p_watch_increment: watch_increment,
-      p_is_background: is_background
-    });
-    if (watchError) throw watchError;
+    /* ───────────────────────── DB UPDATE (RPC) ───────────────────────── */
 
-    // Fetch updated content stats
+    const { error: rpcError } = await supabase.rpc(
+      "watch_content_event",
+      {
+        p_content_id: content_id,
+        p_viewer_id: viewer_id,
+        p_watch_increment: watch_increment,
+        p_is_background: is_background
+      }
+    );
+
+    if (rpcError) throw rpcError;
+
+    /* ───────────────────────── CONTENT STATS ───────────────────────── */
+
     const { data: contentData, error: contentError } = await supabase
       .from("content")
       .select("views_count, total_watch_time, estimated_revenue")
       .eq("id", content_id)
-      .single();
+      .limit(1);
+
     if (contentError) throw contentError;
 
-    // Fetch viewer watch time **for this content**
-    const { data: viewerData, error: viewerError } = await supabase
+    /* ───────────────────────── VIEWER STATS (THIS VIDEO) ───────────────────────── */
+
+    const { data: viewerRows, error: viewerError } = await supabase
       .from("content_views")
       .select("watch_time")
       .eq("content_id", content_id)
       .eq("viewer_id", viewer_id)
-      .maybeSingle(); // <-- changed here
+      .limit(1);
+
     if (viewerError) throw viewerError;
 
-    // ✅ Fetch total watch time of user across all videos
-    const { data: userViews, error: totalUserError } = await supabase
+    const watch_time_for_this_video =
+      viewerRows?.[0]?.watch_time ?? 0;
+
+    /* ───────────────────────── VIEWER TOTAL WATCH TIME ───────────────────────── */
+
+    const { data: allViews, error: totalError } = await supabase
       .from("content_views")
       .select("watch_time")
       .eq("viewer_id", viewer_id);
 
-    if (totalUserError) throw totalUserError;
+    if (totalError) throw totalError;
 
-    const totalUserWatchTime = userViews.reduce(
+    const total_watch_time_all_videos = allViews.reduce(
       (sum, row) => sum + Number(row.watch_time || 0),
       0
     );
 
+    /* ───────────────────────── RESPONSE ───────────────────────── */
+
     return res.json({
       success: true,
       event: event_type,
+      watch_increment,
       content: {
-        views_count: contentData.views_count,
-        total_watch_time: contentData.total_watch_time,
-        estimated_revenue: contentData.estimated_revenue
+        views_count: contentData[0].views_count,
+        total_watch_time: contentData[0].total_watch_time,
+        estimated_revenue: contentData[0].estimated_revenue
       },
       viewer: {
-        watch_time_for_this_video: viewerData?.watch_time || 0,
-        total_watch_time_all_videos: totalUserWatchTime
-
+        watch_time_for_this_video,
+        total_watch_time_all_videos
       }
     });
 
   } catch (err) {
-    console.error(err);
-    return res.status(500).json({ success: false, error: err.message });
+    console.error("WATCH ERROR:", err);
+    return res.status(500).json({
+      success: false,
+      error: err.message
+    });
   }
 });
-
 
 
 
