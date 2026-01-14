@@ -323,16 +323,12 @@ app.post("/reset-password", async (req, res) => {
 });
 
 
-/* =======================
-   KYC SUBMIT
-======================= */
-/* =======================
-   KYC SUBMIT
-======================= */
-app.post('/api/kyc/submit', async (req, res) => {
-  const { user_id, full_name, dob, document_type, document_number, document_url } = req.body;
+// KYC submit route
+app.post('/api/kyc/submit', requireAuth, async (req, res) => {
+  const { full_name, dob, document_type, document_number, document_url } = req.body;
+  const user_id = req.user.sub; // use ID from token
 
-  if (!user_id || !full_name || !dob || !document_type || !document_number || !document_url) {
+  if (!full_name || !dob || !document_type || !document_number || !document_url) {
     return res.status(400).json({ success: false, error: 'All KYC fields are required' });
   }
 
@@ -353,7 +349,7 @@ app.post('/api/kyc/submit', async (req, res) => {
       });
     }
 
-    // 2️⃣ Insert or update pending KYC
+    // 2️⃣ Insert or update pending KYC via RPC
     const { error: kycError } = await supabase.rpc('submit_kyc', {
       p_user_id: user_id,
       p_full_name: full_name,
