@@ -8,6 +8,7 @@ import multer from 'multer';
 import Razorpay from "razorpay";
 import crypto from "crypto";
 import path from 'path';
+import axios from "axios";
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import Tesseract from "tesseract.js"; // OCR library
@@ -70,7 +71,6 @@ function requireAdmin(req, res, next) {
 
   next();
 }
-
 
 // Helper to get video duration in seconds
 const getVideoDuration = (filePath) =>
@@ -269,8 +269,6 @@ app.post("/login", async (req, res) => {
 });
 
 // Forgot / Reset Password
-
-
 app.post("/forgot-password", async (req, res) => {
   try {
     const { email } = req.body;
@@ -300,7 +298,6 @@ app.post("/forgot-password", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 /* ======================= RESET PASSWORD ======================= */
 app.post("/reset-password", async (req, res) => {
@@ -334,7 +331,6 @@ app.post("/reset-password", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 app.post("/api/kyc/submit", requireAuth, uploadKyc, async (req, res) => {
   try {
@@ -395,8 +391,6 @@ app.post("/api/kyc/submit", requireAuth, uploadKyc, async (req, res) => {
   }
 });
 
-import axios from "axios";
-
 app.post("/kyc/auto-verify", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id; // 🔒 from token only
@@ -442,7 +436,6 @@ app.post("/kyc/auto-verify", requireAuth, async (req, res) => {
     } catch (e) {
       console.error("❌ PAN verification failed:", e.message);
     }
-
     // ------------------------
     // 3️⃣ AADHAAR VERIFICATION
     // ------------------------
@@ -524,7 +517,6 @@ app.get("/api/kyc/status", requireAuth, async (req, res) => {
     kyc: data || null
   });
 });
-
 /* =======================
    UPDATE USER INFO
 ======================= */
@@ -592,8 +584,6 @@ app.post("/user/update-info", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
-
 /* =======================
    PRODUCTS, PURCHASES, RESELL
 ======================= */
@@ -893,11 +883,6 @@ app.get("/content/feed/images", async (req, res) => {
 
   res.json({ success: true, data });
 });
-
-
-// ===========================
-// Upload Content Endpoint
-
 /**
  * GET /upload-content/resume
  */
@@ -921,10 +906,6 @@ app.get("/upload-content/resume", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
-
-
-
 
 app.get("/upload-progress", requireAuth, async (req, res) => {
   const supabase = req.supabase; 
@@ -960,7 +941,6 @@ app.get("/upload-progress", requireAuth, async (req, res) => {
   }
 });
 
-
 cron.schedule("0 * * * *", async () => {
   try {
     const expiryTime = new Date(Date.now() - 24 * 60 * 60 * 1000); // 24h ago
@@ -988,11 +968,6 @@ cron.schedule("0 * * * *", async () => {
     console.error("❌ Cleanup cron failed:", err);
   }
 });
-
-// =======================
-// WATCH CONTENT
-// =======================
-
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 app.post("/content/watch", async (req, res) => {
@@ -1091,8 +1066,6 @@ app.post("/content/watch", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
-
 // GET /earnings - fetch logged-in user's earnings
 app.get("/earnings", requireAuth, async (req, res) => {
   try {
@@ -1143,7 +1116,6 @@ app.get("/earnings", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 // POST /earnings/withdraw - withdraw logged-in user's earnings
 app.post("/earnings/withdraw", requireAuth, async (req, res) => {
   try {
@@ -1228,26 +1200,32 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
-
-
-
 // =======================
 // REFERRALS
 // =======================
-app.post('/apply-referral', async (req, res) => {
+app.post('/apply-referral', requireAuth, async (req, res) => {
   try {
-    const { referee_id, referral_code } = req.body;
-    const { data, error } = await supabase.rpc('apply_referral_code', {
+    const { referral_code } = req.body;
+    const referee_id = req.user.id; // get the logged-in user ID from the auth middleware
+
+    if (!referral_code) {
+      return res.status(400).json({ success: false, error: "Referral code is required" });
+    }
+
+    const { error } = await supabase.rpc('apply_referral_code', {
       p_referee: referee_id,
       p_referral_code: referral_code
     });
+
     if (error) throw error;
-    res.json({ success: true, message: 'Referral applied successfully' });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+
+    res.json({ success: true, message: "Referral applied successfully" });
+  } catch (err: any) {
+    console.error("❌ /apply-referral error:", err);
+    res.status(400).json({ success: false, error: err.message || "Something went wrong" });
   }
 });
+
 
 // GET /transactions - fetch logged-in user's transactions
 app.get('/transactions', requireAuth, async (req, res) => {
