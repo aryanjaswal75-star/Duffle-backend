@@ -286,7 +286,7 @@ app.get('/referral-code', requireAuth, async (req, res) => {
       success: true,
       referral_code: data.referral_code
     });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ /referral-code error:", err);
     res.status(400).json({ success: false, error: err.message || "Something went wrong" });
   }
