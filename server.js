@@ -1325,51 +1325,70 @@ app.get("/content/trending", async (req, res) => {
 });
 
 
-// GET /content/:id - fetch content with watch stats
-app.get('/content/:id', requireAuth, async (req, res) => {
+// GET /content - get all content or search by title/creator
+app.get("/content", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user from token
-    const { id } = req.params;
+    const user_id = req.user.id; // from token
+    const { title, creator_name } = req.query; // optional filters
 
-    // 1️⃣ Fetch content
-    const { data: content, error: contentErr } = await supabase
-      .from('content')
-      .select('*')
-      .eq('id', id)
-      .maybeSingle();
-    if (contentErr) throw contentErr;
-    if (!content) return res.status(404).json({ success: false, error: "Content not found" });
+    let query = supabase.from("content").select("*");
 
-    // 2️⃣ Optional: check if user has access (e.g., premium content)
-    if (content.is_premium) {
-      const { data: premiumCheck } = await supabase
-        .from('premium_subscriptions')
-        .select('*')
-        .eq('user_id', user_id)
-        .maybeSingle();
-      if (!premiumCheck) {
-        return res.status(403).json({ success: false, error: "Premium required to access this content" });
-      }
+    // Filter by title
+    if (title) query = query.ilike("title", `%${title}%`);
+
+    // Filter by creator
+    if (creator_name) {
+      const { data: creators } = await supabase
+        .from("users")
+        .select("id")
+        .ilike("name", `%${creator_name}%`);
+      const creatorIds = creators.map(c => c.id);
+      query = query.in("creator_id", creatorIds.length ? creatorIds : [""]);
     }
 
-    // 3️⃣ Fetch watch stats
-    const { data: viewsData, error: viewsError } = await supabase
-      .from('content_views')
-      .select('watch_time')
-      .eq('content_id', id);
-    if (viewsError) throw viewsError;
+    // Fetch content
+    const { data: contents, error } = await query;
+    if (error) throw error;
 
-    const totalWatchTime = viewsData.reduce((acc, v) => acc + parseFloat(v.watch_time || 0), 0);
+    // Fetch views and likes in batch
+    const contentIds = contents.map(c => c.id);
 
-    res.json({ 
-      success: true, 
-      content, 
-      total_watch_time: totalWatchTime, 
-      total_views: viewsData.length 
+    const { data: viewsData } = await supabase
+      .from("content_views")
+      .select("content_id, watch_time")
+      .in("content_id", contentIds);
+
+    const { data: likesData } = await supabase
+      .from("content_likes")
+      .select("content_id, user_id")
+      .in("content_id", contentIds);
+
+    // Prepare maps
+    const watchTimeMap = {};
+    viewsData.forEach(v => {
+      watchTimeMap[v.content_id] = (watchTimeMap[v.content_id] || 0) + parseFloat(v.watch_time || 0);
     });
 
+    const likesCountMap = {};
+    const likedByUserMap = {};
+    likesData.forEach(l => {
+      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
+      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
+    });
+
+    // Attach stats
+    const result = contents.map(c => ({
+      ...c,
+      total_watch_time: watchTimeMap[c.id] || 0,
+      total_views: viewsData.filter(v => v.content_id === c.id).length,
+      total_likes: likesCountMap[c.id] || 0,
+      liked_by_user: !!likedByUserMap[c.id]
+    }));
+
+    res.json({ success: true, content: result });
+
   } catch (err) {
-    console.error("❌ /content/:id error:", err);
+    console.error("❌ /content error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -1541,25 +1560,8 @@ app.get("/content/:id/likes", async (req, res) => {
   }
 });
 
-// Check if user liked a content
-app.get("/content/:id/liked-by-user", requireAuth, async (req, res) => {
-  try {
-    const { id } = req.params;
-    if (!uuidValidate(id)) throw new Error("Invalid content_id");
 
-    const { data, error } = await supabase.from("content_likes")
-      .select("*")
-      .eq("content_id", id)
-      .eq("user_id", req.user.id)
-      .maybeSingle();
-
-    if (error) throw error;
-    res.json({ success: true, liked: !!data });
-  } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-// GET /recommendations - get personalized recommendations for logged-in user
+// GET /recommendations - personalized recommendations with likes info
 app.get("/recommendations", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
@@ -1586,25 +1588,48 @@ app.get("/recommendations", requireAuth, async (req, res) => {
       }
     });
 
-    // 3️⃣ Recommend other content that shares tags but not yet watched
+    // 3️⃣ Get all content not yet watched
     const { data: allContent } = await supabase
       .from("content")
       .select("*")
       .not("id", "in", `(${watchedContentIds.map(id => `'${id}'`).join(",")})`);
 
-    const recommendations = allContent.filter(c => {
+    // 4️⃣ Filter content by matching tags
+    let recommendations = allContent.filter(c => {
       if (!c.tags || !Array.isArray(c.tags)) return false;
       return c.tags.some(tag => userTags.has(tag));
     });
 
-    // 4️⃣ Sort recommendations by total watch time (optional)
+    // 5️⃣ Fetch likes info for all recommendations in batch
+    const contentIds = recommendations.map(r => `'${r.id}'`).join(",");
+    const { data: likesData } = await supabase
+      .from("content_likes")
+      .select("content_id, user_id")
+      .in("content_id", recommendations.map(r => r.id));
+
+    const likesCountMap = {};
+    const likedByUserMap = {};
+    likesData.forEach(like => {
+      likesCountMap[like.content_id] = (likesCountMap[like.content_id] || 0) + 1;
+      if (like.user_id === user_id) likedByUserMap[like.content_id] = true;
+    });
+
+    // 6️⃣ Total watch time for all content
     const { data: viewsData } = await supabase.from("content_views").select("content_id, watch_time");
     const watchTimeMap = {};
     viewsData.forEach(v => {
       watchTimeMap[v.content_id] = (watchTimeMap[v.content_id] || 0) + parseFloat(v.watch_time || 0);
     });
 
-    recommendations.forEach(r => r.total_watch_time = watchTimeMap[r.id] || 0);
+    // 7️⃣ Attach likes info and watch time
+    recommendations = recommendations.map(r => ({
+      ...r,
+      total_likes: likesCountMap[r.id] || 0,
+      liked_by_user: !!likedByUserMap[r.id],
+      total_watch_time: watchTimeMap[r.id] || 0
+    }));
+
+    // 8️⃣ Sort by total watch time
     recommendations.sort((a, b) => b.total_watch_time - a.total_watch_time);
 
     res.json({ success: true, recommendations: recommendations.slice(0, 10) });
@@ -1614,6 +1639,7 @@ app.get("/recommendations", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
