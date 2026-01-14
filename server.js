@@ -286,7 +286,7 @@ app.get('/referral-code', requireAuth, async (req, res) => {
       success: true,
       referral_code: data.referral_code
     });
-  } catch (err) {
+  } catch (err: any) {
     console.error("❌ /referral-code error:", err);
     res.status(400).json({ success: false, error: err.message || "Something went wrong" });
   }
@@ -1244,7 +1244,7 @@ app.post('/apply-referral', requireAuth, async (req, res) => {
     if (error) throw error;
 
     res.json({ success: true, message: "Referral applied successfully" });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ /apply-referral error:", err);
     res.status(400).json({ success: false, error: err.message || "Something went wrong" });
   }
