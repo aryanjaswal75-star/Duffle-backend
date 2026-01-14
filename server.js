@@ -478,22 +478,36 @@ app.get("/purchases", requireAuth, async (req, res) => {
   }
 });
 
-app.post("/buy", async (req, res) => {
-  try {
-    const { user_id, symbol, quantity, sell_id } = req.body;
-    if (!user_id || !symbol || !quantity) throw new Error("Missing fields");
 
-    const { data: product } = await supabase.from("products").select("*").eq("symbol", symbol).maybeSingle();
+// POST /buy - buy a product
+app.post("/buy", requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id; // ✅ get user ID from token
+    const { symbol, quantity, sell_id } = req.body;
+
+    if (!symbol || !quantity) throw new Error("Missing fields");
+
+    // 1️⃣ Fetch product
+    const { data: product, error: productError } = await supabase
+      .from("products")
+      .select("*")
+      .eq("symbol", symbol)
+      .maybeSingle();
+    if (productError) throw productError;
     if (!product) throw new Error("Product not found");
 
+    // 2️⃣ Calculate total amount
     const totalAmount = product.price * quantity;
+
+    // 3️⃣ Create Razorpay order
     const order = await razorpay.orders.create({
-      amount: totalAmount*100,
+      amount: totalAmount * 100, // in paise
       currency: "INR",
       receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
-      payment_capture: 1
+      payment_capture: 1,
     });
 
+    // 4️⃣ Save payment record
     await supabase.from("razorpay_payments").insert({
       user_id,
       order_id: order.id,
@@ -502,37 +516,74 @@ app.post("/buy", async (req, res) => {
       status: "created",
       product_symbol: symbol,
       quantity,
-      sell_id: sell_id || null
+      sell_id: sell_id || null,
     });
 
-    res.json({ success: true, order: { id: order.id, amount: order.amount, currency: order.currency, receipt: order.receipt }, key_id: process.env.RAZORPAY_KEY_ID });
+    // 5️⃣ Return order info to client
+    res.json({
+      success: true,
+      order: {
+        id: order.id,
+        amount: order.amount,
+        currency: order.currency,
+        receipt: order.receipt,
+      },
+      key_id: process.env.RAZORPAY_KEY_ID,
+    });
   } catch (err) {
+    console.error("❌ /buy error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-// RESALE
-app.post("/resell/list", async (req, res) => {
+// LIST PRODUCT FOR RESALE
+app.post("/resell/list", requireAuth, async (req, res) => {
   try {
-    const { user_id, symbol, quantity, sell_price } = req.body;
-    const { error } = await supabase.rpc("list_product_for_resell", { p_user_id: user_id, p_symbol: symbol, p_quantity: quantity, p_sell_price: sell_price });
+    const user_id = req.user.id; // ✅ get user ID from token
+    const { symbol, quantity, sell_price } = req.body;
+
+    if (!symbol || !quantity || !sell_price) {
+      throw new Error("Missing fields");
+    }
+
+    const { error } = await supabase.rpc("list_product_for_resell", {
+      p_user_id: user_id,
+      p_symbol: symbol,
+      p_quantity: quantity,
+      p_sell_price: sell_price
+    });
+
     if (error) throw error;
+
     res.json({ success: true, message: "Product listed for resell" });
   } catch (err) {
+    console.error("❌ /resell/list error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-app.post("/resell/cancel", async (req, res) => {
+// CANCEL RESALE LISTING
+app.post("/resell/cancel", requireAuth, async (req, res) => {
   try {
-    const { user_id, sell_id } = req.body;
-    const { error } = await supabase.rpc("cancel_resell_listing", { p_user_id: user_id, p_sell_id: sell_id });
+    const user_id = req.user.id; // ✅ get user ID from token
+    const { sell_id } = req.body;
+
+    if (!sell_id) throw new Error("sell_id is required");
+
+    const { error } = await supabase.rpc("cancel_resell_listing", {
+      p_user_id: user_id,
+      p_sell_id: sell_id
+    });
+
     if (error) throw error;
+
     res.json({ success: true, message: "Sell listing cancelled" });
   } catch (err) {
+    console.error("❌ /resell/cancel error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 /* =======================
@@ -904,10 +955,10 @@ app.post("/content/watch", async (req, res) => {
 });
 
 
-app.get("/earnings/:user_id", async (req, res) => {
+// GET /earnings - fetch logged-in user's earnings
+app.get("/earnings", requireAuth, async (req, res) => {
   try {
-    const { user_id } = req.params;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    const user_id = req.user.id; // ✅ get user ID from token
 
     // Fetch all payouts for this user
     const { data: payouts, error } = await supabase
@@ -920,10 +971,10 @@ app.get("/earnings/:user_id", async (req, res) => {
 
     // Categorize by status
     const earnings = {
-      pending_request: 0, // requested by user, not yet sent to Razorpay
-      initiated: 0,       // sent to Razorpay, waiting confirmation
-      processed: 0,       // payout successful
-      failed: 0,          // payout failed
+      pending_request: 0,
+      initiated: 0,
+      processed: 0,
+      failed: 0,
       total: 0
     };
 
@@ -950,15 +1001,15 @@ app.get("/earnings/:user_id", async (req, res) => {
 
     res.json({ success: true, earnings, payouts });
   } catch (err) {
+    console.error("❌ /earnings error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-
-app.post("/earnings/withdraw", async (req, res) => {
+// POST /earnings/withdraw - withdraw logged-in user's earnings
+app.post("/earnings/withdraw", requireAuth, async (req, res) => {
   try {
-    const { user_id } = req.body;
-    if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
+    const user_id = req.user.id; // ✅ get user ID from token
 
     // 1️⃣ Get initiated payouts
     const { data: pendingPayouts, error: payoutErr } = await supabase
@@ -1008,7 +1059,7 @@ app.post("/earnings/withdraw", async (req, res) => {
 
     // 5️⃣ Create payout request
     const payoutRequest = {
-      account_number: process.env.RAZORPAY_ACCOUNT_NUMBER, // your main Razorpay account
+      account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
       fund_account,
       amount: totalAmount * 100, // in paise
       currency: "INR",
@@ -1035,10 +1086,11 @@ app.post("/earnings/withdraw", async (req, res) => {
     });
 
   } catch (err) {
-    console.error("❌ Payout Error:", err);
+    console.error("❌ /earnings/withdraw error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
@@ -1059,22 +1111,26 @@ app.post('/apply-referral', async (req, res) => {
   }
 });
 
-// =======================
-// TRANSACTIONS
-// =======================
-app.get('/transactions/:user_id', async (req, res) => {
+// GET /transactions - fetch logged-in user's transactions
+app.get('/transactions', requireAuth, async (req, res) => {
   try {
-    const { user_id } = req.params;
-    const { data, error } = await supabase.from('transactions')
+    const user_id = req.user.id; // ✅ get user ID from token
+
+    const { data: transactions, error } = await supabase
+      .from('transactions')
       .select('*')
       .eq('user_id', user_id)
       .order('created_at', { ascending: false });
+
     if (error) throw error;
-    res.json({ success: true, transactions: data });
+
+    res.json({ success: true, transactions });
   } catch (err) {
+    console.error("❌ /transactions error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // ADMIN AUDIT
@@ -1102,31 +1158,45 @@ async function ensureUserExists(user_id) {
   if (!data) throw new Error("User does not exist");
 }
 
-app.post('/premium/review', async (req, res) => {
+// POST /premium/review - user earns premium for good Play Store review
+app.post('/premium/review', requireAuth, async (req, res) => {
   try {
-    const { user_id } = req.body;
-    await ensureUserExists(user_id);
+    const user_id = req.user.id; // ✅ get user from token
+
+    // Optional: you can also pass review metadata from frontend
+    const { rating, comment } = req.body;
+
+    // Example: only allow 5-star reviews with a comment
+    if (!rating || rating < 5 || !comment || comment.trim().length < 5) {
+      return res.status(400).json({ success: false, error: "Review does not qualify for premium" });
+    }
+
+    // Apply premium via RPC
     const { error } = await supabase.rpc("apply_review_premium", { p_user_id: user_id });
     if (error) throw error;
-    await logAdminAction(user_id, "apply_review_premium");
-    res.json({ success: true, message: "Review premium applied", user_id });
+
+    res.json({ success: true, message: "Premium reward applied for your review", user_id });
   } catch (err) {
+    console.error("❌ /premium/review error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
+
 // =======================
 // PREMIUM PURCHASE WITH RAZORPAY
 // =======================
-app.post('/premium/purchase', async (req, res) => {
+// POST /premium/purchase - user buys ₹99 30-day premium
+app.post('/premium/purchase', requireAuth, async (req, res) => {
   try {
-    const { user_id, amount = 99 } = req.body; // only ₹99 plan
-    if (!user_id) throw new Error("Invalid user_id");
-    if (amount != 99) throw new Error("Only ₹99 accepted for 30-day premium");
+    const user_id = req.user.id; // ✅ get user from token
+    const amount = 99; // fixed ₹99 plan
 
     // 1️⃣ Ensure user exists
     const { data: userExists, error: userErr } = await supabase.from('users')
-      .select('id').eq('id', user_id).maybeSingle();
+      .select('id')
+      .eq('id', user_id)
+      .maybeSingle();
     if (userErr) throw userErr;
     if (!userExists) throw new Error("User not found");
 
@@ -1163,9 +1233,11 @@ app.post('/premium/purchase', async (req, res) => {
     });
 
   } catch (err) {
+    console.error("❌ /premium/purchase error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
@@ -1251,37 +1323,56 @@ app.get("/content/trending", async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-// =======================
-// GET SINGLE CONTENT BY ID
-// =======================
-app.get('/content/:id', async (req, res) => {
+
+
+// GET /content/:id - fetch content with watch stats
+app.get('/content/:id', requireAuth, async (req, res) => {
   try {
+    const user_id = req.user.id; // ✅ get user from token
     const { id } = req.params;
-    const { data, error } = await supabase
+
+    // 1️⃣ Fetch content
+    const { data: content, error: contentErr } = await supabase
       .from('content')
       .select('*')
       .eq('id', id)
       .maybeSingle();
+    if (contentErr) throw contentErr;
+    if (!content) return res.status(404).json({ success: false, error: "Content not found" });
 
-    if (error) throw error;
-    if (!data) return res.status(404).json({ success: false, error: "Content not found" });
+    // 2️⃣ Optional: check if user has access (e.g., premium content)
+    if (content.is_premium) {
+      const { data: premiumCheck } = await supabase
+        .from('premium_subscriptions')
+        .select('*')
+        .eq('user_id', user_id)
+        .maybeSingle();
+      if (!premiumCheck) {
+        return res.status(403).json({ success: false, error: "Premium required to access this content" });
+      }
+    }
 
-    // Get total views and total ad revenue
+    // 3️⃣ Fetch watch stats
     const { data: viewsData, error: viewsError } = await supabase
       .from('content_views')
       .select('watch_time')
       .eq('content_id', id);
-
     if (viewsError) throw viewsError;
 
     const totalWatchTime = viewsData.reduce((acc, v) => acc + parseFloat(v.watch_time || 0), 0);
 
-    res.json({ success: true, content: data, total_watch_time: totalWatchTime, total_views: viewsData.length });
+    res.json({ 
+      success: true, 
+      content, 
+      total_watch_time: totalWatchTime, 
+      total_views: viewsData.length 
+    });
+
   } catch (err) {
+    console.error("❌ /content/:id error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 
 
@@ -1372,13 +1463,10 @@ app.post("/payouts/update", requireAuth, async (req, res) => {
 });
 
 
-app.get("/payouts/info/:user_id", requireAuth, async (req, res) => {
+// GET /payouts/info - get payout info for the logged-in user
+app.get("/payouts/info", requireAuth, async (req, res) => {
   try {
-    const { user_id } = req.params;
-
-    if (req.user.id !== user_id) {
-      return res.status(403).json({ success: false, error: "Access denied" });
-    }
+    const user_id = req.user.id; // ✅ get user from token
 
     const { data, error } = await supabase
       .from("user_kyc")
@@ -1398,6 +1486,7 @@ app.get("/payouts/info/:user_id", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // Like a content
 app.post("/content/like", requireAuth, async (req, res) => {
@@ -1470,15 +1559,10 @@ app.get("/content/:id/liked-by-user", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-app.get("/recommendations/:user_id", requireAuth, async (req, res) => {
+// GET /recommendations - get personalized recommendations for logged-in user
+app.get("/recommendations", requireAuth, async (req, res) => {
   try {
-    const { user_id } = req.params;
-    if (!uuidValidate(user_id)) throw new Error("Invalid user_id");
-
-    // Ensure the requester is the same user
-    if (req.user.id !== user_id) {
-      return res.status(403).json({ success: false, error: "You can only view your own recommendations" });
-    }
+    const user_id = req.user.id;
 
     // 1️⃣ Get all content the user watched
     const { data: watched, error: watchErr } = await supabase
@@ -1530,5 +1614,6 @@ app.get("/recommendations/:user_id", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
