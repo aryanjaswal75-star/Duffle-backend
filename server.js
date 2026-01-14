@@ -376,68 +376,6 @@ app.post("/api/kyc/submit", requireAuth, async (req, res) => {
   }
 });
 
-// POST /api/kyc/review
-app.post("/api/kyc/review", requireAuth, async (req, res) => {
-  try {
-    const { user_email, status } = req.body;
-
-    // 1️⃣ Check admin
-    if (!req.user.is_admin) {
-      return res.status(403).json({ success: false, error: "Admin privileges required" });
-    }
-
-    if (!user_email) return res.status(400).json({ success: false, error: 'user_email is required' });
-    if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ success: false, error: 'Invalid status' });
-
-    // 2️⃣ Fetch user by email
-    const { data: user, error: userError } = await supabase
-      .from('users')
-      .select('id,email,name')
-      .eq('email', user_email)
-      .maybeSingle();
-    if (userError) throw userError;
-    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
-
-    const kyc_user_id = user.id;
-
-    // 3️⃣ Fetch KYC
-    const { data: existingKyc, error: fetchError } = await supabase
-      .from('user_kyc')
-      .select('*')
-      .eq('user_id', kyc_user_id)
-      .maybeSingle();
-    if (fetchError) throw fetchError;
-    if (!existingKyc) return res.status(404).json({ success: false, error: 'KYC record not found' });
-    if (existingKyc.status === 'approved') {
-      return res.status(200).json({
-        success: true,
-        message: 'KYC already approved and cannot be updated',
-        kyc: existingKyc
-      });
-    }
-
-    // 4️⃣ Update KYC status via RPC
-    const { error: reviewError } = await supabase.rpc('review_kyc', {
-      p_user_id: kyc_user_id,
-      p_status: status
-    });
-    if (reviewError) throw reviewError;
-
-    // 5️⃣ Fetch updated KYC
-    const { data: updatedKyc, error: updatedError } = await supabase
-      .from('user_kyc')
-      .select('*')
-      .eq('user_id', kyc_user_id)
-      .maybeSingle();
-    if (updatedError) throw updatedError;
-
-    res.json({ success: true, message: `KYC ${status} successfully`, kyc: updatedKyc });
-
-  } catch (err) {
-    console.error('❌ /api/kyc/review error:', err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 /* =======================
    UPDATE USER INFO
@@ -517,20 +455,25 @@ app.get("/products", async (req, res) => {
   res.json({ success: true, products: data });
 });
 
-app.get("/purchases/:user_id", async (req, res) => {
+// GET /purchases - fetch logged-in user's paid purchases
+app.get("/purchases", requireAuth, async (req, res) => {
   try {
-    const { user_id } = req.params;
-    if (!uuidValidate(user_id)) throw new Error("Invalid user_id");
+    // ✅ Get user ID from token
+    const user_id = req.user.id; // or req.user.sub if your JWT uses 'sub'
 
-    const { data, error } = await supabase.from("razorpay_payments")
+    // Fetch purchases for this user only
+    const { data: purchases, error } = await supabase
+      .from("razorpay_payments")
       .select("*")
       .eq("user_id", user_id)
-      .eq("status", "paid")
-      .order("created_at", { ascending: false });
+      .eq("status", "paid")        // only successful payments
+      .order("created_at", { ascending: false }); // latest first
 
     if (error) throw error;
-    res.json({ success: true, purchases: data });
+
+    res.json({ success: true, purchases });
   } catch (err) {
+    console.error("❌ /purchases error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
