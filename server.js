@@ -1,5 +1,6 @@
 // server.js
 import 'dotenv/config.js';
+import rateLimit from 'express-rate-limit';
 import express from 'express';
 import cors from 'cors';
 import { createClient } from '@supabase/supabase-js';
