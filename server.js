@@ -146,11 +146,8 @@ const uploadKyc = multer({
    HEALTH CHECK
 ======================= */
 app.get("/", (req, res) => res.send("🚀 Server is running!"));
-
-
-/* =======================
-   RAZORPAY WEBHOOK
-======================= */
+// Razorpay Webhook (Anonymized / Production-Ready)
+// =======================
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   try {
     const signature = req.headers["x-razorpay-signature"];
@@ -159,58 +156,71 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
     const bodyString = req.body.toString("utf8");
     const expectedSignature = crypto.createHmac("sha256", secret).update(bodyString).digest("hex");
+
     if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature))) {
       return res.status(400).send("Invalid signature");
     }
 
     const event = JSON.parse(bodyString);
 
-    // Payment captured
+    // ---------------- Payment captured (product / premium plan)
     if (event.event === "payment.captured") {
-      const { id: paymentId, order_id } = event.payload.payment.entity;
+      const paymentEntity = event.payload?.payment?.entity;
+      if (paymentEntity) {
+        const { id: paymentId, order_id } = paymentEntity;
 
-      const { data: paymentData } = await supabase
-        .from("razorpay_payments")
-        .select("*")
-        .eq("order_id", order_id)
-        .maybeSingle();
+        const { data: paymentData } = await supabase
+          .from("razorpay_payments")
+          .select("*")
+          .eq("order_id", order_id)
+          .maybeSingle();
 
-      if (!paymentData || paymentData.status === "paid") return res.json({ success: true });
+        if (paymentData && paymentData.status !== "paid") {
+          await supabase.from("razorpay_payments")
+            .update({ status: "paid", razorpay_payment_id: paymentId })
+            .eq("order_id", order_id);
 
-      await supabase.from("razorpay_payments")
-        .update({ status: "paid", razorpay_payment_id: paymentId })
-        .eq("order_id", order_id);
-
-      if (paymentData.product_symbol === "premium_plan") {
-        await supabase.rpc("purchase_paid_plan", { p_user_id: paymentData.user_id, p_amount: paymentData.amount });
-      } else {
-        await supabase.rpc("buy_product", {
-          p_buyer_id: paymentData.user_id,
-          p_symbol: paymentData.product_symbol,
-          p_quantity: paymentData.quantity,
-          p_sell_id: paymentData.sell_id || null
-        });
+          if (paymentData.product_symbol === "premium_plan") {
+            await supabase.rpc("purchase_paid_plan", { 
+              p_user_id: paymentData.user_id, 
+              p_amount: paymentData.amount 
+            });
+          } else {
+            await supabase.rpc("buy_product", {
+              p_buyer_id: paymentData.user_id,
+              p_symbol: paymentData.product_symbol,
+              p_quantity: paymentData.quantity,
+              p_sell_id: paymentData.sell_id || null
+            });
+          }
+        }
       }
     }
 
-    // Payout events
+    // ---------------- Payout events (seller withdrawals)
     if (event.event?.startsWith("payout.")) {
-      const { id: payout_id, status } = event.payload.payout.entity || {};
-      let updateData = {};
-      if (status === "processed") updateData.payout_status = "processed";
-      if (status === "failed") updateData.payout_status = "failed";
-      if (payout_id && Object.keys(updateData).length > 0) {
-        await supabase.from("seller_payouts").update(updateData).eq("payout_id", payout_id);
+      const payoutEntity = event.payload?.payout?.entity;
+      if (payoutEntity) {
+        const { id: payout_id, status } = payoutEntity || {};
+        const updateData = {};
+        if (status === "processed") updateData.status = "processed";
+        if (status === "failed") updateData.status = "failed";
+
+        if (payout_id && Object.keys(updateData).length > 0) {
+          await supabase.from("seller_payouts")
+            .update(updateData)
+            .eq("razorpay_transfer_id", payout_id);
+        }
       }
     }
 
+    // Respond to Razorpay
     res.json({ success: true });
   } catch (err) {
-    console.error("❌ Razorpay webhook error:", err);
+    console.error("❌ Razorpay webhook error:", err.message); // ✅ only message
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 /* =======================
    USERS
 ======================= */
@@ -1140,27 +1150,26 @@ app.get("/earnings", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// POST /earnings/withdraw - withdraw logged-in user's earnings
+// POST /earnings/withdraw - user requests withdrawal
 app.post("/earnings/withdraw", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user ID from token
+    const user_id = req.user.id;
 
-    // 1️⃣ Get initiated payouts
+    // Get all payouts with status 'initiated'
     const { data: pendingPayouts, error: payoutErr } = await supabase
       .from("seller_payouts")
       .select("*")
       .eq("seller_id", user_id)
-      .eq("status", "initiated"); // ✅ use 'status', not 'payout_status'
+      .eq("status", "initiated");
 
     if (payoutErr) throw payoutErr;
-    if (!pendingPayouts || pendingPayouts.length === 0) {
+    if (!pendingPayouts || pendingPayouts.length === 0)
       return res.json({ success: false, message: "No pending earnings to withdraw" });
-    }
 
-    // 2️⃣ Total amount
+    // Total amount
     const totalAmount = pendingPayouts.reduce((a, b) => a + parseFloat(b.amount), 0);
 
-    // 3️⃣ Get user payout details
+    // Get KYC/payout details
     const { data: kyc, error: kycErr } = await supabase
       .from("kyc")
       .select("*")
@@ -1168,30 +1177,21 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (kycErr) throw kycErr;
-    if (!kyc) throw new Error("KYC not found");
-    if (!kyc.payout_mode) throw new Error("User payout details missing");
+    if (!kyc || !kyc.payout_mode) throw new Error("User payout details missing");
 
-    // 4️⃣ Create fund account object depending on mode
-    let fund_account;
-    if (kyc.payout_mode === "upi") {
-      fund_account = {
-        account_type: "vpa",
-        vpa: { address: kyc.upi_id }
-      };
-    } else if (kyc.payout_mode === "bank") {
-      fund_account = {
-        account_type: "bank_account",
-        bank_account: {
-          name: kyc.account_holder_name,
-          ifsc: kyc.ifsc_code,
-          account_number: kyc.bank_account_number
-        }
-      };
-    } else {
-      throw new Error("Invalid payout mode");
-    }
+    // Fund account
+    const fund_account = kyc.payout_mode === "upi"
+      ? { account_type: "vpa", vpa: { address: kyc.upi_id } }
+      : {
+          account_type: "bank_account",
+          bank_account: {
+            name: kyc.account_holder_name,
+            ifsc: kyc.ifsc_code,
+            account_number: kyc.bank_account_number
+          }
+        };
 
-    // 5️⃣ Create payout request
+    // Create Razorpay payout (anonymized)
     const payoutRequest = {
       account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
       fund_account,
@@ -1200,19 +1200,15 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
       mode: kyc.payout_mode,
       purpose: "payout",
       queue_if_low_balance: true,
-      narration: `Earnings withdrawal for user ${user_id}`,
-      reference_id: `earnings_${user_id}_${Date.now()}`
+      narration: "User earnings withdrawal",      // ✅ no user_id
+      reference_id: `earnings_${Date.now()}`      // ✅ anonymized
     };
 
-    // 6️⃣ Send to Razorpay
     const payout = await razorpay.payouts.create(payoutRequest);
 
-    // 7️⃣ Update payouts table with Razorpay payout_id & mark as processed
+    // Update payouts table: store Razorpay ID, keep status as 'initiated'
     await supabase.from("seller_payouts")
-      .update({ 
-        razorpay_transfer_id: payout.id, // ✅ matches table column
-        status: "processed"               // ✅ update status
-      })
+      .update({ razorpay_transfer_id: payout.id })
       .in("id", pendingPayouts.map(p => p.id));
 
     res.json({
@@ -1223,11 +1219,66 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    console.error("❌ /earnings/withdraw error:", err);
+    console.error("❌ /earnings/withdraw error:", err.message); // ✅ only error message
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// =======================
+
+// Retry failed payouts every 10 minutes (anonymized)
+cron.schedule("*/10 * * * *", async () => {
+  try {
+    const { data: failedPayouts } = await supabase
+      .from("seller_payouts")
+      .select("*")
+      .eq("status", "failed");
+
+    for (const payout of failedPayouts) {
+      // Fetch user KYC
+      const { data: kyc } = await supabase
+        .from("kyc")
+        .select("*")
+        .eq("user_id", payout.seller_id)
+        .maybeSingle();
+
+      if (!kyc) continue;
+
+      const fund_account = kyc.payout_mode === "upi"
+        ? { account_type: "vpa", vpa: { address: kyc.upi_id } }
+        : {
+            account_type: "bank_account",
+            bank_account: {
+              name: kyc.account_holder_name,
+              ifsc: kyc.ifsc_code,
+              account_number: kyc.bank_account_number
+            }
+          };
+
+      const payoutRequest = {
+        account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
+        fund_account,
+        amount: parseFloat(payout.amount) * 100,
+        currency: "INR",
+        mode: kyc.payout_mode,
+        purpose: "payout",
+        queue_if_low_balance: true,
+        narration: "Retry of failed payout",       // ✅ no user_id
+        reference_id: `retry_${Date.now()}`        // ✅ anonymized
+      };
+
+      const newPayout = await razorpay.payouts.create(payoutRequest);
+
+      // Update with new Razorpay ID and keep status 'initiated'
+      await supabase.from("seller_payouts")
+        .update({ razorpay_transfer_id: newPayout.id, status: "initiated" })
+        .eq("id", payout.id);
+    }
+
+    console.log(`✅ Retried ${failedPayouts.length} failed payouts`); // ✅ generic log
+  } catch (err) {
+    console.error("❌ Cron retry failed:", err.message); // ✅ safe log
+  }
+});
+
 // REFERRALS
 // =======================
 app.post('/apply-referral', requireAuth, async (req, res) => {
