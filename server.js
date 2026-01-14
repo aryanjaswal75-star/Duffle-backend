@@ -132,8 +132,6 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 200 * 1024 * 1024 }, // max 200MB per chunk
 });
-
-
 // Multer setup
 const uploadKyc = multer({
   storage: multer.memoryStorage(),
@@ -142,6 +140,31 @@ const uploadKyc = multer({
   { name: "pan_document", maxCount: 1 },
   { name: "adhar_document", maxCount: 1 }
 ]);
+// Helper to validate OCR for PAN / Aadhaar
+async function validateDocument(buffer, number, type) {
+  try {
+    const ocr = await Tesseract.recognize(buffer, "eng");
+    const text = ocr.data.text.replace(/\s/g, "").toUpperCase();
+    const conf = ocr.data.confidence || 0;
+
+    // 1️⃣ Low confidence
+    if (conf < 50) {
+      return { valid: false, message: `Image not clearly visible, please upload a correct ${type} document` };
+    }
+
+    // 2️⃣ Number mismatch
+    if (!text.includes(number.replace(/\s/g, "").toUpperCase())) {
+      return { valid: false, message: `${type} image does not match the provided number` };
+    }
+
+    // ✅ Valid document
+    return { valid: true };
+  } catch (err) {
+    console.error(`❌ OCR error for ${type}:`, err.message);
+    return { valid: false, message: `Error processing ${type} document, please try again` };
+  }
+}
+
 /* =======================
    HEALTH CHECK
 ======================= */
@@ -366,34 +389,42 @@ app.post("/reset-password", async (req, res) => {
   }
 });
 
+// =======================
+// POST /api/kyc/submit
+// =======================
 app.post("/api/kyc/submit", requireAuth, uploadKyc, async (req, res) => {
   try {
-    const user_id = req.user.id; // 🔒 FROM TOKEN ONLY
+    const user_id = req.user.id;
     const { full_name, dob, pan_number, adhar_number } = req.body;
 
     if (!full_name || !dob || !pan_number || !adhar_number) {
-      throw new Error("All fields are required");
+      return res.status(400).json({ success: false, error: "All fields are required" });
     }
 
     if (!req.files?.pan_document || !req.files?.adhar_document) {
-      throw new Error("PAN & Aadhaar images are required");
+      return res.status(400).json({ success: false, error: "PAN & Aadhaar images are required" });
     }
 
-    // 📤 Upload PAN
     const panFile = req.files.pan_document[0];
+    const adharFile = req.files.adhar_document[0];
+
+    // 🔍 Validate PAN
+    const panResult = await validateDocument(panFile.buffer, pan_number, "PAN");
+    if (!panResult.valid) return res.status(400).json({ success: false, error: panResult.message });
+
+    // 🔍 Validate Aadhaar
+    const adharResult = await validateDocument(adharFile.buffer, adhar_number, "Aadhaar");
+    if (!adharResult.valid) return res.status(400).json({ success: false, error: adharResult.message });
+
+    // 📤 Upload PAN
     const panPath = `kyc/${user_id}/pan_${uuidv4()}.jpg`;
     await supabase.storage.from("kyc-documents").upload(panPath, panFile.buffer);
     const { data: panUrl } = supabase.storage.from("kyc-documents").getPublicUrl(panPath);
 
     // 📤 Upload Aadhaar
-    const adharFile = req.files.adhar_document[0];
     const adharPath = `kyc/${user_id}/adhar_${uuidv4()}.jpg`;
     await supabase.storage.from("kyc-documents").upload(adharPath, adharFile.buffer);
     const { data: adharUrl } = supabase.storage.from("kyc-documents").getPublicUrl(adharPath);
-
-    // 🔍 OCR check (basic)
-    const panOCR = await Tesseract.recognize(panFile.buffer, "eng");
-    const panMatch = panOCR.data.text.includes(pan_number);
 
     // 🧾 Save KYC (PENDING)
     await supabase.from("user_kyc").upsert({
@@ -421,15 +452,18 @@ app.post("/api/kyc/submit", requireAuth, uploadKyc, async (req, res) => {
     });
 
   } catch (err) {
+    console.error("❌ /api/kyc/submit error:", err.message);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
+// =======================
+// POST /kyc/auto-verify
+// =======================
 app.post("/kyc/auto-verify", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // 🔒 from token only
+    const user_id = req.user.id;
 
-    // 1️⃣ Fetch pending KYC
     const { data: kyc, error } = await supabase
       .from("user_kyc")
       .select("*")
@@ -437,71 +471,29 @@ app.post("/kyc/auto-verify", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (error) throw error;
+    if (!kyc || kyc.status !== "pending") return res.json({ success: true, message: "No verification needed" });
 
-    if (!kyc || kyc.status !== "pending") {
-      return res.json({ success: true, message: "No verification needed" });
-    }
-
-    // ------------------------
-    // 2️⃣ PAN VERIFICATION
-    // ------------------------
-    let panVerified = false;
+    // Use Karza APIs
+    let panVerified = false, adharVerified = false;
 
     try {
       const panRes = await axios.post(
         "https://api.karza.in/pan/verify",
-        {
-          pan_number: kyc.pan_number,
-          full_name: kyc.full_name,
-          dob: kyc.dob
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${process.env.KARZA_KEY}`,
-            "Content-Type": "application/json"
-          }
-        }
+        { pan_number: kyc.pan_number, full_name: kyc.full_name, dob: kyc.dob },
+        { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
       );
-
-      panVerified =
-        panRes.data?.status === "success" &&
-        panRes.data?.match === true;
-
-    } catch (e) {
-      console.error("❌ PAN verification failed:", e.message);
-    }
-    // ------------------------
-    // 3️⃣ AADHAAR VERIFICATION
-    // ------------------------
-    let adharVerified = false;
+      panVerified = panRes.data?.status === "success" && panRes.data?.match === true;
+    } catch (e) { console.error("❌ PAN verification failed:", e.message); }
 
     try {
       const adharRes = await axios.post(
         "https://api.karza.in/aadhaar/verify",
-        {
-          aadhaar_number: kyc.adhar_number,
-          full_name: kyc.full_name,
-          dob: kyc.dob
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${process.env.KARZA_KEY}`,
-            "Content-Type": "application/json"
-          }
-        }
+        { aadhaar_number: kyc.adhar_number, full_name: kyc.full_name, dob: kyc.dob },
+        { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
       );
+      adharVerified = adharRes.data?.status === "success" && adharRes.data?.match === true;
+    } catch (e) { console.error("❌ Aadhaar verification failed:", e.message); }
 
-      adharVerified =
-        adharRes.data?.status === "success" &&
-        adharRes.data?.match === true;
-
-    } catch (e) {
-      console.error("❌ Aadhaar verification failed:", e.message);
-    }
-
-    // ------------------------
-    // 4️⃣ FINAL DECISION
-    // ------------------------
     const isApproved = panVerified && adharVerified;
 
     await supabase.from("user_kyc")
@@ -510,18 +502,12 @@ app.post("/kyc/auto-verify", requireAuth, async (req, res) => {
         reviewed_at: new Date(),
         admin_comment: isApproved
           ? "Auto-approved: PAN & Aadhaar verified"
-          : `Auto-rejected: ${
-              !panVerified ? "PAN mismatch " : ""
-            }${!adharVerified ? "Aadhaar mismatch" : ""}`
+          : `Auto-rejected: ${!panVerified ? "PAN mismatch " : ""}${!adharVerified ? "Aadhaar mismatch" : ""}`
       })
       .eq("user_id", user_id);
 
-    // 5️⃣ Mark user verified
     if (isApproved) {
-      await supabase
-        .from("users")
-        .update({ kyc_verified: true })
-        .eq("id", user_id);
+      await supabase.from("users").update({ kyc_verified: true }).eq("id", user_id);
     }
 
     res.json({
@@ -532,10 +518,14 @@ app.post("/kyc/auto-verify", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    console.error("❌ /kyc/auto-verify error:", err);
+    console.error("❌ /kyc/auto-verify error:", err.message);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
+// =======================
+// GET /api/kyc/status
+// =======================
 app.get("/api/kyc/status", requireAuth, async (req, res) => {
   const user_id = req.user.id;
 
