@@ -286,7 +286,7 @@ app.get('/referral-code', requireAuth, async (req, res) => {
       success: true,
       referral_code: data.referral_code
     });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ /referral-code error:", err);
     res.status(400).json({ success: false, error: err.message || "Something went wrong" });
   }
@@ -1150,7 +1150,7 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
       .from("seller_payouts")
       .select("*")
       .eq("seller_id", user_id)
-      .eq("payout_status", "initiated"); // only initiated
+      .eq("status", "initiated"); // ✅ use 'status', not 'payout_status'
 
     if (payoutErr) throw payoutErr;
     if (!pendingPayouts || pendingPayouts.length === 0) {
@@ -1207,9 +1207,12 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
     // 6️⃣ Send to Razorpay
     const payout = await razorpay.payouts.create(payoutRequest);
 
-    // 7️⃣ Update payouts table with Razorpay payout_id
+    // 7️⃣ Update payouts table with Razorpay payout_id & mark as processed
     await supabase.from("seller_payouts")
-      .update({ payout_id: payout.id, payout_status: "initiated" })
+      .update({ 
+        razorpay_transfer_id: payout.id, // ✅ matches table column
+        status: "processed"               // ✅ update status
+      })
       .in("id", pendingPayouts.map(p => p.id));
 
     res.json({
