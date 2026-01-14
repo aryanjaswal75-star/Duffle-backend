@@ -267,6 +267,30 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
+// GET /referral-code
+app.get('/referral-code', requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id; // logged-in user
+
+    // Fetch referral code from users table
+    const { data, error } = await supabase
+      .from('users')
+      .select('referral_code')
+      .eq('id', user_id)
+      .single();
+
+    if (error) throw error;
+    if (!data?.referral_code) throw new Error("Referral code not set");
+
+    res.json({
+      success: true,
+      referral_code: data.referral_code
+    });
+  } catch (err: any) {
+    console.error("❌ /referral-code error:", err);
+    res.status(400).json({ success: false, error: err.message || "Something went wrong" });
+  }
+});
 
 // Forgot / Reset Password
 app.post("/forgot-password", async (req, res) => {
