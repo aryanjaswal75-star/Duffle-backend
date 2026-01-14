@@ -323,12 +323,16 @@ app.post("/reset-password", async (req, res) => {
 });
 
 
-// KYC submit route
-app.post('/api/kyc/submit', requireAuth, async (req, res) => {
-  const { full_name, dob, document_type, document_number, document_url } = req.body;
-  const user_id = req.user.sub; // use ID from token
+/* =======================
+   KYC SUBMIT
+======================= */
+/* =======================
+   KYC SUBMIT
+======================= */
+app.post('/api/kyc/submit', async (req, res) => {
+  const { user_id, full_name, dob, document_type, document_number, document_url } = req.body;
 
-  if (!full_name || !dob || !document_type || !document_number || !document_url) {
+  if (!user_id || !full_name || !dob || !document_type || !document_number || !document_url) {
     return res.status(400).json({ success: false, error: 'All KYC fields are required' });
   }
 
@@ -349,7 +353,7 @@ app.post('/api/kyc/submit', requireAuth, async (req, res) => {
       });
     }
 
-    // 2️⃣ Insert or update pending KYC via RPC
+    // 2️⃣ Insert or update pending KYC
     const { error: kycError } = await supabase.rpc('submit_kyc', {
       p_user_id: user_id,
       p_full_name: full_name,
@@ -377,21 +381,31 @@ app.post('/api/kyc/submit', requireAuth, async (req, res) => {
 /* =======================
    KYC REVIEW
 ======================= */
-app.post('/api/kyc/review', async (req, res) => {
-  const { user_id: kyc_user_id, status } = req.body;
+app.post('/api/kyc/review', requireAdminAuth, async (req, res) => {
+  const { user_email, status } = req.body; // use email instead of uuid
 
-  if (!kyc_user_id) return res.status(400).json({ success: false, error: 'user_id is required' });
+  if (!user_email) return res.status(400).json({ success: false, error: 'user_email is required' });
   if (!['approved', 'rejected'].includes(status)) return res.status(400).json({ success: false, error: 'Invalid status' });
 
   try {
-    // Fetch KYC
+    // 1️⃣ Fetch user by email
+    const { data: user, error: userError } = await supabase
+      .from('users')
+      .select('id,email,name')
+      .eq('email', user_email)
+      .maybeSingle();
+    if (userError) throw userError;
+    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+
+    const kyc_user_id = user.id;
+
+    // 2️⃣ Fetch existing KYC
     const { data: existingKyc, error: fetchError } = await supabase
       .from('user_kyc')
       .select('*')
       .eq('user_id', kyc_user_id)
       .maybeSingle();
     if (fetchError) throw fetchError;
-
     if (!existingKyc) return res.status(404).json({ success: false, error: 'KYC record not found' });
     if (existingKyc.status === 'approved') {
       return res.status(200).json({
@@ -401,13 +415,14 @@ app.post('/api/kyc/review', async (req, res) => {
       });
     }
 
-    // Update KYC status
+    // 3️⃣ Update KYC status via RPC
     const { error: reviewError } = await supabase.rpc('review_kyc', {
       p_user_id: kyc_user_id,
       p_status: status
     });
     if (reviewError) throw reviewError;
 
+    // 4️⃣ Fetch updated KYC
     const { data: updatedKyc, error: updatedError } = await supabase
       .from('user_kyc')
       .select('*')
@@ -425,23 +440,20 @@ app.post('/api/kyc/review', async (req, res) => {
 /* =======================
    UPDATE USER INFO
 ======================= */
-// POST /user/update-info (no Bearer token, but current_password required for all updates)
-app.post("/user/update-info", async (req, res) => {
+// POST /user/update-info
+app.post("/user/update-info", requireAuth, async (req, res) => {
   try {
-    const { user_id, name, email, current_password, new_password } = req.body;
-
-    if (!user_id || !uuidValidate(user_id)) {
-      throw new Error("Invalid user_id");
-    }
+    const { name, email, current_password, new_password } = req.body;
+    const user_id = req.user.sub;
 
     if (!current_password) {
       throw new Error("Current password is required for any update");
     }
 
-    // 1️⃣ Fetch the user from Supabase
+    // 1️⃣ Fetch user email from Supabase
     const { data: userData, error: userErr } = await supabase
       .from("users")
-      .select("id, email")
+      .select("id,email")
       .eq("id", user_id)
       .maybeSingle();
 
@@ -462,22 +474,17 @@ app.post("/user/update-info", async (req, res) => {
     const authUpdates = {};
     const dbUpdates = {};
 
-    if (new_password) {
-      // Update password via admin API
-      authUpdates.password = new_password;
-    }
-
+    if (new_password) authUpdates.password = new_password;
     if (email) {
       authUpdates.email = email;
       dbUpdates.email = email;
     }
-
     if (name) {
       authUpdates.user_metadata = { name };
       dbUpdates.name = name;
     }
 
-    // 4️⃣ Apply updates if any
+    // 4️⃣ Apply updates
     if (Object.keys(authUpdates).length > 0) {
       const { error: authErr } = await supabase.auth.admin.updateUserById(user_id, authUpdates);
       if (authErr) throw authErr;
@@ -495,13 +502,14 @@ app.post("/user/update-info", async (req, res) => {
       meta: {
         name_updated: !!name,
         email_updated: !!email,
-        password_changed: !!new_password
-      }
+        password_changed: !!new_password,
+      },
     });
 
     res.json({ success: true, message: "User info updated successfully" });
 
   } catch (err) {
+    console.error("❌ /user/update-info error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
