@@ -36,7 +36,10 @@ if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_KEY || !process.e
   console.error("❌ Missing Supabase env variables");
   process.exit(1);
 }
-
+const supabaseAdmin = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_KEY  // service role key
+);
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const supabaseAnon = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
 
@@ -729,25 +732,9 @@ app.post("/resell/cancel", requireAuth, async (req, res) => {
   }
 });
 
-
-
-/* =======================
-   CONTENT UPLOAD / WATCH / TRENDING
-======================= */
-
-// =======================
-// UPDATE USER INFO (SECURE)
-// =======================
-
-
-// ==============================
-// Submit PAN KYC
-// ==============================
-
-// CONTENT UPLOAD ENDPOINT
-// =========================
-
+// -----------------------
 // Init a chunked upload
+// -----------------------
 app.post("/upload-content/init", requireAuth, async (req, res) => {
   try {
     const { file_name, total_chunks, file_type } = req.body;
@@ -756,7 +743,8 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
 
     const upload_id = uuidv4();
 
-    await supabase.from("content_uploads").insert({
+    // ✅ Use Admin client to bypass RLS
+    await supabaseAdmin.from("content_uploads").insert({
       upload_id,
       creator_id: req.user.id,
       file_name,
@@ -773,7 +761,9 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
   }
 });
 
+// -----------------------
 // Upload chunk or single file
+// -----------------------
 app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
@@ -798,7 +788,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
       const uploadedChunksCount = fs.readdirSync(uploadDir).length;
 
-      await supabase.from("content_uploads").upsert({
+      await supabaseAdmin.from("content_uploads").upsert({
         upload_id,
         creator_id,
         file_type,
@@ -821,14 +811,15 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
         const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
 
         // Upload using server client
-        const { error: storageError } = await supabase.storage
+        const { error: storageError } = await supabaseAdmin.storage
           .from("content")
           .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
         if (storageError) throw storageError;
 
-        const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(finalFileName);
+        const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
-        const { data: contentData, error: insertError } = await supabase
+        // ✅ Use Admin client here as well
+        const { data: contentData, error: insertError } = await supabaseAdmin
           .from("content")
           .insert({
             creator_id,
@@ -858,14 +849,15 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     const fileExt = req.file.originalname.split(".").pop();
     const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
 
-    const { error: storageError } = await supabase.storage
+    const { error: storageError } = await supabaseAdmin.storage
       .from("content")
       .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
     if (storageError) throw storageError;
 
-    const { data: publicUrl } = supabase.storage.from("content").getPublicUrl(filePath);
+    const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(filePath);
 
-    const { data: contentData, error: insertError } = await supabase
+    // ✅ Use Admin client
+    const { data: contentData, error: insertError } = await supabaseAdmin
       .from("content")
       .insert({
         creator_id,
@@ -887,7 +879,8 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// =======================
+
+
 
 app.get("/content/feed/images", async (req, res) => {
   const { data } = await supabase
