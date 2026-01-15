@@ -163,28 +163,109 @@ const uploadKyc = multer({
   { name: "pan_document", maxCount: 1 },
   { name: "adhar_document", maxCount: 1 }
 ]);
-// Helper to validate OCR for PAN / Aadhaar
-async function validateDocument(buffer, number, type) {
+/* =======================
+   AUTO VERIFY KYC (FULL)
+======================= */
+async function autoVerifyKyc(user_id, panBuffer, adharBuffer, full_name, dob, pan_number, adhar_number) {
   try {
-    const ocr = await Tesseract.recognize(buffer, "eng");
-    const text = ocr.data.text.replace(/\s/g, "").toUpperCase();
-    const conf = ocr.data.confidence || 0;
+    // -------------------------
+    // 1️⃣ OCR VALIDATION (internal)
+    // -------------------------
+    const validateDocument = async (buffer, number, type) => {
+      try {
+        const ocr = await Tesseract.recognize(buffer, "eng");
+        const text = ocr.data.text.replace(/\s/g, "").toUpperCase();
+        const conf = ocr.data.confidence || 0;
 
-    // 1️⃣ Low confidence
-    if (conf < 50) {
-      return { valid: false, message: `Image not clearly visible, please upload a correct ${type} document` };
+        if (conf < 50) {
+          console.error(`Internal: ${type} OCR confidence too low`);
+          return { valid: false, message: `Uploaded ${type} document is not clear. Please try again.` };
+        }
+
+        if (!text.includes(number.replace(/\s/g, "").toUpperCase())) {
+          console.error(`Internal: ${type} OCR number mismatch`);
+          return { valid: false, message: `Uploaded ${type} document does not match provided number.` };
+        }
+
+        return { valid: true };
+      } catch (err) {
+        console.error(`Internal: OCR error for ${type}:`, err.message);
+        return { valid: false, message: `Unable to process ${type} document. Please try again.` };
+      }
+    };
+
+    const panValid = await validateDocument(panBuffer, pan_number, 'PAN');
+    const adharValid = await validateDocument(adharBuffer, adhar_number, 'Aadhaar');
+
+    if (!panValid.valid || !adharValid.valid) {
+      await supabaseAdmin.rpc('review_kyc', {
+        p_user_id: user_id,
+        p_status: 'rejected',
+        p_review_source: 'auto'
+      });
+      console.log(`Internal: KYC auto-rejected (OCR fail) for user ${user_id}`);
+      return;
     }
 
-    // 2️⃣ Number mismatch
-    if (!text.includes(number.replace(/\s/g, "").toUpperCase())) {
-      return { valid: false, message: `${type} image does not match the provided number` };
+    // -------------------------
+    // 2️⃣ Helper: Retry wrapper
+    // -------------------------
+    const retryVerify = async (fn, retries = 3, delay = 1000) => {
+      for (let attempt = 1; attempt <= retries; attempt++) {
+        try {
+          return await fn();
+        } catch (err) {
+          console.warn(`Attempt ${attempt} failed: ${err.message}`);
+          if (attempt === retries) return false;
+          await new Promise(r => setTimeout(r, delay * Math.pow(2, attempt - 1)));
+        }
+      }
+    };
+    // -------------------------
+    // 3️⃣ External API Wrappers
+    // -------------------------
+    const verifyPanAPI = async () => {
+      const res = await axios.post(
+        'https://api.karza.in/pan/verify',
+        { pan_number, full_name, dob },
+        { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
+      );
+      return res.data?.match === true;
+    };
+
+    const verifyAadhaarAPI = async () => {
+      const res = await axios.post(
+        'https://api.karza.in/aadhaar/verify',
+        { aadhaar_number: adhar_number, full_name, dob },
+        { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
+      );
+      return res.data?.match === true;
+    };
+
+    // -------------------------
+    // 4️⃣ Verify via APIs with retry
+    // -------------------------
+    const panOK = await retryVerify(verifyPanAPI);
+    const adharOK = await retryVerify(verifyAadhaarAPI);
+
+    const finalStatus = panOK && adharOK ? 'approved' : 'rejected';
+
+    // -------------------------
+    // 5️⃣ Update Supabase KYC status
+    // -------------------------
+    await supabaseAdmin.rpc('review_kyc', {
+      p_user_id: user_id,
+      p_status: finalStatus,
+      p_review_source: 'auto'
+    });
+
+    if (finalStatus === 'approved') {
+      await supabaseAdmin.from('users').update({ kyc_verified: true }).eq('id', user_id);
     }
 
-    // ✅ Valid document
-    return { valid: true };
+    console.log(`Internal: KYC auto-${finalStatus} for user ${user_id}`);
   } catch (err) {
-    console.error(`❌ OCR error for ${type}:`, err.message);
-    return { valid: false, message: `Error processing ${type} document, please try again` };
+    console.error(`Internal: Auto-KYC failed for user ${user_id}`, err.message);
   }
 }
 /* =======================
@@ -411,151 +492,84 @@ app.post("/reset-password", async (req, res) => {
   }
 });
 /* =======================
-   KYC SUBMISSION / RESUBMISSION (PRODUCTION READY)
+   KYC SUBMISSION + AUTO VERIFY
 ======================= */
-app.set('trust proxy', 1); // trust first proxy for rate limiter
-
 app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (req, res) => {
-  const user_id = req.user.id;
-
   try {
+    const user_id = req.user.id;
     const { full_name, dob, pan_number, adhar_number } = req.body;
 
-    // ---------------------- Validate fields ----------------------
+    // 1️⃣ Validate required fields
     if (!full_name || !dob || !pan_number || !adhar_number)
       return res.status(400).json({ success: false, error: 'Missing required fields' });
 
     if (!req.files?.pan_document || !req.files?.adhar_document)
       return res.status(400).json({ success: false, error: 'Documents required' });
 
-    // ---------------------- Check existing KYC ----------------------
-    const { data: existingKyc } = await supabase
-      .from('user_kyc')
-      .select('status')
-      .eq('user_id', user_id)
-      .maybeSingle();
-
-    if (existingKyc?.status === 'approved') {
-      return res.status(409).json({ success: false, status: 'approved', message: 'KYC already approved' });
-    }
-
-    // ---------------------- Prepare file paths ----------------------
     const panFile = req.files.pan_document[0];
     const adharFile = req.files.adhar_document[0];
 
-    const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
-    const adharPath = `kyc/${user_id}/adhar_${Date.now()}.jpg`;
+    // 2️⃣ Ensure Supabase bucket exists
+    const bucketName = 'kyc-documents';
+    const { data: bucketExists } = await supabaseAdmin.storage.getBucket(bucketName).catch(() => ({ data: null }));
+    if (!bucketExists) return res.status(500).json({ success: false, error: 'KYC storage not configured' });
 
-    // ---------------------- Upload to Supabase Storage ----------------------
-    const bucket = 'kyc-documents';
+    // 3️⃣ Upload documents
+    const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
+    const adharPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
 
     const [panUpload, adharUpload] = await Promise.all([
-      supabase.storage.from(bucket).upload(panPath, panFile.buffer, { upsert: true }),
-      supabase.storage.from(bucket).upload(adharPath, adharFile.buffer, { upsert: true })
+      supabaseAdmin.storage.from(bucketName).upload(panPath, panFile.buffer, { upsert: true }),
+      supabaseAdmin.storage.from(bucketName).upload(adharPath, adharFile.buffer, { upsert: true })
     ]);
 
     if (panUpload.error || adharUpload.error) {
-      console.error(`Internal: Document upload failed for user ${user_id}`, { panUpload, adharUpload });
+      console.error(`Internal: Document upload failed for user ${user_id}`, panUpload.error || adharUpload.error);
       return res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
     }
 
-    // ---------------------- Upsert KYC Record (internal fields hidden) ----------------------
-    await supabase.from('user_kyc').upsert({
-      user_id,
-      full_name,
-      dob,
-      pan_hash: crypto.createHash('sha256').update(pan_number).digest('hex'),
-      pan_last4: pan_number.slice(-4),
-      pan_url: panPath, // internal only
-      adhar_hash: crypto.createHash('sha256').update(adhar_number).digest('hex'),
-      adhar_last4: adhar_number.slice(-4),
-      adhar_url: adharPath, // internal only
+    // 4️⃣ Hash PAN / Aadhaar (secure storage)
+    const panHash = crypto.createHash('sha256').update(pan_number).digest('hex');
+    const aadhaarHash = crypto.createHash('sha256').update(adhar_number).digest('hex');
+
+    // 5️⃣ Create KYC entry (status = pending)
+    const { error: kycError } = await supabaseAdmin.rpc('submit_kyc', {
+      p_full_name: full_name,
+      p_dob: dob,
+      p_pan_hash: panHash,
+      p_pan_last4: pan_number.slice(-4),
+      p_pan_url: panPath,
+      p_aadhaar_hash: aadhaarHash,
+      p_aadhaar_last4: adhar_number.slice(-4),
+      p_aadhaar_url: adharPath
+    });
+
+    if (kycError) {
+      console.error(`Internal: submit_kyc RPC failed for user ${user_id}`, kycError);
+      return res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
+    }
+
+    // 6️⃣ Respond to user immediately
+    res.json({
+      success: true,
       status: 'pending',
-      submitted_at: new Date(),
-      reviewed_at: null,
-      admin_comment: null,
-      internal_reason: null
-    }, { onConflict: ['user_id'] });
+      message: 'KYC submitted successfully. Status will update soon.'
+    });
 
-    // ---------------------- Respond to user immediately ----------------------
-    res.json({ success: true, status: 'pending', message: 'KYC submitted successfully. Status will update soon.' });
-
-    // ---------------------- Trigger background auto-verification ----------------------
-    setImmediate(() => processKyc(user_id, panFile.buffer, adharFile.buffer, { full_name, dob, pan_number, adhar_number }));
+    // 7️⃣ Background auto-verification
+    setImmediate(async () => {
+      try {
+        await autoVerifyKyc(user_id, panFile.buffer, adharFile.buffer, full_name, dob, pan_number, adhar_number);
+      } catch (err) {
+        console.error(`Internal: Auto-KYC background task failed for user ${user_id}`, err.message);
+      }
+    });
 
   } catch (err) {
-    console.error(`Internal: KYC submit error for user ${user_id}:`, err);
+    console.error(`Internal: KYC submit error for user ${req.user.id}:`, err.message);
     res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
   }
 });
-
-/* =======================
-   PROCESS KYC (INTERNAL)
-======================= */
-async function processKyc(user_id, panBuffer, adharBuffer, payload) {
-  try {
-    const panValid = await validateDocument(panBuffer, payload.pan_number);
-    const adharValid = await validateDocument(adharBuffer, payload.adhar_number);
-
-    // ❌ Auto-reject if validation fails (generic message only)
-    if (!panValid.valid || !adharValid.valid) {
-      await supabase.from('user_kyc').update({
-        status: 'rejected',
-        reviewed_at: new Date(),
-        admin_comment: 'Auto-rejected'
-      }).eq('user_id', user_id);
-
-      console.log(`Internal: KYC auto-rejected for user ${user_id}`);
-      return;
-    }
-
-    // ✅ External verification
-    await autoVerifyKyc(user_id, payload.pan_number, payload.adhar_number, payload.full_name, payload.dob);
-
-  } catch (err) {
-    console.error(`Internal: KYC processing failed for user ${user_id}:`, err);
-  }
-}
-
-/* =======================
-   AUTO VERIFY KYC (INTERNAL)
-======================= */
-async function autoVerifyKyc(user_id, pan_number, adhar_number, full_name, dob) {
-  let panOK = false, adharOK = false;
-
-  try {
-    const panRes = await axios.post(
-      'https://api.karza.in/pan/verify',
-      { pan_number, full_name, dob },
-      { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
-    );
-    panOK = panRes.data?.match === true;
-  } catch {}
-
-  try {
-    const adharRes = await axios.post(
-      'https://api.karza.in/aadhaar/verify',
-      { aadhaar_number: adhar_number, full_name, dob },
-      { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
-    );
-    adharOK = adharRes.data?.match === true;
-  } catch {}
-
-  const status = panOK && adharOK ? 'approved' : 'rejected';
-
-  await supabase.from('user_kyc').update({
-    status,
-    reviewed_at: new Date(),
-    admin_comment: status === 'approved' ? 'Auto-approved' : 'Auto-rejected'
-  }).eq('user_id', user_id);
-
-  if (status === 'approved') {
-    await supabase.from('users').update({ kyc_verified: true }).eq('id', user_id);
-  }
-
-  console.log(`Internal: KYC auto-${status} for user ${user_id}`);
-}
-
 /* =======================
    GET KYC STATUS (USER)
 ======================= */
@@ -563,16 +577,16 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
 
-    // Fetch only user-facing fields
+    // Fetch only safe fields
     const { data, error } = await supabase
       .from('user_kyc')
-      .select('status, submitted_at, reviewed_at') // only expose these
+      .select('status, submitted_at, reviewed_at') // Only user-facing
       .eq('user_id', user_id)
       .maybeSingle();
 
     if (error) throw error;
 
-    // Friendly messages mapping (optional)
+    // Friendly messages for users
     const messages = {
       pending: 'Your KYC is under review.',
       approved: 'Your KYC has been approved.',
@@ -596,8 +610,78 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: 'Unable to fetch KYC status. Please try again later.' });
   }
 });
+/* =======================
+   GET PENDING KYCS (ADMIN)
+======================= */
+app.get('/api/admin/kyc/pending', requireAdmin, async (req, res) => {
+  try {
+    // Fetch pending KYCs
+    const { data, error } = await supabaseAdmin
+      .from('user_kyc')
+      .select('user_id, full_name, dob, pan_url, aadhaar_url, submitted_at')
+      .eq('status', 'pending');
 
+    if (error) throw error;
 
+    res.json({
+      success: true,
+      kycs: data || []
+    });
+  } catch (err) {
+    console.error('❌ /api/admin/kyc/pending error:', err.message);
+    res.status(500).json({ success: false, error: 'Unable to fetch pending KYCs' });
+  }
+});
+/* =======================
+   REVIEW KYC (ADMIN)
+======================= */
+app.post('/api/admin/kyc/review', requireAdmin, async (req, res) => {
+  try {
+    const { user_id, status, admin_comment } = req.body;
+
+    if (!user_id || !status) {
+      return res.status(400).json({ success: false, error: "Missing parameters" });
+    }
+
+    if (!['approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ success: false, error: "Invalid status" });
+    }
+
+    // Fetch current KYC to ensure it's pending
+    const { data: kyc, error: fetchError } = await supabaseAdmin
+      .from('user_kyc')
+      .select('status')
+      .eq('user_id', user_id)
+      .maybeSingle();
+
+    if (fetchError || !kyc) throw new Error('KYC not found');
+    if (kyc.status !== 'pending') {
+      return res.status(400).json({ success: false, error: "Only pending KYCs can be reviewed" });
+    }
+
+    // Call RPC to update status
+    const { error: reviewError } = await supabaseAdmin.rpc('review_kyc', {
+      p_user_id: user_id,
+      p_status: status,
+      p_review_source: 'admin'
+    });
+
+    if (reviewError) throw reviewError;
+
+    // Optional: mark user as verified if approved
+    if (status === 'approved') {
+      await supabaseAdmin.from('users').update({ kyc_verified: true }).eq('id', user_id);
+    }
+
+    // Log admin action
+    await logAdminAction('admin', 'review_kyc', { user_id, status, admin_comment });
+
+    res.json({ success: true, message: `KYC ${status} successfully` });
+  } catch (err) {
+    console.error('❌ Admin KYC review failed:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to review KYC' });
+  }
+});
 /* =======================
    UPDATE USER INFO
 ======================= */
