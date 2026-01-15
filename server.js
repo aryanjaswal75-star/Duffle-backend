@@ -491,13 +491,9 @@ app.post("/reset-password", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// =======================
-// KYC SUBMISSION + AUTO VERIFY
-// =======================
-const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
-
-app.set('trust proxy', 1); // ✅ Fix for X-Forwarded-For behind proxies
-
+// ----------------------------
+// KYC Endpoint
+// ----------------------------
 app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (req, res) => {
   const user_id = req.user.id;
 
@@ -517,7 +513,6 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
     const panFile = req.files.pan_document[0];
     const adharFile = req.files.adhar_document[0];
 
-    // ✅ File type check
     if (!allowedTypes.includes(panFile.mimetype) || !allowedTypes.includes(adharFile.mimetype)) {
       return res.status(400).json({ success: false, error: 'Invalid file type. Only JPEG/PNG allowed.' });
     }
@@ -526,14 +521,11 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
 
     // 3️⃣ Ensure Supabase bucket exists
     const bucketName = 'kyc-documents';
-    try {
-      const { data: bucketExists, error } = await supabaseAdmin.storage.getBucket(bucketName);
-      if (error || !bucketExists) throw new Error('Bucket not found');
-    } catch (e) {
-      console.error(`[KYC] Bucket check failed for user ${user_id}:`, e.message);
+    const { data: bucketExists, error: bucketError } = await supabaseAdmin.storage.getBucket(bucketName);
+    if (bucketError || !bucketExists?.id) {
+      console.error(`[KYC] Bucket check failed:`, bucketError);
       return res.status(500).json({ success: false, error: 'KYC storage not configured' });
     }
-
     console.log(`[KYC] Step 2: Bucket exists for user ${user_id}`);
 
     // 4️⃣ Upload documents
@@ -562,7 +554,7 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
 
     // 6️⃣ Submit KYC RPC using Service Role Key
     try {
-      const { error: kycError } = await supabaseAdmin.rpc('submit_kyc', {
+      const { data: rpcData, error: kycError } = await supabaseAdmin.rpc('submit_kyc', {
         p_full_name: full_name,
         p_dob: dob,
         p_pan_hash: panHash,
@@ -572,6 +564,8 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
         p_aadhaar_last4: adhar_number.slice(-4),
         p_aadhaar_url: adharPath
       });
+
+      console.log(`[KYC] submit_kyc RPC result:`, rpcData, kycError);
 
       if (kycError) throw kycError;
     } catch (e) {
@@ -603,10 +597,10 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
     res.status(500).json({
       success: false,
       error: 'Failed to submit KYC',
-      internal: err.message // temporary for debugging
+      internal: err.message
     });
   }
-});
+});;
 
 
 /* =======================
