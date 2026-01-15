@@ -411,27 +411,24 @@ app.post("/reset-password", async (req, res) => {
   }
 });
 /* =======================
-   KYC SUBMISSION / RESUBMISSION (Safe)
+   KYC SUBMISSION / RESUBMISSION (PRODUCTION READY)
 ======================= */
+app.set('trust proxy', 1); // trust first proxy for rate limiter
+
 app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (req, res) => {
   const user_id = req.user.id;
 
   try {
     const { full_name, dob, pan_number, adhar_number } = req.body;
 
-    // Validate required fields
-    if (!full_name || !dob || !pan_number || !adhar_number) {
-      console.log(`Internal: KYC submission failed - missing fields for user ${user_id}`);
-      return res.status(400).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
-    }
+    // ---------------------- Validate fields ----------------------
+    if (!full_name || !dob || !pan_number || !adhar_number)
+      return res.status(400).json({ success: false, error: 'Missing required fields' });
 
-    // Validate uploaded files
-    if (!req.files?.pan_document || !req.files?.adhar_document) {
-      console.log(`Internal: KYC submission failed - missing documents for user ${user_id}`);
-      return res.status(400).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
-    }
+    if (!req.files?.pan_document || !req.files?.adhar_document)
+      return res.status(400).json({ success: false, error: 'Documents required' });
 
-    // Check if KYC already approved
+    // ---------------------- Check existing KYC ----------------------
     const { data: existingKyc } = await supabase
       .from('user_kyc')
       .select('status')
@@ -439,38 +436,40 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       .maybeSingle();
 
     if (existingKyc?.status === 'approved') {
-      console.log(`Internal: User ${user_id} tried to resubmit approved KYC`);
       return res.status(409).json({ success: false, status: 'approved', message: 'KYC already approved' });
     }
 
-    // Upload documents to Supabase Storage
+    // ---------------------- Prepare file paths ----------------------
     const panFile = req.files.pan_document[0];
     const adharFile = req.files.adhar_document[0];
 
     const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
     const adharPath = `kyc/${user_id}/adhar_${Date.now()}.jpg`;
 
+    // ---------------------- Upload to Supabase Storage ----------------------
+    const bucket = 'kyc-documents';
+
     const [panUpload, adharUpload] = await Promise.all([
-      supabase.storage.from('kyc-documents').upload(panPath, panFile.buffer, { upsert: true }),
-      supabase.storage.from('kyc-documents').upload(adharPath, adharFile.buffer, { upsert: true })
+      supabase.storage.from(bucket).upload(panPath, panFile.buffer, { upsert: true }),
+      supabase.storage.from(bucket).upload(adharPath, adharFile.buffer, { upsert: true })
     ]);
 
     if (panUpload.error || adharUpload.error) {
-      console.log(`Internal: Document upload failed for user ${user_id}`, { panUpload, adharUpload });
-      throw new Error('Document upload failed');
+      console.error(`Internal: Document upload failed for user ${user_id}`, { panUpload, adharUpload });
+      return res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
     }
 
-    // Upsert KYC record (internal fields hidden from user)
+    // ---------------------- Upsert KYC Record (internal fields hidden) ----------------------
     await supabase.from('user_kyc').upsert({
       user_id,
       full_name,
       dob,
       pan_hash: crypto.createHash('sha256').update(pan_number).digest('hex'),
       pan_last4: pan_number.slice(-4),
-      pan_url: panPath,       // internal reference only
+      pan_url: panPath, // internal only
       adhar_hash: crypto.createHash('sha256').update(adhar_number).digest('hex'),
       adhar_last4: adhar_number.slice(-4),
-      adhar_url: adharPath,   // internal reference only
+      adhar_url: adharPath, // internal only
       status: 'pending',
       submitted_at: new Date(),
       reviewed_at: null,
@@ -478,30 +477,27 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       internal_reason: null
     }, { onConflict: ['user_id'] });
 
-    // Respond immediately to user (generic)
+    // ---------------------- Respond to user immediately ----------------------
     res.json({ success: true, status: 'pending', message: 'KYC submitted successfully. Status will update soon.' });
 
-    // Trigger background auto-verification (non-blocking, internal logs only)
+    // ---------------------- Trigger background auto-verification ----------------------
     setImmediate(() => processKyc(user_id, panFile.buffer, adharFile.buffer, { full_name, dob, pan_number, adhar_number }));
 
   } catch (err) {
-    // Always log the real error internally
     console.error(`Internal: KYC submit error for user ${user_id}:`, err);
-
-    // User sees a safe, generic message
     res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
   }
 });
 
 /* =======================
-   PROCESS KYC (INTERNAL, SAFE)
+   PROCESS KYC (INTERNAL)
 ======================= */
 async function processKyc(user_id, panBuffer, adharBuffer, payload) {
   try {
-    // Validate OCR internally (no messages returned to user)
     const panValid = await validateDocument(panBuffer, payload.pan_number);
     const adharValid = await validateDocument(adharBuffer, payload.adhar_number);
 
+    // ❌ Auto-reject if validation fails (generic message only)
     if (!panValid.valid || !adharValid.valid) {
       await supabase.from('user_kyc').update({
         status: 'rejected',
@@ -509,15 +505,15 @@ async function processKyc(user_id, panBuffer, adharBuffer, payload) {
         admin_comment: 'Auto-rejected'
       }).eq('user_id', user_id);
 
-      console.log(`Internal: KYC auto-rejected for user`); // log internally only
+      console.log(`Internal: KYC auto-rejected for user ${user_id}`);
       return;
     }
 
-    // External verification (Karza)
+    // ✅ External verification
     await autoVerifyKyc(user_id, payload.pan_number, payload.adhar_number, payload.full_name, payload.dob);
 
   } catch (err) {
-    console.error(`Internal: KYC processing failed for user`); // generic log only
+    console.error(`Internal: KYC processing failed for user ${user_id}:`, err);
   }
 }
 
@@ -557,8 +553,9 @@ async function autoVerifyKyc(user_id, pan_number, adhar_number, full_name, dob) 
     await supabase.from('users').update({ kyc_verified: true }).eq('id', user_id);
   }
 
-  console.log(`Internal: KYC auto-${status} for user`); // internal logging only
+  console.log(`Internal: KYC auto-${status} for user ${user_id}`);
 }
+
 /* =======================
    GET KYC STATUS (USER)
 ======================= */
