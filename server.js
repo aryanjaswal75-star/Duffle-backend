@@ -52,7 +52,8 @@ const kycResubmitLimiter = rateLimit({
     error: 'KYC resubmission limit reached. Try again after 24 hours.'
   }
 });
-
+// 1️⃣ Allowed MIME types (must be **global**)
+const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
 /* =======================
    SUPABASE SETUP
 ======================= */
