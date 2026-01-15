@@ -495,7 +495,7 @@ app.post("/reset-password", async (req, res) => {
   }
 });
 // ----------------------------
-// KYC Endpoint
+// KYC Endpoint (Fixed)
 // ----------------------------
 app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (req, res) => {
   const user_id = req.user.id;
@@ -555,9 +555,22 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
     const panHash = crypto.createHash('sha256').update(pan_number).digest('hex');
     const aadhaarHash = crypto.createHash('sha256').update(adhar_number).digest('hex');
 
-    // 6️⃣ Submit KYC RPC using Service Role Key
+    // 6️⃣ Submit KYC RPC using user session (fixes Unauthorized)
     try {
-      const { data: rpcData, error: kycError } = await supabaseAdmin.rpc('submit_kyc', {
+      // Create Supabase client with user's token
+      const userSupabase = createClient(
+        process.env.SUPABASE_URL,
+        process.env.SUPABASE_ANON_KEY,
+        {
+          global: {
+            headers: {
+              Authorization: `Bearer ${req.headers.authorization?.replace("Bearer ", "")}`
+            }
+          }
+        }
+      );
+
+      const { data: rpcData, error: kycError } = await userSupabase.rpc('submit_kyc', {
         p_full_name: full_name,
         p_dob: dob,
         p_pan_hash: panHash,
@@ -585,7 +598,7 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       message: 'KYC submitted successfully. Status will update soon.'
     });
 
-    // 8️⃣ Background auto-verification
+    // 8️⃣ Background auto-verification (still uses service role)
     setImmediate(async () => {
       try {
         await autoVerifyKyc(user_id, panFile.buffer, adharFile.buffer, full_name, dob, pan_number, adhar_number);
@@ -603,7 +616,7 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       internal: err.message
     });
   }
-});;
+});
 
 
 /* =======================
