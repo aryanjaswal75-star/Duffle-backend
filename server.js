@@ -54,6 +54,8 @@ const kycResubmitLimiter = rateLimit({
 });
 // 1️⃣ Allowed MIME types (must be **global**)
 const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
+// Trust proxy for correct client IP
+app.set('trust proxy', 1)
 /* =======================
    SUPABASE SETUP
 ======================= */
