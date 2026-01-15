@@ -757,7 +757,49 @@ app.get("/products", async (req, res) => {
   if (error) return res.status(400).json({ success: false, error: error.message });
   res.json({ success: true, products: data });
 });
+app.post('/api/admin/product/add', requireAdmin, upload.single('image'), async (req, res) => {
+  try {
+    const { symbol, name, description, price, stock, max_resell_price } = req.body;
+    const file = req.file;
 
+    if (!symbol || !name || !price || !stock || !file) {
+      return res.status(400).json({ success: false, error: 'Missing required fields or image' });
+    }
+
+    // 1️⃣ Upload image to Supabase Storage
+    const filePath = `products/${symbol}_${Date.now()}_${file.originalname}`;
+    const { error: uploadError } = await supabaseAdmin.storage
+      .from('product-images')
+      .upload(filePath, file.buffer, { upsert: true });
+
+    if (uploadError) {
+      console.error('❌ Product image upload failed:', uploadError);
+      return res.status(500).json({ success: false, error: 'Image upload failed' });
+    }
+
+    // 2️⃣ Get public URL (or signed URL)
+    const imageUrl = supabaseAdmin.storage.from('product-images').getPublicUrl(filePath).data.publicUrl;
+
+    // 3️⃣ Insert product into DB
+    const { data, error: insertError } = await supabaseAdmin.from('products').insert([{
+      symbol,
+      name,
+      description,
+      price,
+      stock,
+      max_resell_price: max_resell_price || null,
+      image_url: imageUrl
+    }]);
+
+    if (insertError) throw insertError;
+
+    res.json({ success: true, message: 'Product added', product: data[0] });
+
+  } catch (err) {
+    console.error('❌ Add product error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to add product' });
+  }
+});
 // GET /purchases - fetch logged-in user's paid purchases
 app.get("/purchases", requireAuth, async (req, res) => {
   try {
