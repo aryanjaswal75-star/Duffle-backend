@@ -1510,61 +1510,6 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
   }
 });
 
-// Retry failed payouts every 10 minutes (anonymized)
-cron.schedule("*/10 * * * *", async () => {
-  try {
-    const { data: failedPayouts } = await supabase
-      .from("seller_payouts")
-      .select("*")
-      .eq("status", "failed");
-
-    for (const payout of failedPayouts) {
-      // Fetch user KYC
-      const { data: kyc } = await supabase
-        .from("kyc")
-        .select("*")
-        .eq("user_id", payout.seller_id)
-        .maybeSingle();
-
-      if (!kyc) continue;
-
-      const fund_account = kyc.payout_mode === "upi"
-        ? { account_type: "vpa", vpa: { address: kyc.upi_id } }
-        : {
-            account_type: "bank_account",
-            bank_account: {
-              name: kyc.account_holder_name,
-              ifsc: kyc.ifsc_code,
-              account_number: kyc.bank_account_number
-            }
-          };
-
-      const payoutRequest = {
-        account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
-        fund_account,
-        amount: parseFloat(payout.amount) * 100,
-        currency: "INR",
-        mode: kyc.payout_mode,
-        purpose: "payout",
-        queue_if_low_balance: true,
-        narration: "Retry of failed payout",       // ✅ no user_id
-        reference_id: `retry_${Date.now()}`        // ✅ anonymized
-      };
-
-      const newPayout = await razorpay.payouts.create(payoutRequest);
-
-      // Update with new Razorpay ID and keep status 'initiated'
-      await supabase.from("seller_payouts")
-        .update({ razorpay_transfer_id: newPayout.id, status: "initiated" })
-        .eq("id", payout.id);
-    }
-
-    console.log(`✅ Retried ${failedPayouts.length} failed payouts`); // ✅ generic log
-  } catch (err) {
-    console.error("❌ Cron retry failed:", err.message); // ✅ safe log
-  }
-});
-
 // REFERRALS
 // =======================
 app.post('/apply-referral', requireAuth, async (req, res) => {
