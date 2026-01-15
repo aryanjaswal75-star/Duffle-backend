@@ -495,61 +495,87 @@ app.post("/reset-password", async (req, res) => {
    KYC SUBMISSION + AUTO VERIFY
 ======================= */
 app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (req, res) => {
+  const user_id = req.user.id;
+
   try {
-    const user_id = req.user.id;
     const { full_name, dob, pan_number, adhar_number } = req.body;
 
     // 1️⃣ Validate required fields
-    if (!full_name || !dob || !pan_number || !adhar_number)
+    if (!full_name || !dob || !pan_number || !adhar_number) {
       return res.status(400).json({ success: false, error: 'Missing required fields' });
+    }
 
-    if (!req.files?.pan_document || !req.files?.adhar_document)
-      return res.status(400).json({ success: false, error: 'Documents required' });
+    if (!req.files?.pan_document || !req.files?.adhar_document) {
+      return res.status(400).json({ success: false, error: 'PAN and Aadhaar documents are required' });
+    }
 
     const panFile = req.files.pan_document[0];
     const adharFile = req.files.adhar_document[0];
 
+    console.log(`[KYC] Step 1: Validation passed for user ${user_id}`);
+
     // 2️⃣ Ensure Supabase bucket exists
     const bucketName = 'kyc-documents';
-    const { data: bucketExists } = await supabaseAdmin.storage.getBucket(bucketName).catch(() => ({ data: null }));
-    if (!bucketExists) return res.status(500).json({ success: false, error: 'KYC storage not configured' });
+    let bucketExists;
+    try {
+      const { data, error } = await supabaseAdmin.storage.getBucket(bucketName);
+      if (error) throw error;
+      bucketExists = data;
+      if (!bucketExists) throw new Error('Bucket not found');
+    } catch (e) {
+      console.error(`[KYC] Bucket check failed for user ${user_id}:`, e.message);
+      return res.status(500).json({ success: false, error: 'KYC storage not configured' });
+    }
+
+    console.log(`[KYC] Step 2: Bucket exists for user ${user_id}`);
 
     // 3️⃣ Upload documents
     const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
     const adharPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
 
-    const [panUpload, adharUpload] = await Promise.all([
-      supabaseAdmin.storage.from(bucketName).upload(panPath, panFile.buffer, { upsert: true }),
-      supabaseAdmin.storage.from(bucketName).upload(adharPath, adharFile.buffer, { upsert: true })
-    ]);
+    let panUpload, adharUpload;
+    try {
+      [panUpload, adharUpload] = await Promise.all([
+        supabaseAdmin.storage.from(bucketName).upload(panPath, panFile.buffer, { upsert: true }),
+        supabaseAdmin.storage.from(bucketName).upload(adharPath, adharFile.buffer, { upsert: true })
+      ]);
 
-    if (panUpload.error || adharUpload.error) {
-      console.error(`Internal: Document upload failed for user ${user_id}`, panUpload.error || adharUpload.error);
-      return res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
+      if (panUpload.error || adharUpload.error) {
+        throw new Error(`PAN upload: ${panUpload.error?.message}, Aadhaar upload: ${adharUpload.error?.message}`);
+      }
+    } catch (e) {
+      console.error(`[KYC] Document upload failed for user ${user_id}:`, e.message);
+      return res.status(500).json({ success: false, error: 'Failed to upload documents' });
     }
 
-    // 4️⃣ Hash PAN / Aadhaar (secure storage)
+    console.log(`[KYC] Step 3: Documents uploaded for user ${user_id}`);
+
+    // 4️⃣ Hash PAN / Aadhaar securely
     const panHash = crypto.createHash('sha256').update(pan_number).digest('hex');
     const aadhaarHash = crypto.createHash('sha256').update(adhar_number).digest('hex');
 
-    // 5️⃣ Create KYC entry (status = pending)
-    const { error: kycError } = await supabaseAdmin.rpc('submit_kyc', {
-      p_full_name: full_name,
-      p_dob: dob,
-      p_pan_hash: panHash,
-      p_pan_last4: pan_number.slice(-4),
-      p_pan_url: panPath,
-      p_aadhaar_hash: aadhaarHash,
-      p_aadhaar_last4: adhar_number.slice(-4),
-      p_aadhaar_url: adharPath
-    });
+    // 5️⃣ Submit KYC RPC
+    try {
+      const { error: kycError } = await supabaseAdmin.rpc('submit_kyc', {
+        p_full_name: full_name,
+        p_dob: dob,
+        p_pan_hash: panHash,
+        p_pan_last4: pan_number.slice(-4),
+        p_pan_url: panPath,
+        p_aadhaar_hash: aadhaarHash,
+        p_aadhaar_last4: adhar_number.slice(-4),
+        p_aadhaar_url: adharPath
+      });
 
-    if (kycError) {
-      console.error(`Internal: submit_kyc RPC failed for user ${user_id}`, kycError);
-      return res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
+      if (kycError) throw kycError;
+    } catch (e) {
+      console.error(`[KYC] submit_kyc RPC failed for user ${user_id}:`, e.message || e);
+      return res.status(500).json({ success: false, error: 'Failed to submit KYC' });
     }
 
-    // 6️⃣ Respond to user immediately
+    console.log(`[KYC] Step 4: RPC submitted for user ${user_id}`);
+
+    // 6️⃣ Respond immediately
     res.json({
       success: true,
       status: 'pending',
@@ -560,13 +586,14 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
     setImmediate(async () => {
       try {
         await autoVerifyKyc(user_id, panFile.buffer, adharFile.buffer, full_name, dob, pan_number, adhar_number);
+        console.log(`[KYC] Auto-verification completed for user ${user_id}`);
       } catch (err) {
-        console.error(`Internal: Auto-KYC background task failed for user ${user_id}`, err.message);
+        console.error(`[KYC] Auto-verification failed for user ${user_id}:`, err.message);
       }
     });
 
   } catch (err) {
-    console.error(`Internal: KYC submit error for user ${req.user.id}:`, err.message);
+    console.error(`[KYC] Unexpected error for user ${user_id}:`, err.message);
     res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
   }
 });
