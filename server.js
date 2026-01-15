@@ -411,30 +411,39 @@ app.post("/reset-password", async (req, res) => {
   }
 });
 /* =======================
-   KYC SUBMISSION / RESUBMISSION
+   KYC SUBMISSION / RESUBMISSION (Safe)
 ======================= */
 app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (req, res) => {
+  const user_id = req.user.id;
+
   try {
-    const user_id = req.user.id;
     const { full_name, dob, pan_number, adhar_number } = req.body;
 
-    if (!full_name || !dob || !pan_number || !adhar_number)
-      return res.status(400).json({ success: false, error: 'Missing required fields' });
+    // Validate required fields
+    if (!full_name || !dob || !pan_number || !adhar_number) {
+      console.log(`Internal: KYC submission failed - missing fields for user ${user_id}`);
+      return res.status(400).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
+    }
 
-    if (!req.files?.pan_document || !req.files?.adhar_document)
-      return res.status(400).json({ success: false, error: 'Documents required' });
+    // Validate uploaded files
+    if (!req.files?.pan_document || !req.files?.adhar_document) {
+      console.log(`Internal: KYC submission failed - missing documents for user ${user_id}`);
+      return res.status(400).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
+    }
 
-    // Check existing KYC
+    // Check if KYC already approved
     const { data: existingKyc } = await supabase
       .from('user_kyc')
       .select('status')
       .eq('user_id', user_id)
       .maybeSingle();
 
-    if (existingKyc?.status === 'approved')
+    if (existingKyc?.status === 'approved') {
+      console.log(`Internal: User ${user_id} tried to resubmit approved KYC`);
       return res.status(409).json({ success: false, status: 'approved', message: 'KYC already approved' });
+    }
 
-    // Upload files
+    // Upload documents to Supabase Storage
     const panFile = req.files.pan_document[0];
     const adharFile = req.files.adhar_document[0];
 
@@ -446,7 +455,10 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       supabase.storage.from('kyc-documents').upload(adharPath, adharFile.buffer, { upsert: true })
     ]);
 
-    if (panUpload.error || adharUpload.error) throw new Error('Document upload failed');
+    if (panUpload.error || adharUpload.error) {
+      console.log(`Internal: Document upload failed for user ${user_id}`, { panUpload, adharUpload });
+      throw new Error('Document upload failed');
+    }
 
     // Upsert KYC record (internal fields hidden from user)
     await supabase.from('user_kyc').upsert({
@@ -455,10 +467,10 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       dob,
       pan_hash: crypto.createHash('sha256').update(pan_number).digest('hex'),
       pan_last4: pan_number.slice(-4),
-      pan_url: panPath,      // keep internal reference, not public
+      pan_url: panPath,       // internal reference only
       adhar_hash: crypto.createHash('sha256').update(adhar_number).digest('hex'),
       adhar_last4: adhar_number.slice(-4),
-      adhar_url: adharPath,  // internal only
+      adhar_url: adharPath,   // internal reference only
       status: 'pending',
       submitted_at: new Date(),
       reviewed_at: null,
@@ -466,14 +478,17 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       internal_reason: null
     }, { onConflict: ['user_id'] });
 
-    // ✅ Respond immediately to user
+    // Respond immediately to user (generic)
     res.json({ success: true, status: 'pending', message: 'KYC submitted successfully. Status will update soon.' });
 
-    // Trigger background auto-verification (generic logging only)
+    // Trigger background auto-verification (non-blocking, internal logs only)
     setImmediate(() => processKyc(user_id, panFile.buffer, adharFile.buffer, { full_name, dob, pan_number, adhar_number }));
 
   } catch (err) {
-    console.error('❌ KYC submit error:', err.message);
+    // Always log the real error internally
+    console.error(`Internal: KYC submit error for user ${user_id}:`, err);
+
+    // User sees a safe, generic message
     res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
   }
 });
