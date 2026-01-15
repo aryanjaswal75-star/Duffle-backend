@@ -505,6 +505,7 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
       return res.status(400).json({ success: false, error: 'Missing required fields' });
     }
 
+    // 2️⃣ Validate uploaded files
     if (!req.files?.pan_document || !req.files?.adhar_document) {
       return res.status(400).json({ success: false, error: 'PAN and Aadhaar documents are required' });
     }
@@ -514,7 +515,13 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
 
     console.log(`[KYC] Step 1: Validation passed for user ${user_id}`);
 
-    // 2️⃣ Ensure Supabase bucket exists
+    // ✅ File type check
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
+    if (!allowedTypes.includes(panFile.mimetype) || !allowedTypes.includes(adharFile.mimetype)) {
+      return res.status(400).json({ success: false, error: 'Invalid file type. Only JPEG/PNG allowed.' });
+    }
+
+    // 3️⃣ Ensure Supabase bucket exists
     const bucketName = 'kyc-documents';
     let bucketExists;
     try {
@@ -529,7 +536,7 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
 
     console.log(`[KYC] Step 2: Bucket exists for user ${user_id}`);
 
-    // 3️⃣ Upload documents
+    // 4️⃣ Upload documents
     const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
     const adharPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
 
@@ -550,11 +557,11 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
 
     console.log(`[KYC] Step 3: Documents uploaded for user ${user_id}`);
 
-    // 4️⃣ Hash PAN / Aadhaar securely
+    // 5️⃣ Hash PAN / Aadhaar
     const panHash = crypto.createHash('sha256').update(pan_number).digest('hex');
     const aadhaarHash = crypto.createHash('sha256').update(adhar_number).digest('hex');
 
-    // 5️⃣ Submit KYC RPC
+    // 6️⃣ Submit KYC RPC
     try {
       const { error: kycError } = await supabaseAdmin.rpc('submit_kyc', {
         p_full_name: full_name,
@@ -575,14 +582,14 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
 
     console.log(`[KYC] Step 4: RPC submitted for user ${user_id}`);
 
-    // 6️⃣ Respond immediately
+    // 7️⃣ Respond immediately
     res.json({
       success: true,
       status: 'pending',
       message: 'KYC submitted successfully. Status will update soon.'
     });
 
-    // 7️⃣ Background auto-verification
+    // 8️⃣ Background auto-verification
     setImmediate(async () => {
       try {
         await autoVerifyKyc(user_id, panFile.buffer, adharFile.buffer, full_name, dob, pan_number, adhar_number);
@@ -597,6 +604,7 @@ app.post('/api/kyc/submit', requireAuth, kycResubmitLimiter, uploadKyc, async (r
     res.status(500).json({ success: false, error: 'Failed to submit KYC. Please try again later.' });
   }
 });
+
 /* =======================
    GET KYC STATUS (USER)
 ======================= */
