@@ -129,7 +129,13 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
+async function ensureUserExists(user_id) {
+  if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
+  const { data, error } = await supabase.from('users').select('id').eq('id', user_id).maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("User does not exist");
+}
 async function updatePassword(newPassword) {
   const { data, error } = await supabase.auth.updateUser({
     password: newPassword
@@ -1610,28 +1616,21 @@ app.get('/transactions', requireAuth, async (req, res) => {
 // =======================
 // PREMIUM
 // =======================
-async function ensureUserExists(user_id) {
-  if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
-  const { data, error } = await supabase.from('users').select('id').eq('id', user_id).maybeSingle();
-  if (error) throw error;
-  if (!data) throw new Error("User does not exist");
-}
 
-// POST /premium/review - user earns premium for good Play Store review
 app.post('/premium/review', requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user from token
+    const user_id = req.user.id; // ✅ get user from access token
 
-    // Optional: you can also pass review metadata from frontend
+    if (!(await userExists(user_id))) {
+      return res.status(404).json({ success: false, error: "User not found" });
+    }
+
     const { rating, comment } = req.body;
-
-    // Example: only allow 5-star reviews with a comment
     if (!rating || rating < 5 || !comment || comment.trim().length < 5) {
       return res.status(400).json({ success: false, error: "Review does not qualify for premium" });
     }
 
-    // Apply premium via RPC
     const { error } = await supabase.rpc("apply_review_premium", { p_user_id: user_id });
     if (error) throw error;
 
