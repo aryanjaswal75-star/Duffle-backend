@@ -913,6 +913,54 @@ app.post('/api/admin/product/add', requireAdmin, upload.single('image'), async (
     res.status(500).json({ success: false, error: 'Failed to add product' });
   }
 });
+// ===================================
+// Get all users resell products (WITH IMAGE)
+// ===================================
+app.get("/resell/all", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("resell_orders")
+      .select(`
+        id,
+        symbol,
+        quantity,
+        sell_price,
+        created_at,
+        products (
+          name,
+          image_url
+        )
+      `)
+      .eq("status", "active")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    // Format response
+    const products = data.map(item => ({
+      sell_id: item.id,
+      symbol: item.symbol,
+      name: item.products.name,
+      image: item.products.image_url,
+      quantity: item.quantity,
+      sell_price: item.sell_price,
+      created_at: item.created_at
+    }));
+
+    res.json({
+      success: true,
+      total: products.length,
+      products
+    });
+  } catch (err) {
+    console.error("[RESELL ALL ERROR]", err);
+    res.status(500).json({
+      success: false,
+      error: "Failed to fetch resell products"
+    });
+  }
+});
+
 // GET /purchases - fetch logged-in user's paid purchases
 app.get("/purchases", requireAuth, async (req, res) => {
   try {
@@ -1017,6 +1065,41 @@ app.post("/resell/list", requireAuth, async (req, res) => {
   } catch (err) {
     console.error("❌ /resell/list error:", err);
     res.status(400).json({ success: false, error: err.message });
+  }
+});
+// ============================
+// Get My Resell Listings
+// ============================
+app.get("/resell/my", requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id;
+
+    const { data, error } = await supabase
+      .from("resell_orders")
+      .select(`
+        id,
+        symbol,
+        quantity,
+        sell_price,
+        status,
+        created_at
+      `)
+      .eq("seller_id", user_id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    res.json({
+      success: true,
+      total_listed: data.length,
+      listings: data
+    });
+  } catch (err) {
+    console.error("[MY RESELL ERROR]", err);
+    res.status(500).json({
+      success: false,
+      error: "Failed to fetch resell listings"
+    });
   }
 });
 
