@@ -1514,144 +1514,128 @@ app.get("/purchases", requireAuth, async (req, res) => {
   }
 });
 
-// ============================
-// POST /buy - buy a product (digital or physical)
-// ============================
-// ============================
-// POST /buy - buy a product (digital or physical)
-// ============================
+// POST /buy - buy a product (digital or physical) by symbol
 app.post("/buy", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
-    const { symbol, quantity, sell_id, buyer_address } = req.body;
+    const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
 
-    if (!symbol || !quantity || quantity <= 0) {
+    // ----------------------------
+    // 0️⃣ Validate required fields
+    // ----------------------------
+    if (!symbol || !product_type || !quantity || quantity <= 0) {
       throw new Error("Missing or invalid required fields");
     }
 
-    let product, productType;
+    if (!["digital", "physical"].includes(product_type)) {
+      throw new Error("Invalid product type");
+    }
 
-    // 1️⃣ Try digital products first
-    const { data: digitalData } = await supabase
-      .from("products")
-      .select("*")
+    // ----------------------------
+    // 1️⃣ Resolve product ID by symbol & type
+    // ----------------------------
+    const table = product_type === "digital" ? "products" : "physical_products";
+    const { data: productData, error: prodError } = await supabase
+      .from(table)
+      .select("id, price")
       .eq("symbol", symbol)
+      .eq("is_active", true)
       .maybeSingle();
 
-    if (digitalData) {
-      product = digitalData;
-      productType = "digital";
-    } else {
-      // 2️⃣ Try physical products
-      const { data: physicalData } = await supabase
-        .from("physical_products")
-        .select("*")
-        .eq("symbol", symbol)
-        .maybeSingle();
-      if (!physicalData) throw new Error("Product not found");
-      product = physicalData;
-      productType = "physical";
+    if (prodError) throw prodError;
+    if (!productData) throw new Error("Product not found");
+
+    const product_id = productData.id;
+
+    // ----------------------------
+    // 2️⃣ Handle buyer address for physical products
+    // ----------------------------
+    let finalBuyerAddress = buyer_address;
+
+    if (product_type === "physical") {
+      if (!finalBuyerAddress || finalBuyerAddress.trim() === "") {
+        // Fetch the most recent address used by this user
+        const { data: lastOrder } = await supabase
+          .from("physical_orders")
+          .select("buyer_delivery_address")
+          .eq("buyer_id", user_id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (lastOrder && lastOrder.buyer_delivery_address) {
+          finalBuyerAddress = lastOrder.buyer_delivery_address;
+        } else {
+          throw new Error("Buyer address is required for physical products");
+        }
+      }
     }
 
-    // 2️⃣ Calculate total amount
-    let totalAmount = Number(product.price);
-    let sellerAddress = null;
+    // ----------------------------
+    // 3️⃣ Call SQL function to handle purchase
+    // ----------------------------
+    const { data, error: rpcError } = await supabase.rpc("buy_product", {
+      p_buyer_id: user_id,
+      p_product_type: product_type,
+      p_product_id: product_id,
+      p_quantity: quantity,
+      p_sell_id: sell_id,
+      p_buyer_address: finalBuyerAddress
+    });
 
-    // 3️⃣ For physical user-listed product, fetch seller pickup address
-    if (productType === "physical" && sell_id) {
-      const { data: listingData, error } = await supabase
+    if (rpcError) throw rpcError;
+
+    // ----------------------------
+    // 4️⃣ Determine price for Razorpay
+    // ----------------------------
+    let pricePerUnit;
+    if (sell_id) {
+      const { data: listingData } = await supabase
         .from("user_sell_products")
-        .select("seller_pickup_address, sell_price")
+        .select("sell_price")
         .eq("id", sell_id)
-        .eq("status", "listed")
         .maybeSingle();
 
-      if (error || !listingData) throw new Error("Invalid or inactive seller listing");
-
-      sellerAddress = listingData.seller_pickup_address;
-      if (!sellerAddress) throw new Error("Seller pickup address is required for resell");
-
-      totalAmount = Number(listingData.sell_price) * Number(quantity); // use resell price
+      if (!listingData) throw new Error("Seller listing not found");
+      pricePerUnit = Number(listingData.sell_price);
     } else {
-      // Platform-listed physical or digital
-      totalAmount = Number(product.price) * Number(quantity);
+      pricePerUnit = Number(productData.price);
     }
 
-    // 3️⃣ Create Razorpay order
+    const totalAmount = pricePerUnit * quantity;
+
+    // ----------------------------
+    // 5️⃣ Create Razorpay order
+    // ----------------------------
     const order = await razorpay.orders.create({
-      amount: totalAmount * 100, // in paise
+      amount: totalAmount * 100, // paise
       currency: "INR",
       receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
       payment_capture: 1
     });
 
-    // 4️⃣ Insert purchase record
-    const insertData = {
-      quantity,
-      price: totalAmount / Number(quantity),
-      total_amount: totalAmount,
-      status: "created"
-    };
+    // ----------------------------
+    // 6️⃣ Fetch top-selling platform products
+    // ----------------------------
+    const { data: topProducts } = await supabase
+      .from("product_total_buys")
+      .select("product_symbol, total_buy")
+      .order("total_buy", { ascending: false })
+      .limit(10);
 
-    if (productType === "digital") insertData.digital_product_id = product.id;
-    else {
-      insertData.physical_product_id = product.id;
-      insertData.user_id = user_id; // buyer only for physical products
-      if (sell_id) insertData.sell_id = sell_id; // only for user-listed physical
-    }
-
-    const { error: purchaseError } = await supabase
-      .from("purchases")
-      .insert([insertData]);
-    if (purchaseError) throw purchaseError;
-
-    // 5️⃣ Handle physical orders
-    if (productType === "physical") {
-      if (!buyer_address) throw new Error("Buyer delivery address is required for physical products");
-
-      await supabase.from("physical_orders").insert([{
-        buyer_id: user_id,
-        seller_listing_id: sell_id || null, // only for user-listed
-        product_id: product.id,
-        quantity,
-        total_amount: totalAmount,
-        status: "pending",
-        seller_pickup_address: sellerAddress, // null for platform product
-        buyer_delivery_address: buyer_address,
-        created_at: new Date().toISOString()
-      }]);
-    }
-
-    // 6️⃣ Optional: digital resell payout
-    if (productType === "digital" && sell_id) {
-      const { data: listingData } = await supabase
-        .from("user_sell_products")
-        .select("seller_id, sell_price")
-        .eq("id", sell_id)
-        .maybeSingle();
-      if (listingData) {
-        await supabase.from("seller_payouts").insert([{
-          seller_id: listingData.seller_id,
-          sell_listing_id: sell_id,
-          amount: Number(listingData.sell_price) * Number(quantity),
-          status: "initiated",
-          source: "resell",
-          related_user_id: user_id,
-          created_at: new Date().toISOString()
-        }]);
-      }
-    }
-
-    // 7️⃣ Return Razorpay order info
+    // ----------------------------
+    // 7️⃣ Respond
+    // ----------------------------
     res.json({
       success: true,
       order: {
         id: order.id,
         amount: order.amount,
-        currency: order.currency,
-        receipt: order.receipt
+        currency: order.currency
       },
-      key_id: process.env.RAZORPAY_KEY_ID
+      buyer_address: finalBuyerAddress, // return the resolved address
+      key_id: process.env.RAZORPAY_KEY_ID,
+      top_products: topProducts
     });
 
   } catch (err) {
@@ -1665,65 +1649,91 @@ app.post("/buy", requireAuth, async (req, res) => {
 app.post("/resell/list", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
-    const { symbol, quantity, sell_price, seller_pickup_address } = req.body;
+    const { product_type, symbol, quantity, sell_price, pickup_address } = req.body;
 
-    if (!symbol || !quantity || !sell_price) {
+    // ----------------------------
+    // 0️⃣ Validate required fields
+    // ----------------------------
+    if (!product_type || !symbol || !quantity || !sell_price) {
       throw new Error("Missing required fields");
     }
 
-    let product, product_type;
+    if (!["digital", "physical"].includes(product_type)) {
+      throw new Error("Invalid product type");
+    }
 
-    // Check digital product
-    const { data: digitalData } = await supabase
-      .from("products")
-      .select("*")
+    // ----------------------------
+    // 1️⃣ Resolve product ID by symbol & type
+    // ----------------------------
+    const productTable = product_type === "digital" ? "products" : "physical_products";
+    const { data: productData, error: prodError } = await supabase
+      .from(productTable)
+      .select("id")
       .eq("symbol", symbol)
+      .eq("is_active", true)
       .maybeSingle();
 
-    if (digitalData) {
-      product = digitalData;
-      product_type = "digital";
-    } else {
-      // Check physical product
-      const { data: physicalData } = await supabase
-        .from("physical_products")
-        .select("*")
-        .eq("symbol", symbol)
-        .maybeSingle();
+    if (prodError) throw prodError;
+    if (!productData) throw new Error("Product not found");
 
-      if (!physicalData) throw new Error("Product not found");
+    const product_id = productData.id;
 
-      product = physicalData;
-      product_type = "physical";
+    // ----------------------------
+    // 2️⃣ Resolve pickup address for physical products
+    // ----------------------------
+    let finalPickupAddress = pickup_address;
 
-      if (!seller_pickup_address) throw new Error("Seller pickup address is required for physical products");
+    if (product_type === "physical") {
+      if (!finalPickupAddress || finalPickupAddress.trim() === "") {
+        // Fetch the most recent pickup address used by this seller for this product
+        const { data: lastListing } = await supabase
+          .from("user_sell_products")
+          .select("seller_pickup_address")
+          .eq("seller_id", user_id)
+          .eq("physical_product_id", product_id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (lastListing && lastListing.seller_pickup_address) {
+          finalPickupAddress = lastListing.seller_pickup_address;
+        } else {
+          throw new Error("Pickup address is required for physical products");
+        }
+      }
     }
 
-    const insertData = {
-      seller_id: user_id,
-      product_type,
-      quantity,
-      sell_price
-    };
-
-    if (product_type === "digital") insertData.digital_product_id = product.id;
-    else {
-      insertData.physical_product_id = product.id;
-      insertData.seller_pickup_address = seller_pickup_address;
-    }
-
-    const { data, error } = await supabase
-      .from("user_sell_products")
-      .insert([insertData]);
+    // ----------------------------
+    // 3️⃣ Call SQL function to list product for resell
+    // ----------------------------
+    const { data, error } = await supabase.rpc("list_product_for_resell", {
+      p_user_id: user_id,
+      p_product_type: product_type,
+      p_product_id: product_id,
+      p_quantity: quantity,
+      p_sell_price: sell_price,
+      p_pickup_address: finalPickupAddress || null
+    });
 
     if (error) throw error;
 
-    res.json({ success: true, message: "Product listed for resell" });
+    // ----------------------------
+    // 4️⃣ Respond
+    // ----------------------------
+    res.json({
+      success: true,
+      message: "Product listed for resell",
+      pickup_address: finalPickupAddress, // resolved address
+      listing: data ? data[0] : null
+    });
+
   } catch (err) {
     console.error("❌ /resell/list error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
+
 // POST /physical/update-addresses
 app.post("/physical/update-addresses", requireAuth, async (req, res) => {
   try {
