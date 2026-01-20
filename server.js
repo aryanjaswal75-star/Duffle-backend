@@ -543,7 +543,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 app.post("/users", async (req, res) => {
   try {
     const { email, name, password } = req.body;
-    if (!email || !name) return res.status(400).json({ success: false, error: "Missing email or name" });
+    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
     const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
@@ -560,14 +560,11 @@ app.post("/users", async (req, res) => {
     }
 
     const userId = createData.user.id;
-
-    // ✅ No manual insert into users table — trigger handles it
+    await supabase.from("users").insert([{ id: userId, email, name, referral_code: `REF${Math.random().toString(36).slice(2, 8).toUpperCase()}` }]);
     await logAdminAction(email, "create_user", { id: userId, name });
 
     res.json({ success: true, message: "Account created", user_id: userId });
-
   } catch (err) {
-    console.error("❌ Create user error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
