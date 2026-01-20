@@ -151,46 +151,56 @@ async function updatePassword(newPassword) {
 // ======================================================
 // MIDDLEWARE: Require Terms Accepted
 // ======================================================
+// ======================================================
+// MIDDLEWARE: Require Terms Accepted
+// ======================================================
 async function requireTermsAccepted(req, res, next) {
   try {
     const userId = req.user.id;
 
-    // Latest active T&C
-    const { data: terms } = await supabase
+    // Fetch latest active T&C
+    const { data: activeTerms, error: termsError } = await supabase
       .from("terms_conditions")
-      .select("id, version")
+      .select("id, version, content")
       .eq("is_active", true)
       .order("created_at", { ascending: false })
       .limit(1)
       .single();
 
-    if (!terms) {
+    if (termsError || !activeTerms) {
+      console.error("Error fetching active T&C:", termsError);
       return res.status(500).json({ success: false, error: "Terms not configured" });
     }
 
-    // Check acceptance
-    const { data: accepted } = await supabase
+    // Check if user already accepted
+    const { data: acceptance } = await supabase
       .from("user_terms_acceptance")
       .select("id")
       .eq("user_id", userId)
-      .eq("terms_id", terms.id)
+      .eq("terms_id", activeTerms.id)
       .maybeSingle();
 
+    const accepted = !!acceptance;
+
     if (!accepted) {
+      // Return 403 with T&C content for frontend to display
       return res.status(403).json({
         success: false,
         error: "Terms & Conditions not accepted",
         terms_required: true,
-        version: terms.version,
-        terms_id: terms.id
+        terms_version: activeTerms.version,
+        terms_content: activeTerms.content
       });
     }
 
+    // User has accepted, continue to route
     next();
   } catch (err) {
+    console.error("T&C validation error:", err.message);
     return res.status(500).json({ success: false, error: "Terms validation failed" });
   }
 }
+
 /* =======================
    ADMIN LOG HELPER
 ======================= */
@@ -210,11 +220,53 @@ const upload = multer({
 // Multer setup
 const uploadKyc = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }
+  limits: { fileSize: 2 * 1024 * 1024 }
 }).fields([
   { name: "pan_document", maxCount: 1 },
   { name: "adhar_document", maxCount: 1 }
 ]);
+// Multer setup for profile image (max 500 KB)
+const uploadProfile = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 500 * 1024 }, // 500 KB
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
+    if (allowedTypes.includes(file.mimetype)) cb(null, true);
+    else cb(new Error("Only JPEG/PNG images are allowed"));
+  }
+});
+// Multer setup for product images (max 300 KB)
+const uploadProductImage = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 300 * 1024 }, // 300 KB
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
+    if (allowedTypes.includes(file.mimetype)) cb(null, true);
+    else cb(new Error('Only JPEG/PNG images are allowed'));
+  }
+});
+// Multer setup for physical product images (max 300 KB)
+const uploadPhysicalProduct = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 300 * 1024 }, // 300 KB
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
+    if (allowedTypes.includes(file.mimetype)) cb(null, true);
+    else cb(new Error('Only JPEG/PNG images are allowed'));
+  }
+});
+const uploadContent = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = [
+      'image/jpeg', 'image/png', 'image/jpg', 
+      'video/mp4', 'video/quicktime', 'video/webm'
+    ];
+    if (allowedTypes.includes(file.mimetype)) cb(null, true);
+    else cb(new Error("Unsupported file type"));
+  }
+});
 const normalize = (str = "") =>
   str
     .toUpperCase()
@@ -515,11 +567,15 @@ app.post("/users", async (req, res) => {
   }
 });
 
+/* =======================
+   LOGIN
+======================= */
 app.post("/login", async (req, res) => {
   try {
     const { email, password } = req.body;
     if (!email || !password) throw new Error("Email & password required");
 
+    // 1️⃣ Login with Supabase
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw error;
     if (!data.user || !data.session) throw new Error("Login failed");
@@ -528,65 +584,92 @@ app.post("/login", async (req, res) => {
       return res.status(401).json({ success: false, error: "Verify email first" });
     }
 
-    // Fetch user profile
+    const userId = data.user.id;
+
+    // 2️⃣ Fetch user profile
     const { data: profile } = await supabase
       .from("users")
       .select("name, is_premium")
-      .eq("id", data.user.id)
+      .eq("id", userId)
       .maybeSingle();
 
-    // Fetch latest active terms
-    const { data: activeTerms } = await supabase
+    // 3️⃣ Fetch latest active terms
+    const { data: activeTerms, error: termsError } = await supabase
       .from("terms_conditions")
-      .select("id, version")
+      .select("id, version, content")
       .eq("is_active", true)
       .order("created_at", { ascending: false })
       .limit(1)
       .single();
 
-    let termsAccepted = true;
+    let termsRequired = false;
+    let termsVersion = null;
+    let termsContent = null;
 
     if (activeTerms) {
-      const { data: accepted } = await supabase
+      // 4️⃣ Check if user already accepted
+      const { data: acceptance } = await supabase
         .from("user_terms_acceptance")
         .select("id")
-        .eq("user_id", data.user.id)
+        .eq("user_id", userId)
         .eq("terms_id", activeTerms.id)
         .maybeSingle();
 
-      termsAccepted = !!accepted;
+      if (!acceptance) {
+        termsRequired = true;
+        termsVersion = activeTerms.version;
+        termsContent = activeTerms.content;
+      }
     }
 
+    // 5️⃣ Respond with login info + T&C if not accepted
     res.json({
       success: true,
       message: "Login successful",
       access_token: data.session.access_token,
       refresh_token: data.session.refresh_token,
-
       user: {
+        id: userId,
         email,
         name: profile?.name || "",
         is_premium: profile?.is_premium || false
       },
-
-      // 🔐 THIS CONTROLS T&C FLOW
-      terms_required: !termsAccepted,
-      terms_version: termsAccepted ? null : activeTerms?.version
+      terms_required: termsRequired,
+      terms_version: termsVersion,
+      terms_content: termsContent
     });
 
   } catch (err) {
     res.status(401).json({ success: false, error: err.message });
   }
 });
+app.get("/terms/latest", requireAuth, async (req, res) => {
+  const { data, error } = await supabase
+    .from("terms_conditions")
+    .select("id, version, content")
+    .eq("is_active", true)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .single();
 
+  if (error || !data) {
+    return res.status(404).json({ success: false, error: "No active terms" });
+  }
 
+  res.json({ success: true, terms: data });
+});
+
+/* =======================
+   ACCEPT T&C
+======================= */
 app.post("/terms/accept", requireAuth, async (req, res) => {
   try {
     const userId = req.user.id;
 
+    // 1️⃣ Get latest active terms
     const { data: terms } = await supabase
       .from("terms_conditions")
-      .select("id")
+      .select("id, version")
       .eq("is_active", true)
       .order("created_at", { ascending: false })
       .limit(1)
@@ -596,16 +679,38 @@ app.post("/terms/accept", requireAuth, async (req, res) => {
       return res.status(500).json({ success: false, error: "Terms not available" });
     }
 
-    await supabase.from("user_terms_acceptance").insert({
-      user_id: userId,
-      terms_id: terms.id
+    // 2️⃣ Insert acceptance (ignore duplicate)
+    await supabase
+      .from("user_terms_acceptance")
+      .upsert({ user_id: userId, terms_id: terms.id })
+      .eq("user_id", userId)
+      .eq("terms_id", terms.id);
+
+    // 3️⃣ Fetch updated user profile
+    const { data: profile } = await supabase
+      .from("users")
+      .select("name, is_premium, email")
+      .eq("id", userId)
+      .maybeSingle();
+
+    // 4️⃣ Respond with user info and T&C accepted
+    res.json({
+      success: true,
+      message: "Terms accepted",
+      user: {
+        id: userId,
+        email: profile?.email || "",
+        name: profile?.name || "",
+        is_premium: profile?.is_premium || false
+      },
+      terms_required: false
     });
 
-    res.json({ success: true, message: "Terms accepted" });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // GET /referral-code
 app.get('/referral-code', requireAuth, async (req, res) => {
@@ -631,6 +736,88 @@ app.get('/referral-code', requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message || "Something went wrong" });
   }
 });
+// POST /users/profile-image
+app.post(
+  "/users/profile-image",
+  requireAuth,
+  (req, res, next) => {
+    uploadProfile.single("image")(req, res, (err) => {
+      if (err) {
+        if (err.code === "LIMIT_FILE_SIZE") {
+          return res.status(400).json({
+            success: false,
+            error: "File too large. Maximum size is 500 KB."
+          });
+        }
+        return res.status(400).json({ success: false, error: err.message });
+      }
+      next();
+    });
+  },
+  async (req, res) => {
+    try {
+      const userId = req.user.id;
+
+      if (!req.file) {
+        return res.status(400).json({
+          success: false,
+          error: "No file uploaded"
+        });
+      }
+
+      // 🔹 AUTO RESIZE TO SQUARE
+      const resizedImage = await sharp(req.file.buffer)
+        .resize(512, 512, {
+          fit: "cover",
+          position: "center"
+        })
+        .jpeg({ quality: 90 })
+        .toBuffer();
+
+      const bucket = "profile";
+      const fileName = `${userId}_${Date.now()}.jpg`;
+
+      // Upload resized image
+      const { error: uploadError } = await supabaseAdmin
+        .storage
+        .from(bucket)
+        .upload(fileName, resizedImage, {
+          cacheControl: "3600",
+          upsert: true,
+          contentType: "image/jpeg"
+        });
+
+      if (uploadError) throw uploadError;
+
+      // Public URL
+      const { publicUrl } = supabaseAdmin
+        .storage
+        .from(bucket)
+        .getPublicUrl(fileName);
+
+      // Save URL
+      const { error: updateError } = await supabase
+        .from("users")
+        .update({ profile_image_url: publicUrl })
+        .eq("id", userId);
+
+      if (updateError) throw updateError;
+
+      res.json({
+        success: true,
+        message: "Profile image updated successfully",
+        profile_image_url: publicUrl
+      });
+
+    } catch (err) {
+      console.error("Profile upload error:", err.message);
+      res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+  }
+);
 
 // Forgot / Reset Password
 app.post("/forgot-password", async (req, res) => {
@@ -981,7 +1168,21 @@ app.get("/products", async (req, res) => {
   if (error) return res.status(400).json({ success: false, error: error.message });
   res.json({ success: true, products: data });
 });
-app.post('/api/admin/product/add', requireAdmin, upload.single('image'), async (req, res) => {
+
+// ------------------------
+// Admin route: Add digital product
+// ------------------------
+app.post('/api/admin/product/add', requireAdmin, (req, res, next) => {
+  uploadProductImage.single('image')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ success: false, error: 'File too large. Maximum allowed size is 300 KB.' });
+      }
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    next();
+  });
+}, async (req, res) => {
   try {
     const { symbol, name, description, price, stock, max_resell_price } = req.body;
     const file = req.file;
@@ -990,21 +1191,37 @@ app.post('/api/admin/product/add', requireAdmin, upload.single('image'), async (
       return res.status(400).json({ success: false, error: 'Missing required fields or image' });
     }
 
-    // 1️⃣ Upload image to Supabase Storage
-    const filePath = `products/${symbol}_${Date.now()}_${file.originalname}`;
+    // ------------------------
+    // Resize image to square 500x500 px using Sharp
+    // ------------------------
+    const resizedBuffer = await sharp(file.buffer)
+      .resize({
+        width: 500,
+        height: 500,
+        fit: 'contain',               // maintain aspect ratio, add padding if needed
+        background: { r: 255, g: 255, b: 255, alpha: 1 } // white background
+      })
+      .toFormat('jpeg', { quality: 90 }) // convert to JPEG
+      .toBuffer();
+
+    // ------------------------
+    // Upload to Supabase Storage (digital_products bucket)
+    // ------------------------
+    const filePath = `products/${symbol}_${Date.now()}.jpeg`;
     const { error: uploadError } = await supabaseAdmin.storage
-      .from('product-images')
-      .upload(filePath, file.buffer, { upsert: true });
+      .from('digital_products')
+      .upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
 
     if (uploadError) {
       console.error('❌ Product image upload failed:', uploadError);
       return res.status(500).json({ success: false, error: 'Image upload failed' });
     }
 
-    // 2️⃣ Get public URL (or signed URL)
-    const imageUrl = supabaseAdmin.storage.from('product-images').getPublicUrl(filePath).data.publicUrl;
+    const imageUrl = supabaseAdmin.storage.from('digital_products').getPublicUrl(filePath).data.publicUrl;
 
-    // 3️⃣ Insert product into DB
+    // ------------------------
+    // Insert product into DB
+    // ------------------------
     const { data, error: insertError } = await supabaseAdmin.from('products').insert([{
       symbol,
       name,
@@ -1017,52 +1234,202 @@ app.post('/api/admin/product/add', requireAdmin, upload.single('image'), async (
 
     if (insertError) throw insertError;
 
-    res.json({ success: true, message: 'Product added', product: data[0] });
+    res.json({
+      success: true,
+      message: 'Product added',
+      product: data[0]
+    });
 
   } catch (err) {
     console.error('❌ Add product error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to add product' });
   }
 });
-// ===================================
-// Get all users resell products (WITH IMAGE)
-// ===================================
-app.get("/resell/all", async (req, res) => {
+// POST /api/admin/physical-product/add
+app.post('/api/admin/physical-product/add', requireAdmin, (req, res, next) => {
+  uploadPhysicalImage.single('image')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ success: false, error: 'File too large. Maximum allowed size is 300 KB.' });
+      }
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    next();
+  });
+}, async (req, res) => {
   try {
+    const { symbol, name, description, price, stock, max_resell_price, returnable } = req.body;
+    const file = req.file;
+
+    if (!symbol || !name || !price || !stock || !file) {
+      return res.status(400).json({ success: false, error: 'Missing required fields or image' });
+    }
+
+    // Resize image to square 500x500 px using Sharp
+    const resizedBuffer = await sharp(file.buffer)
+      .resize({
+        width: 500,
+        height: 500,
+        fit: 'contain',
+        background: { r: 255, g: 255, b: 255, alpha: 1 }
+      })
+      .toFormat('jpeg', { quality: 90 })
+      .toBuffer();
+
+    // Upload to Supabase Storage
+    const filePath = `products/${symbol}_${Date.now()}.jpeg`;
+    const { error: uploadError } = await supabaseAdmin.storage
+      .from('physical_products')
+      .upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+
+    if (uploadError) {
+      console.error('❌ Physical product image upload failed:', uploadError);
+      return res.status(500).json({ success: false, error: 'Image upload failed' });
+    }
+
+    const imageUrl = supabaseAdmin.storage.from('physical_products').getPublicUrl(filePath).data.publicUrl;
+
+    // Insert physical product into DB
+    const { data, error: insertError } = await supabaseAdmin.from('physical_products').insert([{
+      symbol,
+      name,
+      description,
+      price,
+      stock,
+      max_resell_price: max_resell_price || null,
+      returnable: returnable === 'true' ? true : false,
+      image_url: imageUrl
+    }]);
+
+    if (insertError) throw insertError;
+
+    res.json({
+      success: true,
+      message: 'Physical product added',
+      product: data[0]
+    });
+
+  } catch (err) {
+    console.error('❌ Add physical product error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to add physical product' });
+  }
+});
+// GET /api/products/physical
+app.get('/api/products/physical', async (req, res) => {
+  try {
+    // Fetch all active physical products including stock
     const { data, error } = await supabase
-      .from("resell_orders")
+      .from('physical_products')
       .select(`
-        id,
         symbol,
-        quantity,
-        sell_price,
-        created_at,
-        products (
-          name,
-          image_url
-        )
+        name,
+        description,
+        price,
+        max_resell_price,
+        returnable,
+        image_url,
+        stock
       `)
-      .eq("status", "active")
-      .order("created_at", { ascending: false });
+      .eq('is_active', true)
+      .order('created_at', { ascending: false });
 
     if (error) throw error;
 
-    // Format response
-    const products = data.map(item => ({
-      sell_id: item.id,
-      symbol: item.symbol,
-      name: item.products.name,
-      image: item.products.image_url,
-      quantity: item.quantity,
-      sell_price: item.sell_price,
-      created_at: item.created_at
-    }));
+    res.json({
+      success: true,
+      products: data
+    });
+
+  } catch (err) {
+    console.error('❌ Fetch physical products error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to fetch products' });
+  }
+});
+
+// GET /api/resell/all
+app.get('/api/resell/all', async (req, res) => {
+  try {
+    // Fetch active user-sell digital products
+    const { data: digitalData, error: digitalError } = await supabase
+      .from('user_sell_products')
+      .select(`
+        id,
+        product_type,
+        quantity,
+        sell_price,
+        created_at,
+        digital_product_id (
+          name,
+          image_url,
+          stock,
+          max_resell_price
+        )
+      `)
+      .eq('status', 'listed')
+      .eq('product_type', 'digital')
+      .order('created_at', { ascending: false });
+
+    if (digitalError) throw digitalError;
+
+    // Fetch active user-sell physical products
+    const { data: physicalData, error: physicalError } = await supabase
+      .from('user_sell_products')
+      .select(`
+        id,
+        product_type,
+        quantity,
+        sell_price,
+        created_at,
+        physical_product_id (
+          name,
+          image_url,
+          stock,
+          max_resell_price,
+          returnable
+        )
+      `)
+      .eq('status', 'listed')
+      .eq('product_type', 'physical')
+      .order('created_at', { ascending: false });
+
+    if (physicalError) throw physicalError;
+
+    // Combine and format without exposing internal IDs
+    const products = [
+      ...digitalData.map(item => ({
+        sell_id: item.id,               // only frontend reference
+        type: 'digital',
+        name: item.digital_product_id.name,
+        image: item.digital_product_id.image_url,
+        stock: item.digital_product_id.stock,
+        max_resell_price: item.digital_product_id.max_resell_price,
+        quantity: item.quantity,
+        sell_price: item.sell_price,
+        created_at: item.created_at
+      })),
+      ...physicalData.map(item => ({
+        sell_id: item.id,
+        type: 'physical',
+        name: item.physical_product_id.name,
+        image: item.physical_product_id.image_url,
+        stock: item.physical_product_id.stock,
+        max_resell_price: item.physical_product_id.max_resell_price,
+        returnable: item.physical_product_id.returnable,
+        quantity: item.quantity,
+        sell_price: item.sell_price,
+        created_at: item.created_at
+      }))
+    ];
+
+    // Sort by newest first
+    products.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
     res.json({
       success: true,
       total: products.length,
       products
     });
+
   } catch (err) {
     console.error("[RESELL ALL ERROR]", err);
     res.status(500).json({
@@ -1072,103 +1439,280 @@ app.get("/resell/all", async (req, res) => {
   }
 });
 
-// GET /purchases - fetch logged-in user's paid purchases
+
+// ============================
+// GET /purchases - logged-in user's successful purchases
+// ============================
 app.get("/purchases", requireAuth, async (req, res) => {
   try {
-    // ✅ Get user ID from token
-    const user_id = req.user.id; // or req.user.sub if your JWT uses 'sub'
+    const user_id = req.user.id;
 
-    // Fetch purchases for this user only
-    const { data: purchases, error } = await supabase
-      .from("razorpay_payments")
-      .select("*")
+    // Fetch user's paid purchases
+    const { data, error } = await supabase
+      .from("purchases")
+      .select(`
+        id,
+        quantity,
+        price,
+        total_amount,
+        status,
+        created_at,
+        digital_product_id (
+          name,
+          image_url,
+          max_resell_price
+        ),
+        physical_product_id (
+          name,
+          image_url,
+          max_resell_price,
+          returnable
+        )
+      `)
       .eq("user_id", user_id)
-      .eq("status", "paid")        // only successful payments
-      .order("created_at", { ascending: false }); // latest first
+      .eq("status", "purchased")
+      .order("created_at", { ascending: false });
 
     if (error) throw error;
 
-    res.json({ success: true, purchases });
+    // Format response: only user-facing fields, hide IDs
+    const purchases = data.map(p => {
+      if (p.digital_product_id) {
+        return {
+          type: "digital",
+          name: p.digital_product_id.name,
+          image: p.digital_product_id.image_url,
+          max_resell_price: p.digital_product_id.max_resell_price,
+          quantity: p.quantity,
+          price: p.price,
+          total_amount: p.total_amount,
+          status: p.status,
+          created_at: p.created_at
+        };
+      } else if (p.physical_product_id) {
+        return {
+          type: "physical",
+          name: p.physical_product_id.name,
+          image: p.physical_product_id.image_url,
+          max_resell_price: p.physical_product_id.max_resell_price,
+          returnable: p.physical_product_id.returnable,
+          quantity: p.quantity,
+          price: p.price,
+          total_amount: p.total_amount,
+          status: p.status,
+          created_at: p.created_at
+        };
+      }
+    });
+
+    res.json({ success: true, total: purchases.length, purchases });
   } catch (err) {
     console.error("❌ /purchases error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-
-// POST /buy - buy a product
+// ============================
+// POST /buy - buy a product (digital or physical)
+// ============================
+// ============================
+// POST /buy - buy a product (digital or physical)
+// ============================
 app.post("/buy", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user ID from token
-    const { symbol, quantity, sell_id } = req.body;
+    const user_id = req.user.id;
+    const { symbol, quantity, sell_id, buyer_address } = req.body;
 
-    if (!symbol || !quantity) throw new Error("Missing fields");
+    if (!symbol || !quantity || quantity <= 0) {
+      throw new Error("Missing or invalid required fields");
+    }
 
-    // 1️⃣ Fetch product
-    const { data: product, error: productError } = await supabase
+    let product, productType;
+
+    // 1️⃣ Try digital products first
+    const { data: digitalData } = await supabase
       .from("products")
       .select("*")
       .eq("symbol", symbol)
       .maybeSingle();
-    if (productError) throw productError;
-    if (!product) throw new Error("Product not found");
+
+    if (digitalData) {
+      product = digitalData;
+      productType = "digital";
+    } else {
+      // 2️⃣ Try physical products
+      const { data: physicalData } = await supabase
+        .from("physical_products")
+        .select("*")
+        .eq("symbol", symbol)
+        .maybeSingle();
+      if (!physicalData) throw new Error("Product not found");
+      product = physicalData;
+      productType = "physical";
+    }
 
     // 2️⃣ Calculate total amount
-    const totalAmount = product.price * quantity;
+    let totalAmount = Number(product.price);
+    let sellerAddress = null;
+
+    // 3️⃣ For physical user-listed product, fetch seller pickup address
+    if (productType === "physical" && sell_id) {
+      const { data: listingData, error } = await supabase
+        .from("user_sell_products")
+        .select("seller_pickup_address, sell_price")
+        .eq("id", sell_id)
+        .eq("status", "listed")
+        .maybeSingle();
+
+      if (error || !listingData) throw new Error("Invalid or inactive seller listing");
+
+      sellerAddress = listingData.seller_pickup_address;
+      if (!sellerAddress) throw new Error("Seller pickup address is required for resell");
+
+      totalAmount = Number(listingData.sell_price) * Number(quantity); // use resell price
+    } else {
+      // Platform-listed physical or digital
+      totalAmount = Number(product.price) * Number(quantity);
+    }
 
     // 3️⃣ Create Razorpay order
     const order = await razorpay.orders.create({
       amount: totalAmount * 100, // in paise
       currency: "INR",
       receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
-      payment_capture: 1,
+      payment_capture: 1
     });
 
-    // 4️⃣ Save payment record
-    await supabase.from("razorpay_payments").insert({
-      user_id,
-      order_id: order.id,
-      amount: totalAmount,
-      currency: "INR",
-      status: "created",
-      product_symbol: symbol,
+    // 4️⃣ Insert purchase record
+    const insertData = {
       quantity,
-      sell_id: sell_id || null,
-    });
+      price: totalAmount / Number(quantity),
+      total_amount: totalAmount,
+      status: "created"
+    };
 
-    // 5️⃣ Return order info to client
+    if (productType === "digital") insertData.digital_product_id = product.id;
+    else {
+      insertData.physical_product_id = product.id;
+      insertData.user_id = user_id; // buyer only for physical products
+      if (sell_id) insertData.sell_id = sell_id; // only for user-listed physical
+    }
+
+    const { error: purchaseError } = await supabase
+      .from("purchases")
+      .insert([insertData]);
+    if (purchaseError) throw purchaseError;
+
+    // 5️⃣ Handle physical orders
+    if (productType === "physical") {
+      if (!buyer_address) throw new Error("Buyer delivery address is required for physical products");
+
+      await supabase.from("physical_orders").insert([{
+        buyer_id: user_id,
+        seller_listing_id: sell_id || null, // only for user-listed
+        product_id: product.id,
+        quantity,
+        total_amount: totalAmount,
+        status: "pending",
+        seller_pickup_address: sellerAddress, // null for platform product
+        buyer_delivery_address: buyer_address,
+        created_at: new Date().toISOString()
+      }]);
+    }
+
+    // 6️⃣ Optional: digital resell payout
+    if (productType === "digital" && sell_id) {
+      const { data: listingData } = await supabase
+        .from("user_sell_products")
+        .select("seller_id, sell_price")
+        .eq("id", sell_id)
+        .maybeSingle();
+      if (listingData) {
+        await supabase.from("seller_payouts").insert([{
+          seller_id: listingData.seller_id,
+          sell_listing_id: sell_id,
+          amount: Number(listingData.sell_price) * Number(quantity),
+          status: "initiated",
+          source: "resell",
+          related_user_id: user_id,
+          created_at: new Date().toISOString()
+        }]);
+      }
+    }
+
+    // 7️⃣ Return Razorpay order info
     res.json({
       success: true,
       order: {
         id: order.id,
         amount: order.amount,
         currency: order.currency,
-        receipt: order.receipt,
+        receipt: order.receipt
       },
-      key_id: process.env.RAZORPAY_KEY_ID,
+      key_id: process.env.RAZORPAY_KEY_ID
     });
+
   } catch (err) {
     console.error("❌ /buy error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-// LIST PRODUCT FOR RESALE
+
+// POST /resell/list
 app.post("/resell/list", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user ID from token
-    const { symbol, quantity, sell_price } = req.body;
+    const user_id = req.user.id;
+    const { symbol, quantity, sell_price, seller_pickup_address } = req.body;
 
     if (!symbol || !quantity || !sell_price) {
-      throw new Error("Missing fields");
+      throw new Error("Missing required fields");
     }
 
-    const { error } = await supabase.rpc("list_product_for_resell", {
-      p_user_id: user_id,
-      p_symbol: symbol,
-      p_quantity: quantity,
-      p_sell_price: sell_price
-    });
+    let product, product_type;
+
+    // Check digital product
+    const { data: digitalData } = await supabase
+      .from("products")
+      .select("*")
+      .eq("symbol", symbol)
+      .maybeSingle();
+
+    if (digitalData) {
+      product = digitalData;
+      product_type = "digital";
+    } else {
+      // Check physical product
+      const { data: physicalData } = await supabase
+        .from("physical_products")
+        .select("*")
+        .eq("symbol", symbol)
+        .maybeSingle();
+
+      if (!physicalData) throw new Error("Product not found");
+
+      product = physicalData;
+      product_type = "physical";
+
+      if (!seller_pickup_address) throw new Error("Seller pickup address is required for physical products");
+    }
+
+    const insertData = {
+      seller_id: user_id,
+      product_type,
+      quantity,
+      sell_price
+    };
+
+    if (product_type === "digital") insertData.digital_product_id = product.id;
+    else {
+      insertData.physical_product_id = product.id;
+      insertData.seller_pickup_address = seller_pickup_address;
+    }
+
+    const { data, error } = await supabase
+      .from("user_sell_products")
+      .insert([insertData]);
 
     if (error) throw error;
 
@@ -1178,39 +1722,419 @@ app.post("/resell/list", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// ============================
-// Get My Resell Listings
-// ============================
+// POST /physical/update-addresses
+app.post("/physical/update-addresses", requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id;
+    const { sell_id, seller_pickup_address, buyer_delivery_address } = req.body;
+
+    if (!sell_id) {
+      throw new Error("sell_id is required");
+    }
+
+    // 1️⃣ Fetch the resale listing
+    const { data: listing, error: listingError } = await supabase
+      .from("user_sell_products")
+      .select("id, product_type")
+      .eq("id", sell_id)
+      .eq("seller_id", user_id)
+      .maybeSingle();
+
+    if (listingError) throw listingError;
+    if (!listing) throw new Error("Resale listing not found");
+
+    if (listing.product_type !== "physical") {
+      throw new Error("Address updates are only allowed for physical products");
+    }
+
+    // 2️⃣ Update seller pickup address if provided
+    if (seller_pickup_address && seller_pickup_address.trim().length > 0) {
+      const { error: sellerUpdateError } = await supabase
+        .from("user_sell_products")
+        .update({ seller_pickup_address })
+        .eq("id", sell_id);
+
+      if (sellerUpdateError) throw sellerUpdateError;
+    }
+
+    // 3️⃣ Update buyer delivery address for pending physical orders
+    if (buyer_delivery_address && buyer_delivery_address.trim().length > 0) {
+      const { error: buyerUpdateError } = await supabase
+        .from("physical_orders")
+        .update({ buyer_delivery_address })
+        .eq("seller_listing_id", sell_id)
+        .eq("status", "pending"); // Only pending orders can change delivery address
+
+      if (buyerUpdateError) throw buyerUpdateError;
+    }
+
+    res.json({
+      success: true,
+      message: "Addresses updated successfully",
+      updated: {
+        seller_pickup_address: seller_pickup_address || null,
+        buyer_delivery_address: buyer_delivery_address || null
+      }
+    });
+  } catch (err) {
+    console.error("❌ /physical/update-addresses error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// GET /resell/my - logged-in user's resale listings
 app.get("/resell/my", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
 
-    const { data, error } = await supabase
-      .from("resell_orders")
+    // Fetch user's digital resale products
+    const { data: digitalData, error: digitalError } = await supabase
+      .from("user_sell_products")
       .select(`
-        id,
-        symbol,
         quantity,
         sell_price,
-        status,
-        created_at
+        created_at,
+        digital_product_id (
+          symbol,
+          name,
+          image_url,
+          stock,
+          max_resell_price
+        )
       `)
       .eq("seller_id", user_id)
+      .eq("product_type", "digital")
+      .eq("status", "listed")
       .order("created_at", { ascending: false });
 
-    if (error) throw error;
+    if (digitalError) throw digitalError;
+
+    // Fetch user's physical resale products
+    const { data: physicalData, error: physicalError } = await supabase
+      .from("user_sell_products")
+      .select(`
+        quantity,
+        sell_price,
+        created_at,
+        seller_pickup_address,
+        physical_product_id (
+          symbol,
+          name,
+          image_url,
+          stock,
+          max_resell_price,
+          returnable
+        )
+      `)
+      .eq("seller_id", user_id)
+      .eq("product_type", "physical")
+      .eq("status", "listed")
+      .order("created_at", { ascending: false });
+
+    if (physicalError) throw physicalError;
+
+    // Format response
+    const listings = [
+      ...digitalData.map(item => ({
+        type: "digital",
+        symbol: item.digital_product_id.symbol,
+        name: item.digital_product_id.name,
+        image: item.digital_product_id.image_url,
+        stock: item.digital_product_id.stock,
+        max_resell_price: item.digital_product_id.max_resell_price,
+        quantity: item.quantity,
+        sell_price: item.sell_price,
+        created_at: item.created_at
+      })),
+      ...physicalData.map(item => ({
+        type: "physical",
+        symbol: item.physical_product_id.symbol,
+        name: item.physical_product_id.name,
+        image: item.physical_product_id.image_url,
+        stock: item.physical_product_id.stock,
+        max_resell_price: item.physical_product_id.max_resell_price,
+        returnable: item.physical_product_id.returnable,
+        seller_pickup_address: item.seller_pickup_address,
+        quantity: item.quantity,
+        sell_price: item.sell_price,
+        created_at: item.created_at
+      }))
+    ];
+
+    // Sort by created_at descending
+    listings.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
     res.json({
       success: true,
-      total_listed: data.length,
-      listings: data
+      total_listed: listings.length,
+      listings
     });
+
   } catch (err) {
     console.error("[MY RESELL ERROR]", err);
     res.status(500).json({
       success: false,
-      error: "Failed to fetch resell listings"
+      error: "Failed to fetch your resale listings"
     });
+  }
+});
+// =========================
+// GET /orders
+// Fetch all orders for logged-in user
+// =========================
+app.get("/orders", requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.id; // from JWT
+    // Fetch orders for this user
+    const { data, error } = await supabase
+      .from("physical_orders")
+      .select(`
+        id,
+        status,
+        quantity,
+        total_amount,
+        created_at,
+        product:physical_products(name, image_url, price)
+      `)
+      .eq("buyer_id", userId)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    // Map internal UUID to display-friendly Order ID (first 8 chars)
+    const orders = data.map(order => ({
+      orderId: order.id.slice(0, 8), // display only
+      status: order.status,
+      quantity: order.quantity,
+      total_amount: order.total_amount,
+      created_at: order.created_at,
+      product: order.product
+    }));
+
+    res.json({ success: true, orders });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =========================
+// GET /orders/:orderId
+// Fetch single order details for logged-in user
+// =========================
+// GET /orders/:orderId
+// Fetch single order with role-based masking
+// =========================
+app.get("/orders/:orderId", requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { orderId } = req.params;
+
+    // Fetch order + product
+    const { data, error } = await supabase
+      .from("physical_orders")
+      .select(`
+        buyer_id,
+        seller_listing_id,
+        status,
+        quantity,
+        total_amount,
+        pickup_date,
+        delivered_date,
+        seller_pickup_address,
+        buyer_delivery_address,
+        created_at,
+        product:physical_products(name, image_url, description, price)
+      `)
+      .ilike("id", `${orderId}%`)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, error: "Order not found" });
+
+    // Base order info (no IDs exposed)
+    let order = {
+      orderId: orderId,
+      status: data.status,
+      quantity: data.quantity,
+      total_amount: data.total_amount,
+      pickup_date: data.pickup_date,
+      delivered_date: data.delivered_date,
+      created_at: data.created_at,
+      product: data.product
+    };
+
+    // Role-based masking
+    if (data.buyer_id === userId) {
+      // Buyer → only show delivery address
+      order.buyer_delivery_address = data.buyer_delivery_address;
+    } else if (data.seller_listing_id) {
+      // Check if current user is seller
+      const { data: listingData } = await supabase
+        .from("user_sell_products")
+        .select("seller_id")
+        .eq("id", data.seller_listing_id)
+        .maybeSingle();
+
+      if (listingData && listingData.seller_id === userId) {
+        // Seller → only show pickup address
+        order.seller_pickup_address = data.seller_pickup_address;
+      } else {
+        return res.status(403).json({ success: false, error: "Unauthorized" });
+      }
+    } else {
+      // Not buyer or seller → block access
+      return res.status(403).json({ success: false, error: "Unauthorized" });
+    }
+
+    res.json({ success: true, order });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+
+
+app.get("/admin/orders", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("physical_orders")
+      .select(`
+        id,
+        status,
+        quantity,
+        total_amount,
+        pickup_date,
+        delivered_date,
+        seller_pickup_address,
+        buyer_delivery_address,
+        created_at,
+        product:physical_products(name, image_url, description, price),
+        buyer:users(name,email),
+        seller:user_sell_products!inner(seller_id)
+      `)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    const orders = data.map(order => {
+      const sellerInfo = order.seller?.seller_id
+        ? { name: order.seller.seller_id } // you can expand if needed
+        : null;
+
+      return {
+        orderId: order.id.slice(0,8),
+        status: order.status,
+        quantity: order.quantity,
+        total_amount: order.total_amount,
+        pickup_date: order.pickup_date,
+        delivered_date: order.delivered_date,
+        created_at: order.created_at,
+        seller_pickup_address: order.seller_pickup_address,
+        buyer_delivery_address: order.buyer_delivery_address,
+        product: order.product,
+        buyer: order.buyer ? { name: order.buyer.name, email: order.buyer.email } : null,
+        seller: sellerInfo
+      };
+    });
+
+    res.json({ success: true, orders });
+  } catch (err) {
+    console.error("[Admin /orders] Error:", err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// =========================
+// PATCH /admin/orders/:orderId/status
+// Admin manually updates order status
+// =========================
+app.patch("/admin/orders/:orderId/status", async (req, res) => {
+  try {
+    const { orderId } = req.params;
+    const { status } = req.body;
+
+    const validStatuses = ['pending','picked_up','packed','shipped','out_for_delivery','delivered','cancelled'];
+    if (!validStatuses.includes(status)) {
+      return res.status(400).json({ success: false, error: "Invalid status" });
+    }
+
+    // 1️⃣ Find order by first 8 chars
+    const { data: orderData, error: fetchError } = await supabase
+      .from("physical_orders")
+      .select(`
+        id,
+        quantity,
+        total_amount,
+        pickup_date,
+        delivered_date,
+        status,
+        buyer_id,
+        seller_listing_id,
+        seller_pickup_address,
+        buyer_delivery_address,
+        created_at,
+        product:physical_products(name,image_url,description,price)
+      `)
+      .ilike("id", `${orderId}%`)
+      .maybeSingle();
+
+    if (fetchError) throw fetchError;
+    if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
+
+    // 2️⃣ Update status
+    const { data: updatedOrder, error: updateError } = await supabase.rpc(
+      'update_physical_order_status', 
+      { p_order_id: orderData.id, p_new_status: status }
+    );
+    if (updateError) throw updateError;
+
+    // 3️⃣ Fetch buyer info
+    const { data: buyerInfo } = await supabase
+      .from("users")
+      .select("name,email")
+      .eq("id", orderData.buyer_id)
+      .maybeSingle();
+
+    // 4️⃣ Fetch seller info if exists
+    let sellerInfo = null;
+    if (orderData.seller_listing_id) {
+      const { data: listingData } = await supabase
+        .from("user_sell_products")
+        .select("seller_id")
+        .eq("id", orderData.seller_listing_id)
+        .maybeSingle();
+
+      if (listingData?.seller_id) {
+        const { data: sellerData } = await supabase
+          .from("users")
+          .select("name,email")
+          .eq("id", listingData.seller_id)
+          .maybeSingle();
+        if (sellerData) sellerInfo = sellerData;
+      }
+    }
+
+    res.json({
+      success: true,
+      order: {
+        orderId: updatedOrder.id.slice(0,8),
+        status: updatedOrder.status,
+        quantity: updatedOrder.quantity,
+        total_amount: updatedOrder.total_amount,
+        pickup_date: updatedOrder.pickup_date,
+        delivered_date: updatedOrder.delivered_date,
+        created_at: updatedOrder.created_at,
+        seller_pickup_address: updatedOrder.seller_pickup_address,
+        buyer_delivery_address: updatedOrder.buyer_delivery_address,
+        product: updatedOrder.product,
+        buyer: buyerInfo ? { name: buyerInfo.name, email: buyerInfo.email } : null,
+        seller: sellerInfo
+      }
+    });
+
+  } catch (err) {
+    console.error("[Admin PATCH /orders/:id] Error:", err.message);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
@@ -1220,6 +2144,7 @@ app.post("/resell/cancel", requireAuth, async (req, res) => {
     const user_id = req.user.id; // ✅ get user ID from token
     const { sell_id } = req.body;
 
+    
     if (!sell_id) throw new Error("sell_id is required");
 
     const { error } = await supabase.rpc("cancel_resell_listing", {
@@ -1268,25 +2193,41 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
 // -----------------------
 // Upload chunk or single file
 // -----------------------
-app.post("/upload-content", requireAuth, upload.single("file"), async (req, res) => {
+app.post("/upload-content", requireAuth, (req, res, next) => {
+  // Multer middleware with 50 MB limit
+  upload.single("file")(req, res, (err) => {
+    if (err) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(400).json({
+          success: false,
+          error: "File too large. Maximum size is 50 MB."
+        });
+      }
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    next();
+  });
+}, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
 
     const creator_id = req.user.id;
-    let { upload_id, chunk_index, total_chunks, title, description, category: clientCategory } = req.body;
+    let { upload_id, chunk_index, total_chunks, title, description, category: clientCategory, thumbnail_provided } = req.body;
 
     chunk_index = chunk_index !== undefined ? Number(chunk_index) : undefined;
     total_chunks = total_chunks !== undefined ? Number(total_chunks) : undefined;
 
-    const file_type = req.file.mimetype.startsWith("video/") ? "video" : "image";
+    const isVideo = req.file.mimetype.startsWith("video/");
+    let file_type = isVideo ? "video" : "image";
+    let display_type = "post"; // default for image
+    let thumbnailUrl = null;
 
     // -----------------------
-    // Chunked / Resumable Upload
+    // Chunked Upload Logic
     // -----------------------
     if (chunk_index !== undefined && total_chunks !== undefined) {
       const uploadDir = path.join(TMP_UPLOAD_DIR, upload_id);
       fs.mkdirSync(uploadDir, { recursive: true });
-
       const chunkPath = path.join(uploadDir, `chunk_${chunk_index}`);
       fs.writeFileSync(chunkPath, req.file.buffer);
 
@@ -1314,7 +2255,6 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
         const finalBuffer = Buffer.concat(buffers);
         const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
 
-        // Upload using server client
         const { error: storageError } = await supabaseAdmin.storage
           .from("content")
           .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
@@ -1322,7 +2262,79 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
         const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
-        // ✅ Use Admin client here as well
+        // -----------------------
+        // Video/Image Thumbnail
+        // -----------------------
+        if (isVideo) {
+          if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
+          else {
+            // Middle frame thumbnail
+            const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
+            fs.writeFileSync(tmpVideoPath, finalBuffer);
+
+            const metadata = await new Promise((resolve, reject) =>
+              ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
+            );
+
+            const { width, height, duration } = metadata.streams[0];
+            display_type = height > width ? "reel" : "long";
+
+            const tmpThumbPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
+            const middleTime = duration / 2;
+
+            await new Promise((resolve, reject) => {
+              ffmpeg(tmpVideoPath)
+                .screenshots({
+                  timestamps: [middleTime],
+                  filename: path.basename(tmpThumbPath),
+                  folder: TMP_UPLOAD_DIR
+                })
+                .on("end", resolve)
+                .on("error", reject);
+            });
+
+            // Resize thumbnail
+            let resizedThumb;
+            if (display_type === "reel") {
+              resizedThumb = await sharp(tmpThumbPath)
+                .resize(1080, 1920, { fit: "cover" })
+                .jpeg({ quality: 80 })
+                .toBuffer();
+            } else {
+              resizedThumb = await sharp(tmpThumbPath)
+                .resize(1280, 720, { fit: "cover" })
+                .jpeg({ quality: 80 })
+                .toBuffer();
+            }
+
+            const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
+            await supabaseAdmin.storage
+              .from("content")
+              .upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
+
+            const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
+            thumbnailUrl = thumbData.publicUrl;
+
+            fs.unlinkSync(tmpVideoPath);
+            fs.unlinkSync(tmpThumbPath);
+          }
+        } else {
+          // Image resize like Instagram post (1080x1080)
+          const resizedImage = await sharp(finalBuffer)
+            .resize(1080, 1080, { fit: "cover" })
+            .jpeg({ quality: 80 })
+            .toBuffer();
+
+          const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
+          await supabaseAdmin.storage
+            .from("content")
+            .upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
+
+          const { data: imgData } = supabaseAdmin.storage.from("content").getPublicUrl(imagePath);
+          thumbnailUrl = imgData.publicUrl;
+        }
+
+        // Insert into content
         const { data: contentData, error: insertError } = await supabaseAdmin
           .from("content")
           .insert({
@@ -1332,6 +2344,7 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
             category: clientCategory || "post",
             file_type,
             content_url: publicUrl.publicUrl,
+            thumbnail_url: thumbnailUrl,
             created_at: new Date()
           })
           .select()
@@ -1340,7 +2353,20 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
 
         fs.rmSync(uploadDir, { recursive: true, force: true });
 
-        return res.json({ success: true, content: contentData, progress: 100 });
+        return res.json({
+          success: true,
+          content: {
+            id: contentData.id,
+            title: contentData.title,
+            description: contentData.description,
+            content_url: contentData.content_url,
+            thumbnail_url: contentData.thumbnail_url,
+            file_type,
+            display_type,
+            category: contentData.category
+          },
+          progress: 100
+        });
       }
 
       const progress = Math.floor((uploadedChunksCount / total_chunks) * 100);
@@ -1348,19 +2374,85 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
     }
 
     // -----------------------
-    // Single File Upload
+    // Single File Upload Logic
     // -----------------------
-    const fileExt = req.file.originalname.split(".").pop();
-    const filePath = `${creator_id}/${Date.now()}.${fileExt}`;
-
+    const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
     const { error: storageError } = await supabaseAdmin.storage
       .from("content")
-      .upload(filePath, req.file.buffer, { contentType: req.file.mimetype });
+      .upload(finalFileName, req.file.buffer, { contentType: req.file.mimetype });
     if (storageError) throw storageError;
 
-    const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(filePath);
+    const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
-    // ✅ Use Admin client
+    // Video/Image thumbnail (single file)
+    if (isVideo) {
+      if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
+      else {
+        const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
+        fs.writeFileSync(tmpVideoPath, req.file.buffer);
+
+        const metadata = await new Promise((resolve, reject) =>
+          ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
+        );
+
+        const { width, height, duration } = metadata.streams[0];
+        display_type = height > width ? "reel" : "long";
+
+        const tmpThumbPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
+        const middleTime = duration / 2;
+
+        await new Promise((resolve, reject) => {
+          ffmpeg(tmpVideoPath)
+            .screenshots({
+              timestamps: [middleTime],
+              filename: path.basename(tmpThumbPath),
+              folder: TMP_UPLOAD_DIR
+            })
+            .on("end", resolve)
+            .on("error", reject);
+        });
+
+        let resizedThumb;
+        if (display_type === "reel") {
+          resizedThumb = await sharp(tmpThumbPath)
+            .resize(1080, 1920, { fit: "cover" })
+            .jpeg({ quality: 80 })
+            .toBuffer();
+        } else {
+          resizedThumb = await sharp(tmpThumbPath)
+            .resize(1280, 720, { fit: "cover" })
+            .jpeg({ quality: 80 })
+            .toBuffer();
+        }
+
+        const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
+        await supabaseAdmin.storage
+          .from("content")
+          .upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
+
+        const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
+        thumbnailUrl = thumbData.publicUrl;
+
+        fs.unlinkSync(tmpVideoPath);
+        fs.unlinkSync(tmpThumbPath);
+      }
+    } else {
+      // Image resize like Instagram
+      const resizedImage = await sharp(req.file.buffer)
+        .resize(1080, 1080, { fit: "cover" })
+        .jpeg({ quality: 80 })
+        .toBuffer();
+
+      const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
+      await supabaseAdmin.storage
+        .from("content")
+        .upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
+
+      const { data: imgData } = supabaseAdmin.storage.from("content").getPublicUrl(imagePath);
+      thumbnailUrl = imgData.publicUrl;
+    }
+
+    // Insert into content table
     const { data: contentData, error: insertError } = await supabaseAdmin
       .from("content")
       .insert({
@@ -1370,13 +2462,27 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
         category: clientCategory || "post",
         file_type,
         content_url: publicUrl.publicUrl,
+        thumbnail_url: thumbnailUrl,
         created_at: new Date()
       })
       .select()
       .single();
     if (insertError) throw insertError;
 
-    res.json({ success: true, content: contentData, progress: 100 });
+    res.json({
+      success: true,
+      content: {
+        id: contentData.id,
+        title: contentData.title,
+        description: contentData.description,
+        content_url: contentData.content_url,
+        thumbnail_url: contentData.thumbnail_url,
+        file_type,
+        display_type,
+        category: contentData.category
+      },
+      progress: 100
+    });
 
   } catch (err) {
     console.error("❌ /upload-content error:", err);
@@ -1384,19 +2490,6 @@ app.post("/upload-content", requireAuth, upload.single("file"), async (req, res)
   }
 });
 
-
-
-app.get("/content/feed/images", async (req, res) => {
-  const { data } = await supabase
-    .from("content")
-    .select("*")
-    .eq("file_type", "image")
-    .eq("is_active", true)
-    .order("created_at", { ascending: false })
-    .limit(20);
-
-  res.json({ success: true, data });
-});
 /**
  * GET /upload-content/resume
  */
