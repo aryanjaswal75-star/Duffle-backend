@@ -148,6 +148,49 @@ async function updatePassword(newPassword) {
   
   return { success: true, data };
 }
+// ======================================================
+// MIDDLEWARE: Require Terms Accepted
+// ======================================================
+async function requireTermsAccepted(req, res, next) {
+  try {
+    const userId = req.user.id;
+
+    // Latest active T&C
+    const { data: terms } = await supabase
+      .from("terms_conditions")
+      .select("id, version")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .single();
+
+    if (!terms) {
+      return res.status(500).json({ success: false, error: "Terms not configured" });
+    }
+
+    // Check acceptance
+    const { data: accepted } = await supabase
+      .from("user_terms_acceptance")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("terms_id", terms.id)
+      .maybeSingle();
+
+    if (!accepted) {
+      return res.status(403).json({
+        success: false,
+        error: "Terms & Conditions not accepted",
+        terms_required: true,
+        version: terms.version,
+        terms_id: terms.id
+      });
+    }
+
+    next();
+  } catch (err) {
+    return res.status(500).json({ success: false, error: "Terms validation failed" });
+  }
+}
 /* =======================
    ADMIN LOG HELPER
 ======================= */
@@ -481,21 +524,89 @@ app.post("/login", async (req, res) => {
     if (error) throw error;
     if (!data.user || !data.session) throw new Error("Login failed");
 
-    if (!data.user.email_confirmed_at) return res.status(401).json({ success: false, error: "Verify email first" });
+    if (!data.user.email_confirmed_at) {
+      return res.status(401).json({ success: false, error: "Verify email first" });
+    }
 
-    const { data: profile } = await supabase.from("users").select("*").eq("id", data.user.id).maybeSingle();
+    // Fetch user profile
+    const { data: profile } = await supabase
+      .from("users")
+      .select("name, is_premium")
+      .eq("id", data.user.id)
+      .maybeSingle();
+
+    // Fetch latest active terms
+    const { data: activeTerms } = await supabase
+      .from("terms_conditions")
+      .select("id, version")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .single();
+
+    let termsAccepted = true;
+
+    if (activeTerms) {
+      const { data: accepted } = await supabase
+        .from("user_terms_acceptance")
+        .select("id")
+        .eq("user_id", data.user.id)
+        .eq("terms_id", activeTerms.id)
+        .maybeSingle();
+
+      termsAccepted = !!accepted;
+    }
 
     res.json({
       success: true,
       message: "Login successful",
-      user: { id: data.user.id, email, name: profile?.name || "", is_premium: profile?.is_premium || false },
       access_token: data.session.access_token,
-      refresh_token: data.session.refresh_token
+      refresh_token: data.session.refresh_token,
+
+      user: {
+        email,
+        name: profile?.name || "",
+        is_premium: profile?.is_premium || false
+      },
+
+      // 🔐 THIS CONTROLS T&C FLOW
+      terms_required: !termsAccepted,
+      terms_version: termsAccepted ? null : activeTerms?.version
     });
+
   } catch (err) {
     res.status(401).json({ success: false, error: err.message });
   }
 });
+
+
+app.post("/terms/accept", requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    const { data: terms } = await supabase
+      .from("terms_conditions")
+      .select("id")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .single();
+
+    if (!terms) {
+      return res.status(500).json({ success: false, error: "Terms not available" });
+    }
+
+    await supabase.from("user_terms_acceptance").insert({
+      user_id: userId,
+      terms_id: terms.id
+    });
+
+    res.json({ success: true, message: "Terms accepted" });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // GET /referral-code
 app.get('/referral-code', requireAuth, async (req, res) => {
   try {
