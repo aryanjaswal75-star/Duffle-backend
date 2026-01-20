@@ -2345,22 +2345,7 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
   }
 });
 
-// -----------------------
-// Upload chunk or single file
-// -----------------------
 
-import fs from "fs";
-import path from "path";
-import sharp from "sharp";
-import ffmpeg from "fluent-ffmpeg";
-import multer from "multer";
-import { supabaseAdmin } from "./supabaseAdmin"; // your admin client
-import { requireAuth } from "./authMiddleware"; // your auth middleware
-
-const TMP_UPLOAD_DIR = "./tmp_uploads";
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
-
-// -----------------------
 // Upload chunk or single file
 // -----------------------
 app.post("/upload-content", requireAuth, async (req, res, next) => {
