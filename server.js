@@ -2376,34 +2376,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
     let file_type = isVideo ? "video" : "image";
     let display_type = "post"; // default for image
     let thumbnailUrl = null;
-    let thumbnail_compressed = false;
-
-    // -----------------------
-    // Helper: compress thumbnail <= 300 KB
-    // -----------------------
-    async function compressThumbnail(buffer) {
-      let quality = 90;
-      let compressed = await sharp(buffer).jpeg({ quality }).toBuffer();
-      let compressedFlag = false;
-
-      while (compressed.length > 300 * 1024 && quality > 10) {
-        quality -= 10;
-        compressed = await sharp(buffer).jpeg({ quality }).toBuffer();
-      }
-
-      if (compressed.length > 300 * 1024) {
-        const scaleFactor = Math.sqrt((300 * 1024) / compressed.length);
-        const metadata = await sharp(buffer).metadata();
-        compressed = await sharp(buffer)
-          .resize(Math.floor(metadata.width * scaleFactor), Math.floor(metadata.height * scaleFactor))
-          .jpeg({ quality })
-          .toBuffer();
-      }
-
-      if (compressed.length < buffer.length) compressedFlag = true;
-
-      return { buffer: compressed, compressedFlag };
-    }
 
     // -----------------------
     // Chunked Upload Logic
@@ -2420,12 +2392,12 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         upload_id,
         creator_id,
         file_type,
-        file_name: req.file.originalname,
         total_chunks,
         uploaded_chunks: uploadedChunksCount,
         status: uploadedChunksCount === total_chunks ? "completed" : "in_progress"
       }, { onConflict: "upload_id" });
 
+      // Combine chunks if all uploaded
       if (uploadedChunksCount === total_chunks) {
         const buffers = [];
         for (let i = 0; i < total_chunks; i++) {
@@ -2437,6 +2409,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         const finalBuffer = Buffer.concat(buffers);
         const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
 
+        // Upload final video/image
         const { error: storageError } = await supabaseAdmin.storage
           .from("content")
           .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
@@ -2448,25 +2421,23 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         // Video/Image Thumbnail
         // -----------------------
         if (isVideo) {
-          if (thumbnail_provided) {
-            thumbnailUrl = thumbnail_provided;
-          } else {
-            // Delete old thumbnail if exists
-            const { data: existingContent } = await supabaseAdmin
-              .from("content")
-              .select("id, thumbnail_url")
-              .eq("creator_id", creator_id)
-              .eq("file_type", "video")
-              .eq("file_name", req.file.originalname)
-              .single();
+          // Delete old thumbnail if exists
+          const { data: existingContent } = await supabaseAdmin
+            .from("content")
+            .select("id, thumbnail_url")
+            .eq("creator_id", creator_id)
+            .eq("content_url", publicUrl.publicUrl) // use content_url instead of file_name
+            .single();
 
-            if (existingContent && existingContent.thumbnail_url) {
-              const oldThumbParts = existingContent.thumbnail_url.split("/");
-              const oldThumbPath = oldThumbParts.slice(-2).join("/");
-              await supabaseAdmin.storage.from("content").remove([oldThumbPath]);
-            }
+          if (existingContent && existingContent.thumbnail_url) {
+            const oldThumbParts = existingContent.thumbnail_url.split("/");
+            const oldThumbPath = oldThumbParts.slice(-2).join("/");
+            await supabaseAdmin.storage.from("content").remove([oldThumbPath]);
+          }
 
-            // Generate new thumbnail from middle frame
+          if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
+          else {
+            // Generate thumbnail from middle frame
             const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
             fs.writeFileSync(tmpVideoPath, finalBuffer);
 
@@ -2491,15 +2462,26 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
                 .on("error", reject);
             });
 
-            let thumbBuffer = await sharp(tmpThumbPath)
-              .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
-              .jpeg({ quality: 90 })
-              .toBuffer();
-
-            const { buffer: resizedThumb, compressedFlag } = await compressThumbnail(thumbBuffer);
-            thumbnail_compressed = compressedFlag;
+            let resizedThumb;
+            if (display_type === "reel") {
+              resizedThumb = await sharp(tmpThumbPath)
+                .resize(1080, 1920, { fit: "cover" })
+                .jpeg({ quality: 80 })
+                .toBuffer();
+            } else {
+              resizedThumb = await sharp(tmpThumbPath)
+                .resize(1280, 720, { fit: "cover" })
+                .jpeg({ quality: 80 })
+                .toBuffer();
+            }
 
             const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
+
+            // Check thumbnail size < 300 KB
+            if (resizedThumb.length > 300 * 1024) {
+              return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
+            }
+
             await supabaseAdmin.storage
               .from("content")
               .upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
@@ -2511,15 +2493,19 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
             fs.unlinkSync(tmpThumbPath);
           }
         } else {
-          let imageBuffer = await sharp(finalBuffer)
+          // Image resize like Instagram post (1080x1080)
+          const resizedImage = await sharp(finalBuffer)
             .resize(1080, 1080, { fit: "cover" })
-            .jpeg({ quality: 90 })
+            .jpeg({ quality: 80 })
             .toBuffer();
 
-          const { buffer: resizedImage, compressedFlag } = await compressThumbnail(imageBuffer);
-          thumbnail_compressed = compressedFlag;
-
           const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
+
+          // Check image size < 300 KB
+          if (resizedImage.length > 300 * 1024) {
+            return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
+          }
+
           await supabaseAdmin.storage
             .from("content")
             .upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
@@ -2528,6 +2514,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
           thumbnailUrl = imgData.publicUrl;
         }
 
+        // Insert into content table
         const { data: contentData, error: insertError } = await supabaseAdmin
           .from("content")
           .insert({
@@ -2556,8 +2543,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
             thumbnail_url: contentData.thumbnail_url,
             file_type,
             display_type,
-            category: contentData.category,
-            thumbnail_compressed
+            category: contentData.category
           },
           progress: 100
         });
@@ -2578,14 +2564,13 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
     const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
+    // Delete old thumbnail for single video upload
     if (isVideo) {
-      // Delete old thumbnail
       const { data: existingContent } = await supabaseAdmin
         .from("content")
         .select("id, thumbnail_url")
         .eq("creator_id", creator_id)
-        .eq("file_type", "video")
-        .eq("file_name", req.file.originalname)
+        .eq("content_url", publicUrl.publicUrl)
         .single();
 
       if (existingContent && existingContent.thumbnail_url) {
@@ -2593,8 +2578,12 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         const oldThumbPath = oldThumbParts.slice(-2).join("/");
         await supabaseAdmin.storage.from("content").remove([oldThumbPath]);
       }
+    }
 
-      if (!thumbnail_provided) {
+    // Thumbnail generation for single upload (same logic as above)
+    if (isVideo) {
+      if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
+      else {
         const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
         fs.writeFileSync(tmpVideoPath, req.file.buffer);
 
@@ -2619,15 +2608,24 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
             .on("error", reject);
         });
 
-        let thumbBuffer = await sharp(tmpThumbPath)
-          .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
-          .jpeg({ quality: 90 })
-          .toBuffer();
-
-        const { buffer: resizedThumb, compressedFlag } = await compressThumbnail(thumbBuffer);
-        thumbnail_compressed = compressedFlag;
+        let resizedThumb;
+        if (display_type === "reel") {
+          resizedThumb = await sharp(tmpThumbPath)
+            .resize(1080, 1920, { fit: "cover" })
+            .jpeg({ quality: 80 })
+            .toBuffer();
+        } else {
+          resizedThumb = await sharp(tmpThumbPath)
+            .resize(1280, 720, { fit: "cover" })
+            .jpeg({ quality: 80 })
+            .toBuffer();
+        }
 
         const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
+        if (resizedThumb.length > 300 * 1024) {
+          return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
+        }
+
         await supabaseAdmin.storage
           .from("content")
           .upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
@@ -2637,19 +2635,18 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
         fs.unlinkSync(tmpVideoPath);
         fs.unlinkSync(tmpThumbPath);
-      } else {
-        thumbnailUrl = thumbnail_provided;
       }
     } else {
-      let imageBuffer = await sharp(req.file.buffer)
+      const resizedImage = await sharp(req.file.buffer)
         .resize(1080, 1080, { fit: "cover" })
-        .jpeg({ quality: 90 })
+        .jpeg({ quality: 80 })
         .toBuffer();
 
-      const { buffer: resizedImage, compressedFlag } = await compressThumbnail(imageBuffer);
-      thumbnail_compressed = compressedFlag;
-
       const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
+      if (resizedImage.length > 300 * 1024) {
+        return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
+      }
+
       await supabaseAdmin.storage
         .from("content")
         .upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
@@ -2658,6 +2655,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
       thumbnailUrl = imgData.publicUrl;
     }
 
+    // Insert content record
     const { data: contentData, error: insertError } = await supabaseAdmin
       .from("content")
       .insert({
@@ -2666,7 +2664,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         description,
         category: clientCategory || "post",
         file_type,
-        file_name: req.file.originalname,
         content_url: publicUrl.publicUrl,
         thumbnail_url: thumbnailUrl,
         created_at: new Date()
@@ -2685,8 +2682,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         thumbnail_url: contentData.thumbnail_url,
         file_type,
         display_type,
-        category: contentData.category,
-        thumbnail_compressed
+        category: contentData.category
       },
       progress: 100
     });
@@ -2696,6 +2692,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 /**
  * GET /upload-content/resume
