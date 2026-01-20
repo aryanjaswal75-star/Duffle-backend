@@ -5,6 +5,8 @@ import express from 'express';
 import cors from 'cors';
 import { createClient } from '@supabase/supabase-js';
 import { v4 as uuidv4, validate as uuidValidate } from 'uuid';
+import sharp from 'sharp';
+
 import multer from 'multer';
 import Razorpay from "razorpay";
 import crypto from "crypto";
