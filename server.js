@@ -2348,6 +2348,9 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
 // -----------------------
 // Upload chunk or single file
 // -----------------------
+// -----------------------
+// Upload chunked or single content (video/image)
+// -----------------------
 app.post("/upload-content", requireAuth, (req, res, next) => {
   // Multer middleware with 50 MB limit
   upload.single("file")(req, res, (err) => {
@@ -2374,7 +2377,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
     const isVideo = req.file.mimetype.startsWith("video/");
     let file_type = isVideo ? "video" : "image";
-    let display_type = "post"; // default for image
+    let display_type = "post";
     let thumbnailUrl = null;
 
     // -----------------------
@@ -2388,10 +2391,12 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
       const uploadedChunksCount = fs.readdirSync(uploadDir).length;
 
+      // Update content_uploads table
       await supabaseAdmin.from("content_uploads").upsert({
         upload_id,
         creator_id,
         file_type,
+        file_name: req.file.originalname,
         total_chunks,
         uploaded_chunks: uploadedChunksCount,
         status: uploadedChunksCount === total_chunks ? "completed" : "in_progress"
@@ -2409,7 +2414,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         const finalBuffer = Buffer.concat(buffers);
         const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
 
-        // Upload final video/image
         const { error: storageError } = await supabaseAdmin.storage
           .from("content")
           .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
@@ -2418,33 +2422,17 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
         // -----------------------
-        // Video/Image Thumbnail
+        // Thumbnail logic
         // -----------------------
         if (isVideo) {
-          // Delete old thumbnail if exists
-          const { data: existingContent } = await supabaseAdmin
-            .from("content")
-            .select("id, thumbnail_url")
-            .eq("creator_id", creator_id)
-            .eq("content_url", publicUrl.publicUrl) // use content_url instead of file_name
-            .single();
-
-          if (existingContent && existingContent.thumbnail_url) {
-            const oldThumbParts = existingContent.thumbnail_url.split("/");
-            const oldThumbPath = oldThumbParts.slice(-2).join("/");
-            await supabaseAdmin.storage.from("content").remove([oldThumbPath]);
-          }
-
           if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
           else {
-            // Generate thumbnail from middle frame
             const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
             fs.writeFileSync(tmpVideoPath, finalBuffer);
 
             const metadata = await new Promise((resolve, reject) =>
               ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
             );
-
             const { width, height, duration } = metadata.streams[0];
             display_type = height > width ? "reel" : "long";
 
@@ -2475,16 +2463,11 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
                 .toBuffer();
             }
 
+            if (resizedThumb.length > 300 * 1024)
+              return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
+
             const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
-
-            // Check thumbnail size < 300 KB
-            if (resizedThumb.length > 300 * 1024) {
-              return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
-            }
-
-            await supabaseAdmin.storage
-              .from("content")
-              .upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
+            await supabaseAdmin.storage.from("content").upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
 
             const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
             thumbnailUrl = thumbData.publicUrl;
@@ -2493,28 +2476,21 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
             fs.unlinkSync(tmpThumbPath);
           }
         } else {
-          // Image resize like Instagram post (1080x1080)
           const resizedImage = await sharp(finalBuffer)
             .resize(1080, 1080, { fit: "cover" })
             .jpeg({ quality: 80 })
             .toBuffer();
 
+          if (resizedImage.length > 300 * 1024)
+            return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
+
           const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
-
-          // Check image size < 300 KB
-          if (resizedImage.length > 300 * 1024) {
-            return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
-          }
-
-          await supabaseAdmin.storage
-            .from("content")
-            .upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
+          await supabaseAdmin.storage.from("content").upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
 
           const { data: imgData } = supabaseAdmin.storage.from("content").getPublicUrl(imagePath);
           thumbnailUrl = imgData.publicUrl;
         }
 
-        // Insert into content table
         const { data: contentData, error: insertError } = await supabaseAdmin
           .from("content")
           .insert({
@@ -2554,7 +2530,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
     }
 
     // -----------------------
-    // Single File Upload Logic
+    // Single file upload
     // -----------------------
     const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
     const { error: storageError } = await supabaseAdmin.storage
@@ -2564,23 +2540,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
     const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
-    // Delete old thumbnail for single video upload
-    if (isVideo) {
-      const { data: existingContent } = await supabaseAdmin
-        .from("content")
-        .select("id, thumbnail_url")
-        .eq("creator_id", creator_id)
-        .eq("content_url", publicUrl.publicUrl)
-        .single();
-
-      if (existingContent && existingContent.thumbnail_url) {
-        const oldThumbParts = existingContent.thumbnail_url.split("/");
-        const oldThumbPath = oldThumbParts.slice(-2).join("/");
-        await supabaseAdmin.storage.from("content").remove([oldThumbPath]);
-      }
-    }
-
-    // Thumbnail generation for single upload (same logic as above)
+    // Thumbnail
     if (isVideo) {
       if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
       else {
@@ -2599,36 +2559,23 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
         await new Promise((resolve, reject) => {
           ffmpeg(tmpVideoPath)
-            .screenshots({
-              timestamps: [middleTime],
-              filename: path.basename(tmpThumbPath),
-              folder: TMP_UPLOAD_DIR
-            })
+            .screenshots({ timestamps: [middleTime], filename: path.basename(tmpThumbPath), folder: TMP_UPLOAD_DIR })
             .on("end", resolve)
             .on("error", reject);
         });
 
         let resizedThumb;
         if (display_type === "reel") {
-          resizedThumb = await sharp(tmpThumbPath)
-            .resize(1080, 1920, { fit: "cover" })
-            .jpeg({ quality: 80 })
-            .toBuffer();
+          resizedThumb = await sharp(tmpThumbPath).resize(1080, 1920, { fit: "cover" }).jpeg({ quality: 80 }).toBuffer();
         } else {
-          resizedThumb = await sharp(tmpThumbPath)
-            .resize(1280, 720, { fit: "cover" })
-            .jpeg({ quality: 80 })
-            .toBuffer();
+          resizedThumb = await sharp(tmpThumbPath).resize(1280, 720, { fit: "cover" }).jpeg({ quality: 80 }).toBuffer();
         }
+
+        if (resizedThumb.length > 300 * 1024)
+          return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
 
         const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
-        if (resizedThumb.length > 300 * 1024) {
-          return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
-        }
-
-        await supabaseAdmin.storage
-          .from("content")
-          .upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
+        await supabaseAdmin.storage.from("content").upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
 
         const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
         thumbnailUrl = thumbData.publicUrl;
@@ -2637,25 +2584,16 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         fs.unlinkSync(tmpThumbPath);
       }
     } else {
-      const resizedImage = await sharp(req.file.buffer)
-        .resize(1080, 1080, { fit: "cover" })
-        .jpeg({ quality: 80 })
-        .toBuffer();
+      const resizedImage = await sharp(req.file.buffer).resize(1080, 1080, { fit: "cover" }).jpeg({ quality: 80 }).toBuffer();
+      if (resizedImage.length > 300 * 1024) return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
 
       const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
-      if (resizedImage.length > 300 * 1024) {
-        return res.status(400).json({ success: false, error: "Thumbnail size exceeds 300 KB" });
-      }
-
-      await supabaseAdmin.storage
-        .from("content")
-        .upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
+      await supabaseAdmin.storage.from("content").upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
 
       const { data: imgData } = supabaseAdmin.storage.from("content").getPublicUrl(imagePath);
       thumbnailUrl = imgData.publicUrl;
     }
 
-    // Insert content record
     const { data: contentData, error: insertError } = await supabaseAdmin
       .from("content")
       .insert({
@@ -2692,6 +2630,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
