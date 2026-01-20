@@ -71,7 +71,47 @@ const supabaseAdmin = createClient(
 );
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const supabaseAnon = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
+/**
+ * Delete file safely (local or Supabase)
+ * @param {string} filePath - path or URL of file
+ * @param {object} options - { useSupabase: boolean, bucket: string }
+ */
+export async function deleteFile(filePath, options = { useSupabase: false, bucket: "" }) {
+  if (!filePath) return;
 
+  if (options.useSupabase) {
+    const { error } = await supabase.storage.from(options.bucket).remove([filePath]);
+    if (error) console.error("Supabase delete error:", error);
+  } else {
+    fs.unlink(filePath, (err) => {
+      if (err) console.error("Failed to delete file:", filePath, err);
+    });
+  }
+}
+/**
+ * Update a file column in a table and delete old file if exists
+ */
+export async function updateFile({ db, table, recordId, newFilePath, fileColumn, storageOptions = { useSupabase: false, bucket: "" } }) {
+  const res = await db.query(`SELECT ${fileColumn} FROM ${table} WHERE id=$1`, [recordId]);
+  const oldFile = res.rows[0]?.[fileColumn];
+
+  // Update the table
+  await db.query(`UPDATE ${table} SET ${fileColumn}=$1 WHERE id=$2`, [newFilePath, recordId]);
+
+  // Delete old file if exists and different
+  if (oldFile && oldFile !== newFilePath) {
+    await deleteFile(oldFile, storageOptions);
+  }
+}
+
+/**
+ * Delete all files for rejected KYC
+ */
+export async function deleteRejectedKycFiles(kycRow, storageOptions = { useSupabase: false, bucket: "" }) {
+  if (!kycRow) return;
+  await deleteFile(kycRow.pan_url, storageOptions);
+  await deleteFile(kycRow.aadhaar_url, storageOptions);
+}
 /* =======================
    RAZORPAY SETUP
 ======================= */
@@ -762,6 +802,7 @@ app.post(
   async (req, res) => {
     try {
       const userId = req.user.id;
+      const bucket = "profile";
 
       if (!req.file) {
         return res.status(400).json({
@@ -770,43 +811,62 @@ app.post(
         });
       }
 
-      // 🔹 AUTO RESIZE TO SQUARE
+      /* 1️⃣ Get OLD profile image */
+      const { data: userRow, error: fetchError } = await supabase
+        .from("users")
+        .select("profile_image_url")
+        .eq("id", userId)
+        .single();
+
+      if (fetchError) throw fetchError;
+
+      const oldImagePath = extractFilePath(
+        userRow.profile_image_url,
+        bucket
+      );
+
+      /* 2️⃣ Resize image */
       const resizedImage = await sharp(req.file.buffer)
-        .resize(512, 512, {
-          fit: "cover",
-          position: "center"
-        })
+        .resize(512, 512, { fit: "cover", position: "center" })
         .jpeg({ quality: 90 })
         .toBuffer();
 
-      const bucket = "profile";
+      /* 3️⃣ Upload new image */
       const fileName = `${userId}_${Date.now()}.jpg`;
 
-      // Upload resized image
       const { error: uploadError } = await supabaseAdmin
         .storage
         .from(bucket)
         .upload(fileName, resizedImage, {
-          cacheControl: "3600",
-          upsert: true,
-          contentType: "image/jpeg"
+          contentType: "image/jpeg",
+          upsert: true
         });
 
       if (uploadError) throw uploadError;
 
-      // Public URL
-      const { publicUrl } = supabaseAdmin
+      /* 4️⃣ Get public URL */
+      const { data: publicData } = supabaseAdmin
         .storage
         .from(bucket)
         .getPublicUrl(fileName);
 
-      // Save URL
+      const publicUrl = publicData.publicUrl;
+
+      /* 5️⃣ Update DB */
       const { error: updateError } = await supabase
         .from("users")
         .update({ profile_image_url: publicUrl })
         .eq("id", userId);
 
       if (updateError) throw updateError;
+
+      /* 6️⃣ DELETE OLD IMAGE */
+      if (oldImagePath && oldImagePath !== fileName) {
+        await supabaseAdmin
+          .storage
+          .from(bucket)
+          .remove([oldImagePath]);
+      }
 
       res.json({
         success: true,
@@ -823,6 +883,7 @@ app.post(
     }
   }
 );
+
 
 // Forgot / Reset Password
 app.post("/forgot-password", async (req, res) => {
@@ -887,103 +948,156 @@ app.post("/reset-password", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-app.post("/api/kyc/submit", requireAuth, kycResubmitLimiter, uploadKyc, async (req, res) => {
-  const user_id = req.user.id;
+app.post(
+  "/api/kyc/submit",
+  requireAuth,
+  kycResubmitLimiter,
+  uploadKyc,
+  async (req, res) => {
+    const user_id = req.user.id;
 
-  try {
-    const { full_name, dob, pan_number, adhar_number } = req.body;
+    /* ============================
+       INTERNAL HELPERS (SCOPED)
+       ============================ */
 
-    // 1️⃣ Required fields
-    if (!full_name || !dob || !pan_number || !adhar_number) {
-      return res.status(400).json({ success: false, error: "Missing required fields" });
+    async function resizeKycImage(buffer) {
+      return sharp(buffer)
+        .resize({
+          width: 1200,
+          height: 1200,
+          fit: "inside",
+          withoutEnlargement: true
+        })
+        .jpeg({ quality: 85 })
+        .toBuffer();
     }
 
-    // 2️⃣ Files check
-    const panFile = req.files?.pan_document?.[0];
-    const adharFile = req.files?.adhar_document?.[0];
+    async function deleteUserKycFiles(userId) {
+      const { data } = await supabaseAdmin
+        .from("user_kyc")
+        .select("pan_url, aadhaar_url")
+        .eq("user_id", userId)
+        .single();
 
-    if (!panFile || !adharFile) {
-      return res.status(400).json({ success: false, error: "PAN & Aadhaar documents are required" });
+      if (!data) return;
+
+      const files = [];
+      if (data.pan_url) files.push(data.pan_url);
+      if (data.aadhaar_url) files.push(data.aadhaar_url);
+
+      if (files.length > 0) {
+        await supabaseAdmin
+          .storage
+          .from("kyc-documents")
+          .remove(files);
+      }
     }
 
-    if (!allowedTypes.includes(panFile.mimetype) || !allowedTypes.includes(adharFile.mimetype)) {
-      return res.status(400).json({ success: false, error: "Only JPG / PNG images are allowed" });
-    }
+    /* ============================
+       ROUTE LOGIC
+       ============================ */
 
-    // 3️⃣ OCR Pre-Validation
-    const panValid = await validateDocument(panFile.buffer, pan_number, full_name, "PAN");
-    const adharValid = await validateDocument(adharFile.buffer, adhar_number, full_name, "AADHAAR");
+    try {
+      const { full_name, dob, pan_number, adhar_number } = req.body;
 
-    if (!panValid.valid || !adharValid.valid) {
-      // Mark rejected in DB immediately
-      await supabaseAdmin.rpc("review_kyc", {
-        p_user_id: user_id,
-        p_status: "rejected",
-        p_review_source: "auto"
-      });
+      // 1️⃣ Required fields
+      if (!full_name || !dob || !pan_number || !adhar_number) {
+        return res.status(400).json({ success: false, error: "Missing required fields" });
+      }
 
-      // Delete uploaded documents if any exist (precaution)
+      // 2️⃣ Files check
+      const panFile = req.files?.pan_document?.[0];
+      const adharFile = req.files?.adhar_document?.[0];
+
+      if (!panFile || !adharFile) {
+        return res.status(400).json({ success: false, error: "PAN & Aadhaar documents are required" });
+      }
+
+      if (!allowedTypes.includes(panFile.mimetype) || !allowedTypes.includes(adharFile.mimetype)) {
+        return res.status(400).json({ success: false, error: "Only JPG / PNG images are allowed" });
+      }
+
+      // 3️⃣ OCR Pre-Validation (original buffer – NO resize here)
+      const panValid = await validateDocument(panFile.buffer, pan_number, full_name, "PAN");
+      const adharValid = await validateDocument(adharFile.buffer, adhar_number, full_name, "AADHAAR");
+
+      if (!panValid.valid || !adharValid.valid) {
+        await supabaseAdmin.rpc("review_kyc", {
+          p_user_id: user_id,
+          p_status: "rejected",
+          p_review_source: "auto"
+        });
+
+        await deleteUserKycFiles(user_id);
+
+        return res.status(400).json({
+          success: false,
+          error: "KYC rejected",
+          details: {
+            pan: panValid.reason,
+            aadhaar: adharValid.reason
+          }
+        });
+      }
+
+      // 🔥 4️⃣ AUTO-DELETE OLD FILES ON RESUBMIT
       await deleteUserKycFiles(user_id);
 
-      return res.status(400).json({
-        success: false,
-        error: "KYC rejected",
-        details: {
-          pan: panValid.reason,
-          aadhaar: adharValid.reason
-        }
+      // 5️⃣ Resize images for storage
+      const resizedPan = await resizeKycImage(panFile.buffer);
+      const resizedAadhaar = await resizeKycImage(adharFile.buffer);
+
+      // 6️⃣ Upload resized images
+      const bucket = "kyc-documents";
+      const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
+      const adharPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
+
+      await Promise.all([
+        supabaseAdmin.storage.from(bucket).upload(panPath, resizedPan, {
+          contentType: "image/jpeg"
+        }),
+        supabaseAdmin.storage.from(bucket).upload(adharPath, resizedAadhaar, {
+          contentType: "image/jpeg"
+        })
+      ]);
+
+      // 7️⃣ Hash sensitive numbers
+      const panHash = crypto.createHash("sha256").update(pan_number).digest("hex");
+      const adharHash = crypto.createHash("sha256").update(adhar_number).digest("hex");
+
+      // 8️⃣ Save to DB
+      const userSupabase = createClient(
+        process.env.SUPABASE_URL,
+        process.env.SUPABASE_ANON_KEY,
+        { global: { headers: { Authorization: req.headers.authorization } } }
+      );
+
+      const { error } = await userSupabase.rpc("submit_kyc", {
+        p_full_name: full_name,
+        p_dob: dob,
+        p_pan_hash: panHash,
+        p_pan_last4: pan_number.slice(-4),
+        p_pan_url: panPath,
+        p_aadhaar_hash: adharHash,
+        p_aadhaar_last4: adhar_number.slice(-4),
+        p_aadhaar_url: adharPath
       });
+
+      if (error) throw error;
+
+      res.json({
+        success: true,
+        status: "pending",
+        message: "KYC submitted successfully"
+      });
+
+    } catch (err) {
+      console.error("[KYC] Submission error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to submit KYC" });
     }
-
-    // 4️⃣ Upload KYC docs
-    const bucket = "kyc-documents";
-    const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
-    const adharPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
-
-    await Promise.all([
-      supabaseAdmin.storage.from(bucket).upload(panPath, panFile.buffer, { upsert: true }),
-      supabaseAdmin.storage.from(bucket).upload(adharPath, adharFile.buffer, { upsert: true })
-    ]);
-
-    // 5️⃣ Hash sensitive numbers
-    const panHash = crypto.createHash("sha256").update(pan_number).digest("hex");
-    const adharHash = crypto.createHash("sha256").update(adhar_number).digest("hex");
-
-    // 6️⃣ Call submit_kyc RPC using user token
-    const userSupabase = createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY,
-      { global: { headers: { Authorization: req.headers.authorization } } }
-    );
-
-    const { error } = await userSupabase.rpc("submit_kyc", {
-      p_full_name: full_name,
-      p_dob: dob,
-      p_pan_hash: panHash,
-      p_pan_last4: pan_number.slice(-4),
-      p_pan_url: panPath,
-      p_aadhaar_hash: adharHash,
-      p_aadhaar_last4: adhar_number.slice(-4),
-      p_aadhaar_url: adharPath
-    });
-
-    if (error) throw error;
-
-    // 7️⃣ Respond immediately
-    res.json({
-      success: true,
-      status: "pending",
-      message: "KYC submitted successfully"
-    });
-
-    // 8️⃣ Background auto-verification
-    setImmediate(() => autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number));
-
-  } catch (err) {
-    console.error("[KYC] Submission error:", err.message);
-    res.status(500).json({ success: false, error: "Failed to submit KYC" });
   }
-});
+);
+
 
 
 /* =======================
@@ -1175,13 +1289,13 @@ app.get("/products", async (req, res) => {
 });
 
 // ------------------------
-// Admin route: Add digital product
+// Admin route: Add multiple images to digital product (max 10)
 // ------------------------
-app.post('/api/admin/product/add', requireAdmin, (req, res, next) => {
-  uploadProductImage.single('image')(req, res, (err) => {
+app.post('/api/admin/product/images/add', requireAdmin, (req, res, next) => {
+  uploadProductImage.array('images', 10)(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ success: false, error: 'File too large. Maximum allowed size is 300 KB.' });
+        return res.status(400).json({ success: false, error: 'File too large. Maximum 300 KB per image.' });
       }
       return res.status(400).json({ success: false, error: err.message });
     }
@@ -1189,67 +1303,51 @@ app.post('/api/admin/product/add', requireAdmin, (req, res, next) => {
   });
 }, async (req, res) => {
   try {
-    const { symbol, name, description, price, stock, max_resell_price } = req.body;
-    const file = req.file;
+    const { symbol } = req.body;
+    const files = req.files;
 
-    if (!symbol || !name || !price || !stock || !file) {
-      return res.status(400).json({ success: false, error: 'Missing required fields or image' });
+    if (!symbol || !files?.length) {
+      return res.status(400).json({ success: false, error: 'Missing product symbol or images' });
     }
 
-    // ------------------------
-    // Resize image to square 500x500 px using Sharp
-    // ------------------------
-    const resizedBuffer = await sharp(file.buffer)
-      .resize({
-        width: 500,
-        height: 500,
-        fit: 'contain',               // maintain aspect ratio, add padding if needed
-        background: { r: 255, g: 255, b: 255, alpha: 1 } // white background
-      })
-      .toFormat('jpeg', { quality: 90 }) // convert to JPEG
-      .toBuffer();
+    const bucket = 'digital_products';
+    const folder = `products/${symbol}`;
 
-    // ------------------------
-    // Upload to Supabase Storage (digital_products bucket)
-    // ------------------------
-    const filePath = `products/${symbol}_${Date.now()}.jpeg`;
-    const { error: uploadError } = await supabaseAdmin.storage
-      .from('digital_products')
-      .upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+    // Check existing images
+    const { data: existingImages, error: listError } = await supabaseAdmin.storage.from(bucket).list(folder);
+    if (listError) throw listError;
 
-    if (uploadError) {
-      console.error('❌ Product image upload failed:', uploadError);
-      return res.status(500).json({ success: false, error: 'Image upload failed' });
+    if ((existingImages?.length || 0) + files.length > 10) {
+      return res.status(400).json({ success: false, error: 'Maximum 10 images per product allowed' });
     }
 
-    const imageUrl = supabaseAdmin.storage.from('digital_products').getPublicUrl(filePath).data.publicUrl;
+    const uploadedImages = [];
 
-    // ------------------------
-    // Insert product into DB
-    // ------------------------
-    const { data, error: insertError } = await supabaseAdmin.from('products').insert([{
-      symbol,
-      name,
-      description,
-      price,
-      stock,
-      max_resell_price: max_resell_price || null,
-      image_url: imageUrl
-    }]);
+    for (const file of files) {
+      const resizedBuffer = await sharp(file.buffer)
+        .resize({ width: 500, height: 500, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
+        .toFormat('jpeg', { quality: 90 })
+        .toBuffer();
 
+      const filePath = `${folder}/${Date.now()}_${file.originalname.replace(/\s+/g, '_')}.jpeg`;
+      const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+      if (uploadError) throw uploadError;
+
+      const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
+      uploadedImages.push({ symbol, image_url: imageUrl });
+    }
+
+    const { data, error: insertError } = await supabaseAdmin.from('product_images').insert(uploadedImages);
     if (insertError) throw insertError;
 
-    res.json({
-      success: true,
-      message: 'Product added',
-      product: data[0]
-    });
-
+    res.json({ success: true, message: `${uploadedImages.length} images added`, images: data });
   } catch (err) {
-    console.error('❌ Add product error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to add product' });
+    console.error('❌ Add product images error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to add product images' });
   }
 });
+
+
 // POST /api/admin/physical-product/add
 app.post('/api/admin/physical-product/add', requireAdmin, (req, res, next) => {
   uploadPhysicalImage.single('image')(req, res, (err) => {
@@ -1270,31 +1368,26 @@ app.post('/api/admin/physical-product/add', requireAdmin, (req, res, next) => {
       return res.status(400).json({ success: false, error: 'Missing required fields or image' });
     }
 
-    // Resize image to square 500x500 px using Sharp
+    const bucket = 'physical_products';
+    const folder = `products/${symbol}`;
+    const { data: existingImages, error: listError } = await supabaseAdmin.storage.from(bucket).list(folder);
+    if (listError) throw listError;
+
+    if ((existingImages?.length || 0) >= 10) {
+      return res.status(400).json({ success: false, error: 'Maximum 10 images per product reached' });
+    }
+
     const resizedBuffer = await sharp(file.buffer)
-      .resize({
-        width: 500,
-        height: 500,
-        fit: 'contain',
-        background: { r: 255, g: 255, b: 255, alpha: 1 }
-      })
+      .resize({ width: 500, height: 500, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
       .toFormat('jpeg', { quality: 90 })
       .toBuffer();
 
-    // Upload to Supabase Storage
-    const filePath = `products/${symbol}_${Date.now()}.jpeg`;
-    const { error: uploadError } = await supabaseAdmin.storage
-      .from('physical_products')
-      .upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+    const filePath = `${folder}/${Date.now()}.jpeg`;
+    const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+    if (uploadError) throw uploadError;
 
-    if (uploadError) {
-      console.error('❌ Physical product image upload failed:', uploadError);
-      return res.status(500).json({ success: false, error: 'Image upload failed' });
-    }
+    const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
 
-    const imageUrl = supabaseAdmin.storage.from('physical_products').getPublicUrl(filePath).data.publicUrl;
-
-    // Insert physical product into DB
     const { data, error: insertError } = await supabaseAdmin.from('physical_products').insert([{
       symbol,
       name,
@@ -1302,23 +1395,70 @@ app.post('/api/admin/physical-product/add', requireAdmin, (req, res, next) => {
       price,
       stock,
       max_resell_price: max_resell_price || null,
-      returnable: returnable === 'true' ? true : false,
+      returnable: returnable === 'true',
       image_url: imageUrl
     }]);
-
     if (insertError) throw insertError;
 
-    res.json({
-      success: true,
-      message: 'Physical product added',
-      product: data[0]
-    });
-
+    res.json({ success: true, message: 'Physical product added', product: data[0] });
   } catch (err) {
     console.error('❌ Add physical product error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to add physical product' });
   }
 });
+
+app.post('/api/admin/product/manage', requireAdmin, async (req, res) => {
+  try {
+    const { action, product_type, symbol, update_data } = req.body;
+    if (!action || !product_type || !symbol) 
+      return res.status(400).json({ success: false, error: "Missing required fields" });
+
+    const table = product_type === "digital" ? "products" : "physical_products";
+    const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
+
+    if (action === "view") {
+      const { data: product, error } = await supabaseAdmin.from(table)
+        .select("*").eq("symbol", symbol).maybeSingle();
+      if (error) throw error;
+      if (!product) return res.status(404).json({ success: false, error: "Product not found" });
+      return res.json({ success: true, product });
+
+    } else if (action === "update") {
+      if (!update_data || Object.keys(update_data).length === 0)
+        return res.status(400).json({ success: false, error: "No update data provided" });
+
+      const { error } = await supabaseAdmin.from(table).update(update_data).eq("symbol", symbol);
+      if (error) throw error;
+      return res.json({ success: true, message: "Product updated successfully", updated_fields: Object.keys(update_data) });
+
+    } else if (action === "delete") {
+      const { data: product, error: fetchError } = await supabaseAdmin.from(table)
+        .select("id, image_url").eq("symbol", symbol).single();
+      if (fetchError) throw fetchError;
+      if (!product || !product.image_url) return res.status(404).json({ success: false, error: "Product or image not found" });
+
+      // Delete image
+      const urlParts = product.image_url.split('/');
+      const filePath = `${symbol}/${urlParts[urlParts.length - 1]}`;
+      const { error: deleteError } = await supabaseAdmin.storage.from(storageFolder).remove([filePath]);
+      if (deleteError) throw deleteError;
+
+      // Clear image_url
+      const { error: updateError } = await supabaseAdmin.from(table)
+        .update({ image_url: null }).eq("id", product.id);
+      if (updateError) throw updateError;
+
+      return res.json({ success: true, message: "Product image deleted successfully" });
+    }
+
+    else return res.status(400).json({ success: false, error: "Invalid action" });
+
+  } catch (err) {
+    console.error("❌ Admin manage product error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // GET /api/products/physical
 app.get('/api/products/physical', async (req, res) => {
   try {
@@ -2236,6 +2376,34 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
     let file_type = isVideo ? "video" : "image";
     let display_type = "post"; // default for image
     let thumbnailUrl = null;
+    let thumbnail_compressed = false;
+
+    // -----------------------
+    // Helper: compress thumbnail <= 300 KB
+    // -----------------------
+    async function compressThumbnail(buffer) {
+      let quality = 90;
+      let compressed = await sharp(buffer).jpeg({ quality }).toBuffer();
+      let compressedFlag = false;
+
+      while (compressed.length > 300 * 1024 && quality > 10) {
+        quality -= 10;
+        compressed = await sharp(buffer).jpeg({ quality }).toBuffer();
+      }
+
+      if (compressed.length > 300 * 1024) {
+        const scaleFactor = Math.sqrt((300 * 1024) / compressed.length);
+        const metadata = await sharp(buffer).metadata();
+        compressed = await sharp(buffer)
+          .resize(Math.floor(metadata.width * scaleFactor), Math.floor(metadata.height * scaleFactor))
+          .jpeg({ quality })
+          .toBuffer();
+      }
+
+      if (compressed.length < buffer.length) compressedFlag = true;
+
+      return { buffer: compressed, compressedFlag };
+    }
 
     // -----------------------
     // Chunked Upload Logic
@@ -2258,7 +2426,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         status: uploadedChunksCount === total_chunks ? "completed" : "in_progress"
       }, { onConflict: "upload_id" });
 
-      // Combine chunks if all uploaded
       if (uploadedChunksCount === total_chunks) {
         const buffers = [];
         for (let i = 0; i < total_chunks; i++) {
@@ -2281,9 +2448,25 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         // Video/Image Thumbnail
         // -----------------------
         if (isVideo) {
-          if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
-          else {
-            // Middle frame thumbnail
+          if (thumbnail_provided) {
+            thumbnailUrl = thumbnail_provided;
+          } else {
+            // Delete old thumbnail if exists
+            const { data: existingContent } = await supabaseAdmin
+              .from("content")
+              .select("id, thumbnail_url")
+              .eq("creator_id", creator_id)
+              .eq("file_type", "video")
+              .eq("file_name", req.file.originalname)
+              .single();
+
+            if (existingContent && existingContent.thumbnail_url) {
+              const oldThumbParts = existingContent.thumbnail_url.split("/");
+              const oldThumbPath = oldThumbParts.slice(-2).join("/");
+              await supabaseAdmin.storage.from("content").remove([oldThumbPath]);
+            }
+
+            // Generate new thumbnail from middle frame
             const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
             fs.writeFileSync(tmpVideoPath, finalBuffer);
 
@@ -2308,19 +2491,13 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
                 .on("error", reject);
             });
 
-            // Resize thumbnail
-            let resizedThumb;
-            if (display_type === "reel") {
-              resizedThumb = await sharp(tmpThumbPath)
-                .resize(1080, 1920, { fit: "cover" })
-                .jpeg({ quality: 80 })
-                .toBuffer();
-            } else {
-              resizedThumb = await sharp(tmpThumbPath)
-                .resize(1280, 720, { fit: "cover" })
-                .jpeg({ quality: 80 })
-                .toBuffer();
-            }
+            let thumbBuffer = await sharp(tmpThumbPath)
+              .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
+              .jpeg({ quality: 90 })
+              .toBuffer();
+
+            const { buffer: resizedThumb, compressedFlag } = await compressThumbnail(thumbBuffer);
+            thumbnail_compressed = compressedFlag;
 
             const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
             await supabaseAdmin.storage
@@ -2334,11 +2511,13 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
             fs.unlinkSync(tmpThumbPath);
           }
         } else {
-          // Image resize like Instagram post (1080x1080)
-          const resizedImage = await sharp(finalBuffer)
+          let imageBuffer = await sharp(finalBuffer)
             .resize(1080, 1080, { fit: "cover" })
-            .jpeg({ quality: 80 })
+            .jpeg({ quality: 90 })
             .toBuffer();
+
+          const { buffer: resizedImage, compressedFlag } = await compressThumbnail(imageBuffer);
+          thumbnail_compressed = compressedFlag;
 
           const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
           await supabaseAdmin.storage
@@ -2349,7 +2528,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
           thumbnailUrl = imgData.publicUrl;
         }
 
-        // Insert into content
         const { data: contentData, error: insertError } = await supabaseAdmin
           .from("content")
           .insert({
@@ -2378,7 +2556,8 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
             thumbnail_url: contentData.thumbnail_url,
             file_type,
             display_type,
-            category: contentData.category
+            category: contentData.category,
+            thumbnail_compressed
           },
           progress: 100
         });
@@ -2399,10 +2578,23 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
     const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
 
-    // Video/Image thumbnail (single file)
     if (isVideo) {
-      if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
-      else {
+      // Delete old thumbnail
+      const { data: existingContent } = await supabaseAdmin
+        .from("content")
+        .select("id, thumbnail_url")
+        .eq("creator_id", creator_id)
+        .eq("file_type", "video")
+        .eq("file_name", req.file.originalname)
+        .single();
+
+      if (existingContent && existingContent.thumbnail_url) {
+        const oldThumbParts = existingContent.thumbnail_url.split("/");
+        const oldThumbPath = oldThumbParts.slice(-2).join("/");
+        await supabaseAdmin.storage.from("content").remove([oldThumbPath]);
+      }
+
+      if (!thumbnail_provided) {
         const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
         fs.writeFileSync(tmpVideoPath, req.file.buffer);
 
@@ -2427,18 +2619,13 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
             .on("error", reject);
         });
 
-        let resizedThumb;
-        if (display_type === "reel") {
-          resizedThumb = await sharp(tmpThumbPath)
-            .resize(1080, 1920, { fit: "cover" })
-            .jpeg({ quality: 80 })
-            .toBuffer();
-        } else {
-          resizedThumb = await sharp(tmpThumbPath)
-            .resize(1280, 720, { fit: "cover" })
-            .jpeg({ quality: 80 })
-            .toBuffer();
-        }
+        let thumbBuffer = await sharp(tmpThumbPath)
+          .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
+          .jpeg({ quality: 90 })
+          .toBuffer();
+
+        const { buffer: resizedThumb, compressedFlag } = await compressThumbnail(thumbBuffer);
+        thumbnail_compressed = compressedFlag;
 
         const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
         await supabaseAdmin.storage
@@ -2450,13 +2637,17 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
         fs.unlinkSync(tmpVideoPath);
         fs.unlinkSync(tmpThumbPath);
+      } else {
+        thumbnailUrl = thumbnail_provided;
       }
     } else {
-      // Image resize like Instagram
-      const resizedImage = await sharp(req.file.buffer)
+      let imageBuffer = await sharp(req.file.buffer)
         .resize(1080, 1080, { fit: "cover" })
-        .jpeg({ quality: 80 })
+        .jpeg({ quality: 90 })
         .toBuffer();
+
+      const { buffer: resizedImage, compressedFlag } = await compressThumbnail(imageBuffer);
+      thumbnail_compressed = compressedFlag;
 
       const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
       await supabaseAdmin.storage
@@ -2467,7 +2658,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
       thumbnailUrl = imgData.publicUrl;
     }
 
-    // Insert into content table
     const { data: contentData, error: insertError } = await supabaseAdmin
       .from("content")
       .insert({
@@ -2476,6 +2666,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         description,
         category: clientCategory || "post",
         file_type,
+        file_name: req.file.originalname,
         content_url: publicUrl.publicUrl,
         thumbnail_url: thumbnailUrl,
         created_at: new Date()
@@ -2494,7 +2685,8 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         thumbnail_url: contentData.thumbnail_url,
         file_type,
         display_type,
-        category: contentData.category
+        category: contentData.category,
+        thumbnail_compressed
       },
       progress: 100
     });
