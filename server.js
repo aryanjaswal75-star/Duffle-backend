@@ -3704,6 +3704,7 @@ app.get("/content/trending", async (req, res) => {
     const { data, error } = await supabase
       .from("content")
       .select(`
+        id,
         title,
         description,
         content_url,
