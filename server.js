@@ -3705,13 +3705,13 @@ app.get("/content/feed", async (req, res) => {
 // GET TRENDING CONTENT
 // =======================
 // Trending content endpoint based on total_watch_time
+// Trending content endpoint based on total_watch_time
 app.get("/content/trending", async (req, res) => {
   try {
     // Fetch top 10 trending by total_watch_time descending
     const { data, error } = await supabase
       .from("content")
       .select("*")
-      .eq("is_active", true)      // only active content
       .order("total_watch_time", { ascending: false })
       .limit(10);
 
@@ -3719,10 +3719,10 @@ app.get("/content/trending", async (req, res) => {
 
     res.json({
       success: true,
-      trending: data
+      trending: data || []   // return empty array if no content
     });
   } catch (err) {
-    console.error("Error fetching trending content:", err);
+    console.error("❌ /content/trending error:", err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
