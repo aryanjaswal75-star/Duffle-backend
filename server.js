@@ -3699,10 +3699,13 @@ app.get("/content/feed", async (req, res) => {
 // =======================
 // GET TRENDING CONTENT (NO WATCH TIME)
 // =======================
-// Trending content endpoint based on total_watch_time
+// =======================
+// GET TRENDING CONTENT
+// Based on total_watch_time
+// =======================
 app.get("/content/trending", async (req, res) => {
   try {
-    // Fetch top 10 trending by total_watch_time descending
+    // Fetch top 10 trending content by total_watch_time
     const { data, error } = await supabase
       .from("content")
       .select("*")
@@ -3711,15 +3714,21 @@ app.get("/content/trending", async (req, res) => {
 
     if (error) throw error;
 
+    // Ensure we always return an array, even if empty
+    const trending = Array.isArray(data) ? data : [];
+
     res.json({
       success: true,
-      trending: Array.isArray(data) ? data : []   // empty array if no content
+      trending
     });
   } catch (err) {
     console.error("❌ /content/trending error:", err);
+
+    // Return error safely
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // GET CONTENT LIST (PUBLIC)
