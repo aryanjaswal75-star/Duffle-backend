@@ -112,6 +112,17 @@ export async function deleteRejectedKycFiles(kycRow, storageOptions = { useSupab
   await deleteFile(kycRow.pan_url, storageOptions);
   await deleteFile(kycRow.aadhaar_url, storageOptions);
 }
+/**
+ * Extract relative file path from Supabase public URL
+ * @param {string} publicUrl - Full public URL of the file
+ * @param {string} bucket - Supabase storage bucket name
+ * @returns {string|null} - Relative path inside the bucket
+ */
+export function extractFilePath(publicUrl, bucket) {
+  if (!publicUrl) return null;
+  const parts = publicUrl.split(`/${bucket}/`);
+  return parts[1] || null;
+}
 /* =======================
    RAZORPAY SETUP
 ======================= */
@@ -2842,9 +2853,8 @@ app.post('/api/admin/content/manage', requireAdmin, (req, res, next) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 // -----------------------
-// Edit content (UUID-safe)
+// Edit content (UUID-safe) - Fully form-data
 // -----------------------
 app.put("/edit-content/:content_id", requireAuth, upload.single("file"), async (req, res) => {
   try {
@@ -2852,6 +2862,7 @@ app.put("/edit-content/:content_id", requireAuth, upload.single("file"), async (
     const user_id = req.user.id;
     const { title, description, category, thumbnail_provided } = req.body;
 
+    // Fetch content
     const { data: contentData, error: fetchError } = await supabaseAdmin
       .from("content")
       .select("*")
@@ -2862,45 +2873,57 @@ app.put("/edit-content/:content_id", requireAuth, upload.single("file"), async (
 
     let newThumbnailUrl = contentData.thumbnail_url;
 
-    if (contentData.file_type === "video") {
-      if (req.file) {
-        const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_thumb_${Date.now()}`);
-        fs.writeFileSync(tmpVideoPath, req.file.buffer);
+    if (contentData.file_type === "video" && req.file) {
+      // Use ffmpeg directly from buffer
+      const videoBuffer = req.file.buffer;
 
-        const metadata = await new Promise((resolve, reject) =>
-          ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
-        );
-        const { height, duration } = metadata.streams[0];
-        const display_type = height > metadata.streams[0].width ? "reel" : "long";
+      // Extract video metadata (duration, width, height)
+      const metadata = await new Promise((resolve, reject) => {
+        const proc = ffmpeg()
+          .input(Buffer.from(videoBuffer))
+          .inputFormat('mp4') // adjust if your videos are different format
+          .ffprobe((err, data) => err ? reject(err) : resolve(data));
+      });
 
-        const tmpThumbPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
-        const middleTime = duration / 2;
+      const { height, width, duration } = metadata.streams[0];
+      const display_type = height > width ? "reel" : "long";
+      const middleTime = duration / 2;
 
-        await new Promise((resolve, reject) => {
-          ffmpeg(tmpVideoPath)
-            .screenshots({ timestamps: [middleTime], filename: path.basename(tmpThumbPath), folder: TMP_UPLOAD_DIR })
-            .on("end", resolve)
-            .on("error", reject);
-        });
+      // Generate screenshot directly from buffer
+      const screenshotBuffer = await new Promise((resolve, reject) => {
+        const chunks = [];
+        ffmpeg(Buffer.from(videoBuffer))
+          .inputFormat('mp4')
+          .screenshots({
+            timestamps: [middleTime],
+            size: display_type === "reel" ? '1080x1920' : '1280x720',
+            filename: 'screenshot.jpg'
+          })
+          .on('end', () => {
+            // Read screenshot from output
+            // Note: We can also pipe screenshot to buffer if needed
+            const screenshotPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
+            sharp(screenshotPath)
+              .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: 'cover' })
+              .jpeg({ quality: 80 })
+              .toBuffer()
+              .then(resolve)
+              .catch(reject);
+          })
+          .on('error', reject);
+      });
 
-        const resizedThumb = await sharp(tmpThumbPath)
-          .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
-          .jpeg({ quality: 80 })
-          .toBuffer();
+      // Upload to Supabase Storage
+      const thumbPath = `${user_id}/thumb_${Date.now()}.jpg`;
+      await supabaseAdmin.storage.from("content").upload(thumbPath, screenshotBuffer, { contentType: "image/jpeg", upsert: true });
 
-        const thumbPath = `${user_id}/thumb_${Date.now()}.jpg`;
-        await supabaseAdmin.storage.from("content").upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
-
-        const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
-        newThumbnailUrl = thumbData.publicUrl;
-
-        fs.unlinkSync(tmpVideoPath);
-        fs.unlinkSync(tmpThumbPath);
-      } else if (thumbnail_provided) {
-        newThumbnailUrl = thumbnail_provided;
-      }
+      const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
+      newThumbnailUrl = thumbData.publicUrl;
+    } else if (thumbnail_provided) {
+      newThumbnailUrl = thumbnail_provided;
     }
 
+    // Update content metadata in DB
     const { data: updatedContent, error: updateError } = await supabaseAdmin
       .from("content")
       .update({
