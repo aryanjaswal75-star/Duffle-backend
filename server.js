@@ -3699,12 +3699,6 @@ app.get("/content/feed", async (req, res) => {
 // =======================
 // GET TRENDING CONTENT (NO WATCH TIME)
 // =======================
-// =======================
-// GET TRENDING CONTENT (ALL TYPES)
-// =======================
-// GET TRENDING CONTENT
-// =======================
-// Trending content endpoint based on total_watch_time
 // Trending content endpoint based on total_watch_time
 app.get("/content/trending", async (req, res) => {
   try {
@@ -3719,7 +3713,7 @@ app.get("/content/trending", async (req, res) => {
 
     res.json({
       success: true,
-      trending: data || []   // return empty array if no content
+      trending: Array.isArray(data) ? data : []   // empty array if no content
     });
   } catch (err) {
     console.error("❌ /content/trending error:", err);
@@ -3727,10 +3721,6 @@ app.get("/content/trending", async (req, res) => {
   }
 });
 
-
-// =======================
-// GET CONTENT LIST (PUBLIC)
-// =======================
 // =======================
 // GET CONTENT LIST (PUBLIC)
 // =======================
