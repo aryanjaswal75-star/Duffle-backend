@@ -3697,41 +3697,59 @@ app.get("/content/feed", async (req, res) => {
 
 
 // =======================
-// GET TRENDING CONTENT (NO WATCH TIME)
+// GET TRENDING CONTENT (SAFE, NO UUID EXPOSED)
 // =======================
 app.get("/content/trending", async (req, res) => {
   try {
-    const { data, error } = await supabase
+    const limit = parseInt(req.query.limit) || 10;
+
+    // 1️⃣ Fetch top content by total_watch_time
+    let { data: trending, error } = await supabase
       .from("content")
       .select(`
-        id,
-        title,
-        description,
-        content_url,
-        thumbnail_url,
-        category,
-        file_type,
         total_watch_time,
-        views_count,
-        estimated_revenue,
-        created_at
+        estimated_revenue
       `)
-      .eq('is_active', true)
-      .order('total_watch_time', { ascending: false })
-      .limit(10);
+      .eq("is_active", true)
+      .order("total_watch_time", { ascending: false })
+      .limit(limit);
 
     if (error) throw error;
 
-    // Always return array
+    // 2️⃣ If all total_watch_time are 0 or empty, fetch random content
+    const allZero = trending.every(c => c.total_watch_time === 0);
+
+    if (!trending.length || allZero) {
+      const { data: randomTrending, error: randomError } = await supabase
+        .from("content")
+        .select(`
+          total_watch_time,
+          estimated_revenue
+        `)
+        .eq("is_active", true)
+        .order("RANDOM()")
+        .limit(limit);
+
+      if (randomError) throw randomError;
+
+      trending = randomTrending;
+    }
+
+    // 3️⃣ Return safe response
     res.json({
       success: true,
-      trending: Array.isArray(data) ? data : []
+      trending
     });
+
   } catch (err) {
     console.error("❌ /content/trending error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({
+      success: false,
+      error: err.message
+    });
   }
 });
+
 
 
 
