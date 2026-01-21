@@ -3428,12 +3428,22 @@ app.post('/premium/purchase', requireAuth, async (req, res) => {
 // -----------------------
 // Get content details (UUID-safe)
 // -----------------------
-// -----------------------
-// Get content details (SAFE)
-// -----------------------
-app.get("/content/:content_id", requireAuth, async (req, res) => {
+// Get content details (SAFE, public)
+app.get("/content/:content_id", async (req, res) => {
   try {
     const { content_id } = req.params;
+
+    // Optional JWT to identify logged-in user
+    let user_id = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      const token = req.headers.authorization.split(" ")[1];
+      try {
+        const user = await verifyToken(token); // your JWT decode function
+        if (user) user_id = user.id;
+      } catch (err) {
+        console.warn("Invalid token:", err.message);
+      }
+    }
 
     // 1️⃣ Fetch ONLY public fields
     const { data: content, error } = await supabaseAdmin
@@ -3454,23 +3464,23 @@ app.get("/content/:content_id", requireAuth, async (req, res) => {
       .eq("is_active", true)
       .single();
 
-    if (error || !content) {
-      throw new Error("Content not found");
+    if (error || !content) throw new Error("Content not found");
+
+    // 2️⃣ Log view only if user is logged in
+    if (user_id) {
+      await supabaseAdmin
+        .from("content_views")
+        .upsert(
+          {
+            content_id,
+            viewer_id: user_id,
+            last_event_at: new Date()
+          },
+          { onConflict: ["content_id", "viewer_id"] }
+        );
     }
 
-    // 2️⃣ Log view internally (hidden)
-    await supabaseAdmin
-      .from("content_views")
-      .upsert(
-        {
-          content_id,
-          viewer_id: req.user.id,
-          last_event_at: new Date()
-        },
-        { onConflict: ["content_id", "viewer_id"] }
-      );
-
-    // 3️⃣ Safe response
+    // 3️⃣ Return safe public response
     res.json({
       success: true,
       content
@@ -3481,129 +3491,14 @@ app.get("/content/:content_id", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 // -----------------------
 // Content feed (PUBLIC)
 // -----------------------
-app.get("/content/feed", async (req, res) => {
-  try {
-    const page = parseInt(req.query.page) || 1;
-    const limit = Math.min(parseInt(req.query.limit) || 10, 50);
-    const offset = (page - 1) * limit;
-
-    const { data, error } = await supabase
-      .from("content")
-      .select(`
-        id,
-        title,
-        description,
-        thumbnail_url,
-        content_url,
-        file_type,
-        views_count,
-        created_at
-      `)
-      .eq("is_active", true)
-      .order("views_count", { ascending: false })
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-
-    if (error) throw error;
-
-    res.json({
-      success: true,
-      page,
-      limit,
-      content: data
-    });
-
-  } catch (err) {
-    console.error("❌ /content/feed error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-
-
 // =======================
-// GET TRENDING CONTENT (NO WATCH TIME)
+// GET CONTENT LIST (PUBLIC, REELS ONLY)
 // =======================
-app.get("/content/trending", async (req, res) => {
-  try {
-    let user_id = null;
-    if (req.headers.authorization?.startsWith("Bearer ")) {
-      try {
-        const token = req.headers.authorization.split(" ")[1];
-        const user = await verifyToken(token);
-        if (user) user_id = user.id;
-      } catch {}
-    }
-
-    // Fetch top 10 active content
-    const { data: contents, error } = await supabase
-      .from("content")
-      .select("*")
-      .eq("is_active", true)
-      .order("created_at", { ascending: false }) // safe default
-      .limit(10);
-
-    if (error) throw error;
-
-    let likesData = [];
-    let viewsData = [];
-
-    if (contents.length) {
-      const contentIds = contents.map(c => c.id);
-
-      const { data: likes } = await supabase
-        .from("content_likes")
-        .select("content_id, user_id")
-        .in("content_id", contentIds);
-      likesData = likes || [];
-
-      const { data: views } = await supabase
-        .from("content_views")
-        .select("content_id") // 🔒 NO watch_time
-        .in("content_id", contentIds);
-      viewsData = views || [];
-    }
-
-    const viewsCountMap = {};
-    viewsData.forEach(v => {
-      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
-    });
-
-    const likesCountMap = {};
-    const likedByUserMap = {};
-    likesData.forEach(l => {
-      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
-      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
-    });
-
-    const result = contents
-      .map(c => ({
-        ...c,
-        total_views: viewsCountMap[c.id] || 0,
-        total_likes: likesCountMap[c.id] || 0,
-        liked_by_user: !!likedByUserMap[c.id]
-      }))
-      // 🔥 trending by views + likes
-      .sort((a, b) =>
-        (b.total_views + b.total_likes * 2) -
-        (a.total_views + a.total_likes * 2)
-      )
-      .slice(0, 10);
-
-    res.json({ success: true, trending: result });
-
-  } catch (err) {
-    console.error("Trending error:", err);
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// =======================
-// GET CONTENT LIST (PUBLIC)
-// =======================
-app.get("/content", async (req, res) => {
+app.get("/content/reels", async (req, res) => {
   try {
     let user_id = null;
     if (req.headers.authorization?.startsWith("Bearer ")) {
@@ -3617,7 +3512,13 @@ app.get("/content", async (req, res) => {
     const { title, creator_name, page = 1, limit = 10 } = req.query;
     const offset = (page - 1) * limit;
 
-    let query = supabase.from("content").select("*").eq("is_active", true);
+    // Base query: only active short videos (reels)
+    let query = supabase
+      .from("content")
+      .select("*")
+      .eq("is_active", true)
+      .eq("file_type", "video")        // only videos
+      .lte("duration_sec", 120);       // reels: 2 minutes or less
 
     if (title) query = query.ilike("title", `%${title}%`);
 
@@ -3635,6 +3536,7 @@ app.get("/content", async (req, res) => {
     const { data: contents, error } = await query.range(offset, offset + limit - 1);
     if (error) throw error;
 
+    // Likes and views
     let likesData = [];
     let viewsData = [];
 
@@ -3649,7 +3551,7 @@ app.get("/content", async (req, res) => {
 
       const { data: views } = await supabase
         .from("content_views")
-        .select("content_id") // 🔒 NO watch_time
+        .select("content_id") // do not expose watch_time
         .in("content_id", contentIds);
       viewsData = views || [];
     }
@@ -3667,7 +3569,304 @@ app.get("/content", async (req, res) => {
     });
 
     const result = contents.map(c => ({
-      ...c,
+      id: c.id,
+      title: c.title,
+      description: c.description,
+      thumbnail_url: c.thumbnail_url,
+      content_url: c.content_url,
+      file_type: c.file_type,
+      created_at: c.created_at,
+      total_views: viewsCountMap[c.id] || 0,
+      total_likes: likesCountMap[c.id] || 0,
+      liked_by_user: !!likedByUserMap[c.id]
+    }));
+
+    res.json({
+      success: true,
+      page: Number(page),
+      limit: Number(limit),
+      content: result
+    });
+
+  } catch (err) {
+    console.error("❌ /content/reels error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// -----------------------
+// Content feed (PUBLIC, images only)
+// -----------------------
+app.get("/content/feed", async (req, res) => {
+  try {
+    const page = parseInt(req.query.page) || 1;
+    const limit = Math.min(parseInt(req.query.limit) || 10, 50);
+    const offset = (page - 1) * limit;
+
+    // Optional JWT for user stats
+    let user_id = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      const token = req.headers.authorization.split(" ")[1];
+      try {
+        const user = await verifyToken(token); // your JWT decode function
+        if (user) user_id = user.id;
+      } catch (err) {
+        console.warn("Invalid token, continuing as public:", err.message);
+      }
+    }
+
+    // Fetch only image content
+    const { data: contents, error } = await supabase
+      .from("content")
+      .select(`
+        id,
+        title,
+        description,
+        thumbnail_url,
+        content_url,
+        file_type,
+        created_at
+      `)
+      .eq("is_active", true)
+      .eq("file_type", "image") // <-- Only images
+      .order("views_count", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) throw error;
+
+    // Likes & views only if user is logged in
+    const contentIds = contents.map(c => c.id);
+    let likesData = [];
+    let viewsData = [];
+
+    if (user_id && contentIds.length) {
+      const { data: likes } = await supabase
+        .from("content_likes")
+        .select("content_id, user_id")
+        .in("content_id", contentIds);
+      likesData = likes || [];
+
+      const { data: views } = await supabase
+        .from("content_views")
+        .select("content_id")
+        .in("content_id", contentIds);
+      viewsData = views || [];
+    }
+
+    // Aggregate stats
+    const likesCountMap = {};
+    const likedByUserMap = {};
+    likesData.forEach(l => {
+      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
+      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
+    });
+
+    const viewsCountMap = {};
+    viewsData.forEach(v => {
+      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
+    });
+
+    // Map content with safe stats
+    const result = contents.map(c => ({
+      id: c.id,
+      title: c.title,
+      description: c.description,
+      thumbnail_url: c.thumbnail_url,
+      content_url: c.content_url,
+      file_type: c.file_type,
+      created_at: c.created_at,
+      total_views: viewsCountMap[c.id] || 0,
+      total_likes: likesCountMap[c.id] || 0,
+      liked_by_user: !!likedByUserMap[c.id]
+    }));
+
+    res.json({
+      success: true,
+      page,
+      limit,
+      content: result
+    });
+
+  } catch (err) {
+    console.error("❌ /content/feed error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+
+
+// =======================
+// GET TRENDING CONTENT (NO WATCH TIME)
+// =======================
+// =======================
+// GET TRENDING CONTENT (ALL TYPES)
+app.get("/content/trending", async (req, res) => {
+  try {
+    let user_id = null;
+
+    // Optional JWT
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      const token = req.headers.authorization.split(" ")[1];
+      try {
+        const user = await verifyToken(token); // decode JWT
+        if (user) user_id = user.id;
+      } catch (err) {
+        console.warn("Invalid token:", err.message);
+      }
+    }
+
+    // Fetch top 10 trending content (all types)
+    const { data: contents, error } = await supabase
+      .from("content")
+      .select("id, title, description, thumbnail_url, content_url, file_type, created_at")
+      .eq("is_active", true)
+      .order("views_count", { ascending: false })
+      .limit(10);
+
+    if (error) throw error;
+
+    // Likes & views aggregation only if user_id exists
+    let likesData = [];
+    let viewsData = [];
+    if (contents.length) {
+      const contentIds = contents.map(c => c.id);
+
+      const { data: likes } = await supabase
+        .from("content_likes")
+        .select("content_id, user_id")
+        .in("content_id", contentIds);
+      likesData = likes || [];
+
+      const { data: views } = await supabase
+        .from("content_views")
+        .select("content_id") // no watch_time exposed
+        .in("content_id", contentIds);
+      viewsData = views || [];
+    }
+
+    // Aggregate likes & views
+    const likesCountMap = {};
+    const likedByUserMap = {};
+    likesData.forEach(l => {
+      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
+      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
+    });
+
+    const viewsCountMap = {};
+    viewsData.forEach(v => {
+      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
+    });
+
+    const result = contents.map(c => ({
+      id: c.id,
+      title: c.title,
+      description: c.description,
+      thumbnail_url: c.thumbnail_url,
+      content_url: c.content_url,
+      file_type: c.file_type,
+      created_at: c.created_at,
+      total_views: viewsCountMap[c.id] || 0,
+      total_likes: likesCountMap[c.id] || 0,
+      liked_by_user: !!likedByUserMap[c.id]
+    }));
+
+    res.json({
+      success: true,
+      trending: result
+    });
+
+  } catch (err) {
+    console.error("❌ /content/trending error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+
+// =======================
+// GET CONTENT LIST (PUBLIC)
+// =======================
+// =======================
+// GET CONTENT LIST (PUBLIC, LONG VIDEOS ONLY)
+// =======================
+app.get("/content", async (req, res) => {
+  try {
+    let user_id = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      try {
+        const token = req.headers.authorization.split(" ")[1];
+        const user = await verifyToken(token);
+        if (user) user_id = user.id;
+      } catch {}
+    }
+
+    const { title, creator_name, page = 1, limit = 10 } = req.query;
+    const offset = (page - 1) * limit;
+
+    // Base query: only active long videos
+    let query = supabase
+      .from("content")
+      .select("*")
+      .eq("is_active", true)
+      .eq("file_type", "video")       // only videos
+      .gte("duration_sec", 300);      // e.g., only videos longer than 5 minutes
+
+    if (title) query = query.ilike("title", `%${title}%`);
+
+    if (creator_name) {
+      const { data: creators } = await supabase
+        .from("users")
+        .select("id")
+        .ilike("name", `%${creator_name}%`);
+      query = query.in(
+        "creator_id",
+        creators?.length ? creators.map(c => c.id) : ["00000000-0000-0000-0000-000000000000"]
+      );
+    }
+
+    const { data: contents, error } = await query.range(offset, offset + limit - 1);
+    if (error) throw error;
+
+    // Likes and views
+    let likesData = [];
+    let viewsData = [];
+
+    if (contents.length) {
+      const contentIds = contents.map(c => c.id);
+
+      const { data: likes } = await supabase
+        .from("content_likes")
+        .select("content_id, user_id")
+        .in("content_id", contentIds);
+      likesData = likes || [];
+
+      const { data: views } = await supabase
+        .from("content_views")
+        .select("content_id") // 🔒 do not expose watch_time
+        .in("content_id", contentIds);
+      viewsData = views || [];
+    }
+
+    const viewsCountMap = {};
+    viewsData.forEach(v => {
+      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
+    });
+
+    const likesCountMap = {};
+    const likedByUserMap = {};
+    likesData.forEach(l => {
+      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
+      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
+    });
+
+    const result = contents.map(c => ({
+      id: c.id,
+      title: c.title,
+      description: c.description,
+      thumbnail_url: c.thumbnail_url,
+      content_url: c.content_url,
+      file_type: c.file_type,
+      created_at: c.created_at,
       total_views: viewsCountMap[c.id] || 0,
       total_likes: likesCountMap[c.id] || 0,
       liked_by_user: !!likedByUserMap[c.id]
@@ -3685,6 +3884,7 @@ app.get("/content", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 // =======================
 // CREATOR CONTENT ANALYTICS (WATCH TIME ALLOWED)
 // =======================
