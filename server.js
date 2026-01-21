@@ -577,19 +577,24 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
 /* =======================
-   USERS
+   CREATE USER (Supabase Auth + Users)
 ======================= */
 app.post("/users", async (req, res) => {
   try {
     const { email, name, password } = req.body;
-    if (!email) return res.status(400).json({ success: false, error: "Missing email" });
 
+    if (!email) {
+      return res.status(400).json({ success: false, error: "Missing email" });
+    }
+
+    // 1️⃣ Create user in Supabase Auth only
     const { data: createData, error: authErr } = await supabase.auth.admin.createUser({
       email,
       password: password || Math.random().toString(36).slice(-12),
       email_confirm: true,
-      user_metadata: { name }
+      user_metadata: { name } // this will be used by trigger
     });
 
     if (authErr) {
@@ -600,10 +605,16 @@ app.post("/users", async (req, res) => {
     }
 
     const userId = createData.user.id;
-    await supabase.from("users").insert([{ id: userId, email, name, referral_code: `REF${Math.random().toString(36).slice(2, 8).toUpperCase()}` }]);
+
+    // 2️⃣ Do NOT insert manually into users table — trigger handles it
+    // await supabase.from("users").insert([{ id: userId, email, name, referral_code: `REF${Math.random().toString(36).slice(2, 8).toUpperCase()}` }]);
+
+    // 3️⃣ Optional: log admin action
     await logAdminAction(email, "create_user", { id: userId, name });
 
+    // 4️⃣ Respond success
     res.json({ success: true, message: "Account created", user_id: userId });
+
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
