@@ -3425,15 +3425,88 @@ app.post('/premium/purchase', requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
+// -----------------------
+// Get content details (UUID-safe, RLS-safe)
+// -----------------------
+app.get("/content/:content_id", async (req, res) => {
+  try {
+    const { content_id } = req.params;
+
+    // ✅ Validate UUID
+    if (!/^[0-9a-fA-F-]{36}$/.test(content_id)) {
+      return res.status(400).json({ success: false, error: "Invalid content ID" });
+    }
+
+    // Optional JWT to identify logged-in user
+    let user_id = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      const token = req.headers.authorization.split(" ")[1];
+      try {
+        const user = await verifyToken(token);
+        if (user) user_id = user.id;
+      } catch (err) {
+        console.warn("Invalid token:", err.message);
+      }
+    }
+
+    // ✅ Fetch public content safely
+    const { data: content, error } = await supabaseAdmin
+      .from("content")
+      .select(`
+        id,
+        title,
+        description,
+        category,
+        content_url,
+        thumbnail_url,
+        file_type,
+        views_count,
+        total_watch_time,
+        created_at,
+        is_active
+      `)
+      .eq("id", content_id)
+      .eq("is_active", true)
+      .maybeSingle(); // ✅ safer than .single()
+
+    if (!content) {
+      console.warn(`/content/${content_id} not found or inactive`);
+      return res.status(404).json({ success: false, error: "Content not found" });
+    }
+
+    // ✅ Log view if user is logged in
+    if (user_id) {
+      await supabaseAdmin
+        .from("content_views")
+        .upsert(
+          {
+            content_id,
+            viewer_id: user_id,
+            last_event_at: new Date()
+          },
+          { onConflict: ["content_id", "viewer_id"] }
+        );
+    }
+
+    res.json({ success: true, content });
+
+  } catch (err) {
+    console.error("❌ /content/:content_id error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+
 // ---------------------------
-// GET /content/trending?limit=20
+// GET /trending?limit=20
 // ---------------------------
-app.get('/content/trending', async (req, res) => {
+app.get('/trending', async (req, res) => {
   try {
     const limit = parseInt(req.query.limit) || 20;
 
-    // 1️⃣ Fetch active content
-    const { data: content, error } = await supabase
+    // 1️⃣ Fetch only active content
+    const { data: contentList, error } = await supabaseAdmin
       .from('content')
       .select(`
         id,
@@ -3444,54 +3517,56 @@ app.get('/content/trending', async (req, res) => {
         category,
         views_count,
         total_watch_time,
-        created_at
+        created_at,
+        is_active
       `)
       .eq('is_active', true);
 
     if (error) throw error;
-
-    if (!content || content.length === 0) {
+    if (!contentList || contentList.length === 0) {
       return res.json({ success: false, error: "No active content found" });
     }
 
-    // 2️⃣ Fetch likes count
-    const contentIds = content.map(c => c.id);
-    const { data: likesData, error: likesError } = await supabase
+    // 2️⃣ Fetch likes count in batch
+    const contentIds = contentList.map(c => c.id);
+    const { data: likesData, error: likesError } = await supabaseAdmin
       .from('content_likes')
       .select('content_id, user_id')
       .in('content_id', contentIds);
 
     if (likesError) throw likesError;
 
+    // Map content_id => likes count
     const likesMap = {};
     likesData.forEach(l => {
       likesMap[l.content_id] = (likesMap[l.content_id] || 0) + 1;
     });
 
-    // 3️⃣ Compute trending score
+    // 3️⃣ Compute trending score safely
     const now = new Date();
-    const trending = content.map(c => {
+    const trending = contentList.map(c => {
       const likesCount = likesMap[c.id] || 0;
 
-      const score =
-        (c.views_count * 0.5) +
-        (c.total_watch_time * 0.3) +
-        (likesCount * 0.2);
+      const score = (c.views_count * 0.5) +
+                    (c.total_watch_time * 0.3) +
+                    (likesCount * 0.2);
 
-      const hoursSinceCreation =
-        (now - new Date(c.created_at)) / 1000 / 3600;
-
+      // Optional: time decay
+      const hoursSinceCreation = (now - new Date(c.created_at)) / 1000 / 3600;
       const decayFactor = 1 / Math.sqrt(hoursSinceCreation + 2);
+      const trendingScore = score * decayFactor;
 
       return {
         ...c,
         likesCount,
-        trendingScore: score * decayFactor
+        trendingScore
       };
     });
 
+    // 4️⃣ Sort descending
     trending.sort((a, b) => b.trendingScore - a.trendingScore);
 
+    // 5️⃣ Return top N
     res.json({
       success: true,
       trending: trending.slice(0, limit)
@@ -3502,69 +3577,6 @@ app.get('/content/trending', async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-// -----------------------
-// GET /content/:content_id (UUID ONLY)
-// -----------------------
-app.get(
-  "/content/:content_id([0-9a-fA-F-]{36})",
-  async (req, res) => {
-    try {
-      const { content_id } = req.params;
-
-      let user_id = null;
-      if (req.headers.authorization?.startsWith("Bearer ")) {
-        try {
-          const token = req.headers.authorization.split(" ")[1];
-          const user = await verifyToken(token);
-          if (user) user_id = user.id;
-        } catch {}
-      }
-
-      const { data: content } = await supabaseAdmin
-        .from("content")
-        .select(`
-          id,
-          title,
-          description,
-          category,
-          content_url,
-          thumbnail_url,
-          file_type,
-          views_count,
-          created_at
-        `)
-        .eq("id", content_id)
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (!content) {
-        return res.status(404).json({
-          success: false,
-          error: "Content not found"
-        });
-      }
-
-      if (user_id) {
-        await supabaseAdmin
-          .from("content_views")
-          .upsert(
-            {
-              content_id,
-              viewer_id: user_id,
-              last_event_at: new Date()
-            },
-            { onConflict: ["content_id", "viewer_id"] }
-          );
-      }
-
-      res.json({ success: true, content });
-
-    } catch (err) {
-      console.error("❌ /content/:content_id error:", err);
-      res.status(500).json({ success: false, error: err.message });
-    }
-  }
-);
 
 
 
