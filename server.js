@@ -3696,57 +3696,73 @@ app.get("/content/feed", async (req, res) => {
 
 
 
-// =======================
-// GET TRENDING CONTENT (SAFE, NO UUID EXPOSED)
-// =======================
-app.get("/content/trending", async (req, res) => {
+// ---------------------------
+// GET /trending?limit=20
+// ---------------------------
+app.get('/trending', async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit) || 10;
+    const limit = parseInt(req.query.limit) || 20;
 
-    // 1️⃣ Fetch top content by total_watch_time
-    let { data: trending, error } = await supabase
-      .from("content")
-      .select(`
-        total_watch_time,
-        estimated_revenue
-      `)
-      .eq("is_active", true)
-      .order("total_watch_time", { ascending: false })
-      .limit(limit);
+    // 1️⃣ Fetch active content (RLS bypassed with service key)
+    const { data: content, error } = await supabase
+      .from('content')
+      .select(`id, title, description, content_url, thumbnail_url, category, views_count, total_watch_time, created_at`)
+      .eq('is_active', true);
 
     if (error) throw error;
 
-    // 2️⃣ If all total_watch_time are 0 or empty, fetch random content
-    const allZero = trending.every(c => c.total_watch_time === 0);
-
-    if (!trending.length || allZero) {
-      const { data: randomTrending, error: randomError } = await supabase
-        .from("content")
-        .select(`
-          total_watch_time,
-          estimated_revenue
-        `)
-        .eq("is_active", true)
-        .order("RANDOM()")
-        .limit(limit);
-
-      if (randomError) throw randomError;
-
-      trending = randomTrending;
+    if (!content || content.length === 0) {
+      return res.json({ success: false, error: "No active content found" });
     }
 
-    // 3️⃣ Return safe response
+    // 2️⃣ Fetch likes count
+    const contentIds = content.map(c => c.id);
+    const { data: likesData, error: likesError } = await supabase
+      .from('content_likes')
+      .select('content_id, user_id', { count: 'exact' })
+      .in('content_id', contentIds);
+
+    if (likesError) throw likesError;
+
+    // Map content_id => likes count
+    const likesMap = {};
+    likesData.forEach(l => {
+      likesMap[l.content_id] = (likesMap[l.content_id] || 0) + 1;
+    });
+
+    // 3️⃣ Compute trending score
+    const now = new Date();
+    const trending = content.map(c => {
+      const likesCount = likesMap[c.id] || 0;
+
+      const score = (c.views_count * 0.5) +
+                    (c.total_watch_time * 0.3) +
+                    (likesCount * 0.2);
+
+      // Optional: time decay for new content
+      const hoursSinceCreation = (now - new Date(c.created_at)) / 1000 / 3600;
+      const decayFactor = 1 / Math.sqrt(hoursSinceCreation + 2);
+      const trendingScore = score * decayFactor;
+
+      return {
+        ...c,
+        likesCount,
+        trendingScore
+      };
+    });
+
+    // 4️⃣ Sort descending by trending score
+    trending.sort((a, b) => b.trendingScore - a.trendingScore);
+
+    // 5️⃣ Return top N
     res.json({
       success: true,
-      trending
+      trending: trending.slice(0, limit)
     });
 
   } catch (err) {
-    console.error("❌ /content/trending error:", err);
-    res.status(500).json({
-      success: false,
-      error: err.message
-    });
+    console.error('Trending API Error:', err);
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
