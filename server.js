@@ -3625,7 +3625,7 @@ app.get("/content/reels", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-GET /content - get all content or search by title/creator
+//GET /content - get all content or search by title/creator
 app.get("/content/search", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id; // from token
