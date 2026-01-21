@@ -1311,10 +1311,18 @@ app.get("/products", async (req, res) => {
 });
 
 // ------------------------
-// Admin route: Add multiple images to digital product (max 10)
+// Admin route: Add product (digital or physical) with multiple images (max 10)
 // ------------------------
-app.post('/api/admin/product/images/add', requireAdmin, (req, res, next) => {
-  uploadProductImage.array('images', 10)(req, res, (err) => {
+app.post('/api/admin/product/add', requireAdmin, (req, res, next) => {
+  // Decide which multer to use based on product_type
+  const multerHandler = (req, res, next) => {
+    const { product_type } = req.body;
+    if (product_type === 'digital') uploadProductImage.array('images', 10)(req, res, next);
+    else if (product_type === 'physical') uploadPhysicalProduct.array('images', 10)(req, res, next);
+    else return res.status(400).json({ success: false, error: 'Invalid product_type' });
+  };
+
+  multerHandler(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({ success: false, error: 'File too large. Maximum 300 KB per image.' });
@@ -1325,17 +1333,19 @@ app.post('/api/admin/product/images/add', requireAdmin, (req, res, next) => {
   });
 }, async (req, res) => {
   try {
-    const { symbol } = req.body;
+    const { product_type, symbol, name, description, price, stock, max_resell_price, returnable } = req.body;
     const files = req.files;
 
-    if (!symbol || !files?.length) {
-      return res.status(400).json({ success: false, error: 'Missing product symbol or images' });
+    if (!product_type || !symbol || !files?.length) {
+      return res.status(400).json({ success: false, error: 'Missing required fields or images' });
     }
 
-    const bucket = 'digital_products';
+    // Set bucket, table, and folder based on product type
+    const bucket = product_type === 'digital' ? 'digital_products' : 'physical_products';
+    const table = product_type === 'digital' ? 'products' : 'physical_products';
     const folder = `products/${symbol}`;
 
-    // Check existing images
+    // Check existing images in storage
     const { data: existingImages, error: listError } = await supabaseAdmin.storage.from(bucket).list(folder);
     if (listError) throw listError;
 
@@ -1345,6 +1355,7 @@ app.post('/api/admin/product/images/add', requireAdmin, (req, res, next) => {
 
     const uploadedImages = [];
 
+    // Resize and upload images
     for (const file of files) {
       const resizedBuffer = await sharp(file.buffer)
         .resize({ width: 500, height: 500, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
@@ -1352,90 +1363,79 @@ app.post('/api/admin/product/images/add', requireAdmin, (req, res, next) => {
         .toBuffer();
 
       const filePath = `${folder}/${Date.now()}_${file.originalname.replace(/\s+/g, '_')}.jpeg`;
-      const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+      const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, {
+        upsert: true,
+        contentType: 'image/jpeg'
+      });
       if (uploadError) throw uploadError;
 
       const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
-      uploadedImages.push({ symbol, image_url: imageUrl });
+      uploadedImages.push(imageUrl);
     }
 
-    const { data, error: insertError } = await supabaseAdmin.from('product_images').insert(uploadedImages);
+    let data, insertError;
+
+    if (product_type === 'digital') {
+      // For digital products, store in product_images table
+      const records = uploadedImages.map(url => ({ symbol, image_url: url }));
+      ({ data, error: insertError } = await supabaseAdmin.from('product_images').insert(records));
+    } else {
+      // For physical products, insert into physical_products table
+      ({ data, error: insertError } = await supabaseAdmin.from(table).insert([{
+        symbol,
+        name,
+        description,
+        price,
+        stock,
+        max_resell_price: max_resell_price || null,
+        returnable: returnable === 'true',
+        image_url: uploadedImages[0],  // first image as main
+        all_images: uploadedImages     // all images
+      }]));
+    }
+
     if (insertError) throw insertError;
 
-    res.json({ success: true, message: `${uploadedImages.length} images added`, images: data });
+    res.json({
+      success: true,
+      message: `${uploadedImages.length} images added for ${product_type} product`,
+      product: data
+    });
   } catch (err) {
-    console.error('❌ Add product images error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to add product images' });
+    console.error('❌ Add product error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to add product' });
   }
 });
 
+// -------------------------
+// Admin: Manage products (update fields + main image + extra images, max 10)
+// -------------------------
+// ------------------------
+// ADMIN PRODUCT MANAGE
+// ------------------------
+app.post('/api/admin/product/manage', requireAdmin, async (req, res, next) => {
+  // Choose correct multer based on product type
+  const productType = req.body.product_type;
+  if (!productType) return res.status(400).json({ success: false, error: "Missing product_type" });
 
-// POST /api/admin/physical-product/add
-app.post('/api/admin/physical-product/add', requireAdmin, (req, res, next) => {
-  uploadPhysicalImage.single('image')(req, res, (err) => {
+  const multerHandler = (productType === 'physical') ? uploadPhysicalProduct.fields([
+    { name: 'main_image', maxCount: 1 },
+    { name: 'images', maxCount: 10 }
+  ]) : uploadProductImage.fields([
+    { name: 'main_image', maxCount: 1 },
+    { name: 'images', maxCount: 10 }
+  ]);
+
+  multerHandler(req, res, (err) => {
     if (err) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ success: false, error: 'File too large. Maximum allowed size is 300 KB.' });
+        return res.status(400).json({ success: false, error: 'File too large. Max 300 KB per image.' });
       }
       return res.status(400).json({ success: false, error: err.message });
     }
     next();
   });
 }, async (req, res) => {
-  try {
-    const { symbol, name, description, price, stock, max_resell_price, returnable } = req.body;
-    const file = req.file;
-
-    if (!symbol || !name || !price || !stock || !file) {
-      return res.status(400).json({ success: false, error: 'Missing required fields or image' });
-    }
-
-    const bucket = 'physical_products';
-    const folder = `products/${symbol}`;
-    const { data: existingImages, error: listError } = await supabaseAdmin.storage.from(bucket).list(folder);
-    if (listError) throw listError;
-
-    if ((existingImages?.length || 0) >= 10) {
-      return res.status(400).json({ success: false, error: 'Maximum 10 images per product reached' });
-    }
-
-    const resizedBuffer = await sharp(file.buffer)
-      .resize({ width: 500, height: 500, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
-      .toFormat('jpeg', { quality: 90 })
-      .toBuffer();
-
-    const filePath = `${folder}/${Date.now()}.jpeg`;
-    const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
-    if (uploadError) throw uploadError;
-
-    const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
-
-    const { data, error: insertError } = await supabaseAdmin.from('physical_products').insert([{
-      symbol,
-      name,
-      description,
-      price,
-      stock,
-      max_resell_price: max_resell_price || null,
-      returnable: returnable === 'true',
-      image_url: imageUrl
-    }]);
-    if (insertError) throw insertError;
-
-    res.json({ success: true, message: 'Physical product added', product: data[0] });
-  } catch (err) {
-    console.error('❌ Add physical product error:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to add physical product' });
-  }
-});
-// -------------------------
-// Admin: Manage products (update fields + main image + extra images, max 10)
-// -------------------------
-
-app.post('/api/admin/product/manage', requireAdmin, uploadProduct.fields([
-  { name: 'main_image', maxCount: 1 },
-  { name: 'images', maxCount: 10 }
-]), async (req, res) => {
   try {
     const { action, product_type, symbol, update_data, images_to_delete } = req.body;
 
@@ -1448,6 +1448,7 @@ app.post('/api/admin/product/manage', requireAdmin, uploadProduct.fields([
 
     const mainFile = req.files?.main_image?.[0];
     const extraFiles = req.files?.images || [];
+    const folder = `products/${symbol}`;
 
     // ----------------- VIEW -----------------
     if (action === "view") {
@@ -1464,7 +1465,7 @@ app.post('/api/admin/product/manage', requireAdmin, uploadProduct.fields([
 
     // ----------------- UPDATE -----------------
     else if (action === "update") {
-      let updatedFields = {};
+      const updatedFields = {};
 
       // 1️⃣ Update DB fields
       if (update_data && Object.keys(update_data).length > 0) {
@@ -1473,37 +1474,44 @@ app.post('/api/admin/product/manage', requireAdmin, uploadProduct.fields([
         updatedFields.updated_data = update_data;
       }
 
-      const bucket = storageFolder;
-      const folder = `products/${symbol}`;
+      // 2️⃣ Delete specified extra images
+      if (Array.isArray(images_to_delete) && images_to_delete.length > 0) {
+        const deletePaths = images_to_delete.map(img => `products/${symbol}/${img.split('/').pop()}`);
+        await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
+        await supabaseAdmin.from(imageTable).delete().in('image_url', images_to_delete);
+        updatedFields.deleted_images = images_to_delete;
+      }
 
-      // 2️⃣ Update main image
+      // 3️⃣ Fetch existing extra images count after deletion
+      const { data: existingImages } = await supabaseAdmin.from(imageTable)
+        .select("image_url").eq("product_symbol", symbol);
+
+      // 4️⃣ Update main image
       if (mainFile) {
-        // Resize only and discard original
         const resizedBuffer = await sharp(mainFile.buffer)
           .resize({ width: 500, height: 500, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
           .toFormat('jpeg', { quality: 90 })
           .toBuffer();
 
         const filePath = `${folder}/main_${Date.now()}.jpeg`;
-        const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+        const { error: uploadError } = await supabaseAdmin.storage.from(storageFolder).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
         if (uploadError) throw uploadError;
 
-        const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
+        const imageUrl = supabaseAdmin.storage.from(storageFolder).getPublicUrl(filePath).data.publicUrl;
 
         // Delete old main image if exists
         const { data: productRow } = await supabaseAdmin.from(table).select("image_url").eq("symbol", symbol).single();
         if (productRow?.image_url) {
-          const oldFilePath = productRow.image_url.split('/').slice(-1)[0];
-          await supabaseAdmin.storage.from(bucket).remove([`${folder}/${oldFilePath}`]);
+          const oldFilePath = `products/${symbol}/${productRow.image_url.split('/').pop()}`;
+          await supabaseAdmin.storage.from(storageFolder).remove([oldFilePath]);
         }
 
         await supabaseAdmin.from(table).update({ image_url: imageUrl }).eq("symbol", symbol);
         updatedFields.main_image = imageUrl;
       }
 
-      // 3️⃣ Handle extra images (max 10)
+      // 5️⃣ Add extra images (max 10)
       if (extraFiles.length > 0) {
-        const { data: existingImages } = await supabaseAdmin.storage.from(bucket).list(folder);
         if ((existingImages?.length || 0) + extraFiles.length > 10) {
           return res.status(400).json({ success: false, error: 'Maximum 10 images per product allowed' });
         }
@@ -1516,29 +1524,16 @@ app.post('/api/admin/product/manage', requireAdmin, uploadProduct.fields([
             .toBuffer();
 
           const filePath = `${folder}/${Date.now()}_${file.originalname.replace(/\s+/g, '_')}.jpeg`;
-          const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+          const { error: uploadError } = await supabaseAdmin.storage.from(storageFolder).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
           if (uploadError) throw uploadError;
 
-          const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
+          const imageUrl = supabaseAdmin.storage.from(storageFolder).getPublicUrl(filePath).data.publicUrl;
           uploadedImages.push({ product_symbol: symbol, image_url: imageUrl });
         }
 
         const { data: newImages, error: insertError } = await supabaseAdmin.from(imageTable).insert(uploadedImages);
         if (insertError) throw insertError;
         updatedFields.new_images = newImages;
-      }
-
-      // 4️⃣ Delete specified images
-      if (Array.isArray(images_to_delete) && images_to_delete.length > 0) {
-        const deletePromises = [];
-        for (const img of images_to_delete) {
-          const urlParts = img.split('/');
-          const filePath = `products/${symbol}/${urlParts[urlParts.length - 1]}`;
-          deletePromises.push(supabaseAdmin.storage.from(storageFolder).remove([filePath]));
-          deletePromises.push(supabaseAdmin.from(imageTable).delete().eq('image_url', img));
-        }
-        await Promise.all(deletePromises);
-        updatedFields.deleted_images = images_to_delete;
       }
 
       return res.json({ success: true, message: "Product updated successfully", updatedFields });
@@ -1551,7 +1546,6 @@ app.post('/api/admin/product/manage', requireAdmin, uploadProduct.fields([
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 
 // GET /api/products/physical
 app.get('/api/products/physical', async (req, res) => {
