@@ -1417,49 +1417,120 @@ app.post('/api/admin/physical-product/add', requireAdmin, (req, res, next) => {
     res.status(500).json({ success: false, error: 'Failed to add physical product' });
   }
 });
+// -------------------------
+// Admin: Manage products (update fields + main image + extra images, max 10)
+// -------------------------
 
-app.post('/api/admin/product/manage', requireAdmin, async (req, res) => {
+app.post('/api/admin/product/manage', requireAdmin, uploadProduct.fields([
+  { name: 'main_image', maxCount: 1 },
+  { name: 'images', maxCount: 10 }
+]), async (req, res) => {
   try {
-    const { action, product_type, symbol, update_data } = req.body;
-    if (!action || !product_type || !symbol) 
+    const { action, product_type, symbol, update_data, images_to_delete } = req.body;
+
+    if (!action || !product_type || !symbol)
       return res.status(400).json({ success: false, error: "Missing required fields" });
 
     const table = product_type === "digital" ? "products" : "physical_products";
     const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
+    const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
 
+    const mainFile = req.files?.main_image?.[0];
+    const extraFiles = req.files?.images || [];
+
+    // ----------------- VIEW -----------------
     if (action === "view") {
       const { data: product, error } = await supabaseAdmin.from(table)
         .select("*").eq("symbol", symbol).maybeSingle();
       if (error) throw error;
       if (!product) return res.status(404).json({ success: false, error: "Product not found" });
-      return res.json({ success: true, product });
 
-    } else if (action === "update") {
-      if (!update_data || Object.keys(update_data).length === 0)
-        return res.status(400).json({ success: false, error: "No update data provided" });
+      const { data: images } = await supabaseAdmin.from(imageTable)
+        .select("image_url").eq("product_symbol", symbol);
 
-      const { error } = await supabaseAdmin.from(table).update(update_data).eq("symbol", symbol);
-      if (error) throw error;
-      return res.json({ success: true, message: "Product updated successfully", updated_fields: Object.keys(update_data) });
+      return res.json({ success: true, product, images });
+    }
 
-    } else if (action === "delete") {
-      const { data: product, error: fetchError } = await supabaseAdmin.from(table)
-        .select("id, image_url").eq("symbol", symbol).single();
-      if (fetchError) throw fetchError;
-      if (!product || !product.image_url) return res.status(404).json({ success: false, error: "Product or image not found" });
+    // ----------------- UPDATE -----------------
+    else if (action === "update") {
+      let updatedFields = {};
 
-      // Delete image
-      const urlParts = product.image_url.split('/');
-      const filePath = `${symbol}/${urlParts[urlParts.length - 1]}`;
-      const { error: deleteError } = await supabaseAdmin.storage.from(storageFolder).remove([filePath]);
-      if (deleteError) throw deleteError;
+      // 1️⃣ Update DB fields
+      if (update_data && Object.keys(update_data).length > 0) {
+        const { error } = await supabaseAdmin.from(table).update(update_data).eq("symbol", symbol);
+        if (error) throw error;
+        updatedFields.updated_data = update_data;
+      }
 
-      // Clear image_url
-      const { error: updateError } = await supabaseAdmin.from(table)
-        .update({ image_url: null }).eq("id", product.id);
-      if (updateError) throw updateError;
+      const bucket = storageFolder;
+      const folder = `products/${symbol}`;
 
-      return res.json({ success: true, message: "Product image deleted successfully" });
+      // 2️⃣ Update main image
+      if (mainFile) {
+        // Resize only and discard original
+        const resizedBuffer = await sharp(mainFile.buffer)
+          .resize({ width: 500, height: 500, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
+          .toFormat('jpeg', { quality: 90 })
+          .toBuffer();
+
+        const filePath = `${folder}/main_${Date.now()}.jpeg`;
+        const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+        if (uploadError) throw uploadError;
+
+        const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
+
+        // Delete old main image if exists
+        const { data: productRow } = await supabaseAdmin.from(table).select("image_url").eq("symbol", symbol).single();
+        if (productRow?.image_url) {
+          const oldFilePath = productRow.image_url.split('/').slice(-1)[0];
+          await supabaseAdmin.storage.from(bucket).remove([`${folder}/${oldFilePath}`]);
+        }
+
+        await supabaseAdmin.from(table).update({ image_url: imageUrl }).eq("symbol", symbol);
+        updatedFields.main_image = imageUrl;
+      }
+
+      // 3️⃣ Handle extra images (max 10)
+      if (extraFiles.length > 0) {
+        const { data: existingImages } = await supabaseAdmin.storage.from(bucket).list(folder);
+        if ((existingImages?.length || 0) + extraFiles.length > 10) {
+          return res.status(400).json({ success: false, error: 'Maximum 10 images per product allowed' });
+        }
+
+        const uploadedImages = [];
+        for (const file of extraFiles) {
+          const resizedBuffer = await sharp(file.buffer)
+            .resize({ width: 500, height: 500, fit: 'contain', background: { r: 255, g: 255, b: 255, alpha: 1 } })
+            .toFormat('jpeg', { quality: 90 })
+            .toBuffer();
+
+          const filePath = `${folder}/${Date.now()}_${file.originalname.replace(/\s+/g, '_')}.jpeg`;
+          const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: 'image/jpeg' });
+          if (uploadError) throw uploadError;
+
+          const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
+          uploadedImages.push({ product_symbol: symbol, image_url: imageUrl });
+        }
+
+        const { data: newImages, error: insertError } = await supabaseAdmin.from(imageTable).insert(uploadedImages);
+        if (insertError) throw insertError;
+        updatedFields.new_images = newImages;
+      }
+
+      // 4️⃣ Delete specified images
+      if (Array.isArray(images_to_delete) && images_to_delete.length > 0) {
+        const deletePromises = [];
+        for (const img of images_to_delete) {
+          const urlParts = img.split('/');
+          const filePath = `products/${symbol}/${urlParts[urlParts.length - 1]}`;
+          deletePromises.push(supabaseAdmin.storage.from(storageFolder).remove([filePath]));
+          deletePromises.push(supabaseAdmin.from(imageTable).delete().eq('image_url', img));
+        }
+        await Promise.all(deletePromises);
+        updatedFields.deleted_images = images_to_delete;
+      }
+
+      return res.json({ success: true, message: "Product updated successfully", updatedFields });
     }
 
     else return res.status(400).json({ success: false, error: "Invalid action" });
@@ -1469,6 +1540,7 @@ app.post('/api/admin/product/manage', requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
 
 // GET /api/products/physical
 app.get('/api/products/physical', async (req, res) => {
@@ -2357,21 +2429,14 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
 });
 
 
-// Upload chunk or single file
-// -----------------------
-
 // -----------------------
 // Upload chunked or single content (video/image)
 // -----------------------
 app.post("/upload-content", requireAuth, (req, res, next) => {
-  // Multer middleware with 50 MB limit
   upload.single("file")(req, res, (err) => {
     if (err) {
       if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(400).json({
-          success: false,
-          error: "File too large. Maximum size is 50 MB."
-        });
+        return res.status(400).json({ success: false, error: "File too large. Maximum size is 50 MB." });
       }
       return res.status(400).json({ success: false, error: err.message });
     }
@@ -2379,12 +2444,13 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
   });
 }, async (req, res) => {
   try {
-    // -----------------------
-    // 7-day cleanup for incomplete uploads
-    // -----------------------
-    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    const userId = req.user.id;
     const now = Date.now();
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+    // -----------------------
+    // Cleanup old incomplete uploads
+    // -----------------------
     const { data: oldUploads } = await supabaseAdmin
       .from("content_uploads")
       .select("*")
@@ -2392,8 +2458,7 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
     if (oldUploads?.length) {
       for (const upload of oldUploads) {
-        const uploadTime = new Date(upload.created_at).getTime();
-        if (now - uploadTime > SEVEN_DAYS_MS) {
+        if (now - new Date(upload.created_at).getTime() > SEVEN_DAYS_MS) {
           const uploadDir = path.join(TMP_UPLOAD_DIR, upload.upload_id);
           if (fs.existsSync(uploadDir)) fs.rmSync(uploadDir, { recursive: true, force: true });
           await supabaseAdmin.from("content_uploads").delete().eq("upload_id", upload.upload_id);
@@ -2403,31 +2468,79 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
     if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
 
-    const creator_id = req.user.id;
     let { upload_id, chunk_index, total_chunks, title, description, category: clientCategory, thumbnail_provided } = req.body;
-
     chunk_index = chunk_index !== undefined ? Number(chunk_index) : undefined;
     total_chunks = total_chunks !== undefined ? Number(total_chunks) : undefined;
 
     const isVideo = req.file.mimetype.startsWith("video/");
-    let file_type = isVideo ? "video" : "image";
+    const file_type = isVideo ? "video" : "image";
     let display_type = "post";
     let thumbnailUrl = null;
 
     // -----------------------
-    // Chunked Upload Logic
+    // Upload helper
+    // -----------------------
+    const uploadToStorage = async (buffer, pathName, contentType = "image/jpeg") => {
+      const { error } = await supabaseAdmin.storage.from("content").upload(pathName, buffer, { contentType, upsert: true });
+      if (error) throw error;
+      const { data } = supabaseAdmin.storage.from("content").getPublicUrl(pathName);
+      return data.publicUrl;
+    };
+
+    // -----------------------
+    // Video thumbnail helper
+    // -----------------------
+    const generateVideoThumbnail = async (videoBuffer) => {
+      const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
+      fs.writeFileSync(tmpVideoPath, videoBuffer);
+
+      const metadata = await new Promise((resolve, reject) =>
+        ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
+      );
+      const { duration, width, height } = metadata.streams[0];
+      display_type = height > width ? "reel" : "long";
+
+      const tmpThumbPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
+      const middleTime = duration / 2;
+
+      await new Promise((resolve, reject) => {
+        ffmpeg(tmpVideoPath)
+          .screenshots({ timestamps: [middleTime], filename: path.basename(tmpThumbPath), folder: TMP_UPLOAD_DIR })
+          .on("end", resolve)
+          .on("error", reject);
+      });
+
+      let quality = 80;
+      let resizedThumb;
+      while (true) {
+        resizedThumb = await sharp(tmpThumbPath)
+          .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
+          .jpeg({ quality })
+          .toBuffer();
+        if (resizedThumb.length <= 300 * 1024 || quality <= 30) break;
+        quality -= 10;
+      }
+
+      fs.unlinkSync(tmpVideoPath);
+      fs.unlinkSync(tmpThumbPath);
+
+      const thumbPath = `${userId}/thumb_${Date.now()}.jpg`;
+      return await uploadToStorage(resizedThumb, thumbPath);
+    };
+
+    // -----------------------
+    // Chunked upload
     // -----------------------
     if (chunk_index !== undefined && total_chunks !== undefined) {
       const uploadDir = path.join(TMP_UPLOAD_DIR, upload_id);
       fs.mkdirSync(uploadDir, { recursive: true });
-      const chunkPath = path.join(uploadDir, `chunk_${chunk_index}`);
-      fs.writeFileSync(chunkPath, req.file.buffer);
+      fs.writeFileSync(path.join(uploadDir, `chunk_${chunk_index}`), req.file.buffer);
 
       const uploadedChunksCount = fs.readdirSync(uploadDir).length;
 
       await supabaseAdmin.from("content_uploads").upsert({
         upload_id,
-        creator_id,
+        creator_id: userId,
         file_type,
         file_name: req.file.originalname,
         total_chunks,
@@ -2437,89 +2550,20 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
 
       if (uploadedChunksCount === total_chunks) {
         const buffers = [];
-        for (let i = 0; i < total_chunks; i++) {
-          const chunkFile = path.join(uploadDir, `chunk_${i}`);
-          if (!fs.existsSync(chunkFile)) throw new Error(`Missing chunk ${i}`);
-          buffers.push(fs.readFileSync(chunkFile));
-        }
-
+        for (let i = 0; i < total_chunks; i++) buffers.push(fs.readFileSync(path.join(uploadDir, `chunk_${i}`)));
         const finalBuffer = Buffer.concat(buffers);
-        const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
-
-        const { error: storageError } = await supabaseAdmin.storage
-          .from("content")
-          .upload(finalFileName, finalBuffer, { contentType: req.file.mimetype });
-        if (storageError) throw storageError;
+        const finalFileName = `${userId}/${Date.now()}_${req.file.originalname}`;
+        await uploadToStorage(finalBuffer, finalFileName, req.file.mimetype);
 
         const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
-
-        // -----------------------
-        // Thumbnail / Image resize logic
-        // -----------------------
-        if (isVideo) {
-          if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
-          else {
-            const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
-            fs.writeFileSync(tmpVideoPath, finalBuffer);
-
-            const metadata = await new Promise((resolve, reject) =>
-              ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
-            );
-            const { height, duration } = metadata.streams[0];
-            display_type = height > metadata.streams[0].width ? "reel" : "long";
-
-            const tmpThumbPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
-            const middleTime = duration / 2;
-
-            await new Promise((resolve, reject) => {
-              ffmpeg(tmpVideoPath)
-                .screenshots({
-                  timestamps: [middleTime],
-                  filename: path.basename(tmpThumbPath),
-                  folder: TMP_UPLOAD_DIR
-                })
-                .on("end", resolve)
-                .on("error", reject);
-            });
-
-            const resizedThumb = await sharp(tmpThumbPath)
-              .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
-              .jpeg({ quality: 80 })
-              .toBuffer();
-
-            if (resizedThumb.length > 300 * 1024)
-              return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
-
-            const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
-            await supabaseAdmin.storage.from("content").upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
-
-            const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
-            thumbnailUrl = thumbData.publicUrl;
-
-            // DELETE all temp files
-            fs.unlinkSync(tmpVideoPath);
-            fs.unlinkSync(tmpThumbPath);
-          }
-        } else {
-          const resizedImage = await sharp(finalBuffer)
-            .resize(1080, 1080, { fit: "cover" })
-            .jpeg({ quality: 80 })
-            .toBuffer();
-
-          if (resizedImage.length > 300 * 1024)
-            return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
-
-          const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
-          await supabaseAdmin.storage.from("content").upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
-
-          const { data: imgData } = supabaseAdmin.storage.from("content").getPublicUrl(imagePath);
-          thumbnailUrl = imgData.publicUrl;
-        }
+        thumbnailUrl = isVideo
+          ? (thumbnail_provided || await generateVideoThumbnail(finalBuffer))
+          : await uploadToStorage(await sharp(finalBuffer).resize(1080, 1080, { fit: "cover" }).jpeg({ quality: 80 }).toBuffer(), `${userId}/${Date.now()}_resized.jpg`);
 
         const { data: contentData, error: insertError } = await supabaseAdmin
           .from("content")
           .insert({
-            creator_id,
+            creator_id: userId,
             title,
             description,
             category: clientCategory || "post",
@@ -2537,7 +2581,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         return res.json({
           success: true,
           content: {
-            id: contentData.id,
             title: contentData.title,
             description: contentData.description,
             content_url: contentData.content_url,
@@ -2550,82 +2593,23 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
         });
       }
 
-      const progress = Math.floor((uploadedChunksCount / total_chunks) * 100);
-      return res.json({ success: true, upload_id, progress, message: `Chunk ${chunk_index} uploaded` });
+      return res.json({ success: true, upload_id, progress: Math.floor((uploadedChunksCount / total_chunks) * 100), message: `Chunk ${chunk_index} uploaded` });
     }
 
     // -----------------------
     // Single file upload
     // -----------------------
-    const finalFileName = `${creator_id}/${Date.now()}_${req.file.originalname}`;
-    const { error: storageError } = await supabaseAdmin.storage
-      .from("content")
-      .upload(finalFileName, req.file.buffer, { contentType: req.file.mimetype });
-    if (storageError) throw storageError;
-
+    const finalFileName = `${userId}/${Date.now()}_${req.file.originalname}`;
+    await uploadToStorage(req.file.buffer, finalFileName, req.file.mimetype);
     const { data: publicUrl } = supabaseAdmin.storage.from("content").getPublicUrl(finalFileName);
-
-    // Thumbnail / Image resize
-    if (isVideo) {
-      if (thumbnail_provided) thumbnailUrl = thumbnail_provided;
-      else {
-        const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_${Date.now()}`);
-        fs.writeFileSync(tmpVideoPath, req.file.buffer);
-
-        const metadata = await new Promise((resolve, reject) =>
-          ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
-        );
-        const { height, duration } = metadata.streams[0];
-        display_type = height > metadata.streams[0].width ? "reel" : "long";
-
-        const tmpThumbPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
-        const middleTime = duration / 2;
-
-        await new Promise((resolve, reject) => {
-          ffmpeg(tmpVideoPath)
-            .screenshots({ timestamps: [middleTime], filename: path.basename(tmpThumbPath), folder: TMP_UPLOAD_DIR })
-            .on("end", resolve)
-            .on("error", reject);
-        });
-
-        const resizedThumb = await sharp(tmpThumbPath)
-          .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
-          .jpeg({ quality: 80 })
-          .toBuffer();
-
-        if (resizedThumb.length > 300 * 1024)
-          return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
-
-        const thumbPath = `${creator_id}/thumb_${Date.now()}.jpg`;
-        await supabaseAdmin.storage.from("content").upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
-
-        const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
-        thumbnailUrl = thumbData.publicUrl;
-
-        // DELETE temp files
-        fs.unlinkSync(tmpVideoPath);
-        fs.unlinkSync(tmpThumbPath);
-      }
-    } else {
-      const resizedImage = await sharp(req.file.buffer)
-        .resize(1080, 1080, { fit: "cover" })
-        .jpeg({ quality: 80 })
-        .toBuffer();
-
-      if (resizedImage.length > 300 * 1024)
-        return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
-
-      const imagePath = `${creator_id}/${Date.now()}_resized.jpg`;
-      await supabaseAdmin.storage.from("content").upload(imagePath, resizedImage, { contentType: "image/jpeg", upsert: true });
-
-      const { data: imgData } = supabaseAdmin.storage.from("content").getPublicUrl(imagePath);
-      thumbnailUrl = imgData.publicUrl;
-    }
+    thumbnailUrl = isVideo
+      ? (thumbnail_provided || await generateVideoThumbnail(req.file.buffer))
+      : await uploadToStorage(await sharp(req.file.buffer).resize(1080, 1080, { fit: "cover" }).jpeg({ quality: 80 }).toBuffer(), `${userId}/${Date.now()}_resized.jpg`);
 
     const { data: contentData, error: insertError } = await supabaseAdmin
       .from("content")
       .insert({
-        creator_id,
+        creator_id: userId,
         title,
         description,
         category: clientCategory || "post",
@@ -2641,7 +2625,6 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
     res.json({
       success: true,
       content: {
-        id: contentData.id,
         title: contentData.title,
         description: contentData.description,
         content_url: contentData.content_url,
@@ -2659,21 +2642,173 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
   }
 });
 
-
-
-
-
-// POST /api/admin/content/manage
-app.post('/api/admin/content/manage', requireAdmin, async (req, res) => {
+// -----------------------
+// Admin manage content (view, update, delete)
+// -----------------------
+app.post('/api/admin/content/manage', requireAdmin, (req, res, next) => {
+  uploadContentFields(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ success: false, error: 'File too large' });
+      }
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    next();
+  });
+}, async (req, res) => {
   try {
     const { action, content_id, update_data } = req.body;
     if (!action || !content_id)
       return res.status(400).json({ success: false, error: "Missing action or content_id" });
 
-    const table = "contents";           // content table
-    const storageBucket = "content";    // bucket where thumbnails/files are stored
+    const table = "contents";
+    const storageBucket = "content";
 
+    // =========================
+    // VIEW CONTENT
+    // =========================
     if (action === "view") {
+      const { data: content, error } = await supabaseAdmin
+        .from(table)
+        .select("*")
+        .eq("id", content_id)
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!content)
+        return res.status(404).json({ success: false, error: "Content not found" });
+
+      // UUID-safe response
+      return res.json({ success: true, content: {
+        title: content.title,
+        description: content.description,
+        category: content.category,
+        content_url: content.content_url,
+        thumbnail_url: content.thumbnail_url,
+        file_type: content.file_type,
+        is_active: content.is_active,
+        total_watch_time: content.total_watch_time,
+        views_count: content.views_count,
+        estimated_revenue: content.estimated_revenue,
+        created_at: content.created_at
+      }});
+    }
+
+    // =========================
+    // UPDATE CONTENT
+    // =========================
+    else if (action === "update") {
+      let updates = {};
+      if (update_data)
+        updates = typeof update_data === "string" ? JSON.parse(update_data) : update_data;
+
+      // Fetch content
+      const { data: existingContent, error: fetchError } = await supabaseAdmin
+        .from(table)
+        .select("*")
+        .eq("id", content_id)
+        .maybeSingle();
+      if (fetchError || !existingContent)
+        return res.status(404).json({ success: false, error: "Content not found" });
+
+      const isVideo = existingContent.file_type === "video";
+
+      // Remove protected fields
+      const protectedFields = ["file_path", "content_url", "main_content_url"];
+      protectedFields.forEach(f => delete updates[f]);
+
+      // BLOCK MAIN CONTENT UPDATE
+      if (req.files?.main_content?.length) {
+        return res.status(403).json({
+          success: false,
+          error: "Main content update is not allowed"
+        });
+      }
+
+      // THUMBNAIL UPDATE (VIDEO ONLY)
+      if (req.files?.thumbnail?.length) {
+        if (!isVideo) {
+          return res.status(403).json({
+            success: false,
+            error: "Thumbnail update is only allowed for video content"
+          });
+        }
+
+        const thumbFile = req.files.thumbnail[0];
+        const meta = await sharp(thumbFile.buffer).metadata();
+        const isReel = meta.height > meta.width;
+
+        const resizeConfig = isReel
+          ? { width: 1080, height: 1920 }
+          : { width: 1280, height: 720 };
+
+        const resizedThumb = await sharp(thumbFile.buffer)
+          .resize(resizeConfig.width, resizeConfig.height, { fit: "cover" })
+          .jpeg({ quality: 80 })
+          .toBuffer();
+
+        if (resizedThumb.length > 300 * 1024) {
+          return res.status(400).json({
+            success: false,
+            error: "Thumbnail exceeds 300 KB"
+          });
+        }
+
+        const thumbPath = `video_thumb_${content_id}_${Date.now()}.jpg`;
+        await supabaseAdmin.storage.from(storageBucket).upload(thumbPath, resizedThumb, {
+          upsert: true,
+          contentType: "image/jpeg"
+        });
+
+        const { data: publicData } = supabaseAdmin.storage.from(storageBucket).getPublicUrl(thumbPath);
+        updates.thumbnail_url = publicData.publicUrl;
+
+        // Delete old thumbnail
+        if (existingContent.thumbnail_url) {
+          const oldPath = existingContent.thumbnail_url.split("/storage/v1/object/public/content/")[1];
+          if (oldPath) await supabaseAdmin.storage.from(storageBucket).remove([oldPath]);
+        }
+      }
+
+      if (!Object.keys(updates).length) {
+        return res.status(400).json({
+          success: false,
+          error: "No valid update data provided"
+        });
+      }
+
+      const { data: updatedContent, error: updateError } = await supabaseAdmin
+        .from(table)
+        .update(updates)
+        .eq("id", content_id)
+        .select()
+        .single();
+      if (updateError) throw updateError;
+
+      return res.json({
+        success: true,
+        message: "Content updated successfully",
+        updated_fields: Object.keys(updates),
+        content: {
+          title: updatedContent.title,
+          description: updatedContent.description,
+          category: updatedContent.category,
+          content_url: updatedContent.content_url,
+          thumbnail_url: updatedContent.thumbnail_url,
+          file_type: updatedContent.file_type,
+          is_active: updatedContent.is_active,
+          total_watch_time: updatedContent.total_watch_time,
+          views_count: updatedContent.views_count,
+          estimated_revenue: updatedContent.estimated_revenue,
+          created_at: updatedContent.created_at
+        }
+      });
+    }
+
+    // =========================
+    // DELETE CONTENT
+    // =========================
+    else if (action === "delete") {
       const { data: content, error } = await supabaseAdmin
         .from(table)
         .select("*")
@@ -2682,68 +2817,154 @@ app.post('/api/admin/content/manage', requireAdmin, async (req, res) => {
       if (error) throw error;
       if (!content) return res.status(404).json({ success: false, error: "Content not found" });
 
-      return res.json({ success: true, content });
-
-    } else if (action === "update") {
-      if (!update_data || Object.keys(update_data).length === 0)
-        return res.status(400).json({ success: false, error: "No update data provided" });
-
-      // Remove fields that are NOT allowed to change
-      const protectedFields = ["main_content_url", "file_path"]; 
-      protectedFields.forEach(field => delete update_data[field]);
-
-      // Handle thumbnail separately if included
-      if (update_data.thumbnail_file) {
-        const newFilePath = `content/${content_id}_${Date.now()}.jpeg`;
-        const buffer = update_data.thumbnail_file; // buffer from multer
-        await supabaseAdmin.storage.from(storageBucket).upload(newFilePath, buffer, { upsert: true, contentType: 'image/jpeg' });
-
-        const { data: publicData } = supabaseAdmin.storage.from(storageBucket).getPublicUrl(newFilePath);
-        update_data.thumbnail_url = publicData.publicUrl;
-        delete update_data.thumbnail_file;
-
-        // Delete old thumbnail
-        const { data: oldContent } = await supabaseAdmin.from(table).select("thumbnail_url").eq("id", content_id).maybeSingle();
-        if (oldContent?.thumbnail_url) {
-          const oldPath = oldContent.thumbnail_url.split('/').slice(-1)[0];
-          await deleteFile(oldPath, { useSupabase: true, bucket: storageBucket });
+      // Delete files from storage
+      ["thumbnail_url", "main_content_url"].forEach(async key => {
+        if (content[key]) {
+          const path = content[key].split("/storage/v1/object/public/content/")[1];
+          if (path) await supabaseAdmin.storage.from(storageBucket).remove([path]);
         }
-      }
+      });
 
-      const { error: updateError } = await supabaseAdmin.from(table).update(update_data).eq("id", content_id);
-      if (updateError) throw updateError;
-
-      return res.json({ success: true, message: "Content metadata updated", updated_fields: Object.keys(update_data) });
-
-    } else if (action === "delete") {
-      const { data: content, error } = await supabaseAdmin.from(table).select("*").eq("id", content_id).maybeSingle();
-      if (error) throw error;
-      if (!content) return res.status(404).json({ success: false, error: "Content not found" });
-
-      // Delete thumbnail/file if exists
-      if (content.thumbnail_url) {
-        const fileName = content.thumbnail_url.split('/').slice(-1)[0];
-        await deleteFile(fileName, { useSupabase: true, bucket: storageBucket });
-      }
-
-      // Main content file should also be deleted if required
-      if (content.main_content_url) {
-        const mainFileName = content.main_content_url.split('/').slice(-1)[0];
-        await deleteFile(mainFileName, { useSupabase: true, bucket: storageBucket });
-      }
-
-      const { error: delError } = await supabaseAdmin.from(table).delete().eq("id", content_id);
+      // Delete DB record
+      const { error: delError } = await supabaseAdmin
+        .from(table)
+        .delete()
+        .eq("id", content_id);
       if (delError) throw delError;
 
       return res.json({ success: true, message: "Content deleted successfully" });
-
-    } else {
-      return res.status(400).json({ success: false, error: "Invalid action" });
     }
+
+    else return res.status(400).json({ success: false, error: "Invalid action" });
 
   } catch (err) {
     console.error("❌ Admin manage content error:", err);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// -----------------------
+// Edit content (UUID-safe)
+// -----------------------
+app.put("/edit-content/:content_id", requireAuth, upload.single("file"), async (req, res) => {
+  try {
+    const { content_id } = req.params;
+    const user_id = req.user.id;
+    const { title, description, category, thumbnail_provided } = req.body;
+
+    const { data: contentData, error: fetchError } = await supabaseAdmin
+      .from("content")
+      .select("*")
+      .eq("id", content_id)
+      .single();
+    if (fetchError || !contentData) throw new Error("Content not found");
+    if (contentData.creator_id !== user_id) throw new Error("Unauthorized");
+
+    let newThumbnailUrl = contentData.thumbnail_url;
+
+    if (contentData.file_type === "video") {
+      if (req.file) {
+        const tmpVideoPath = path.join(TMP_UPLOAD_DIR, `video_thumb_${Date.now()}`);
+        fs.writeFileSync(tmpVideoPath, req.file.buffer);
+
+        const metadata = await new Promise((resolve, reject) =>
+          ffmpeg.ffprobe(tmpVideoPath, (err, data) => err ? reject(err) : resolve(data))
+        );
+        const { height, duration } = metadata.streams[0];
+        const display_type = height > metadata.streams[0].width ? "reel" : "long";
+
+        const tmpThumbPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
+        const middleTime = duration / 2;
+
+        await new Promise((resolve, reject) => {
+          ffmpeg(tmpVideoPath)
+            .screenshots({ timestamps: [middleTime], filename: path.basename(tmpThumbPath), folder: TMP_UPLOAD_DIR })
+            .on("end", resolve)
+            .on("error", reject);
+        });
+
+        const resizedThumb = await sharp(tmpThumbPath)
+          .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: "cover" })
+          .jpeg({ quality: 80 })
+          .toBuffer();
+
+        const thumbPath = `${user_id}/thumb_${Date.now()}.jpg`;
+        await supabaseAdmin.storage.from("content").upload(thumbPath, resizedThumb, { contentType: "image/jpeg", upsert: true });
+
+        const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
+        newThumbnailUrl = thumbData.publicUrl;
+
+        fs.unlinkSync(tmpVideoPath);
+        fs.unlinkSync(tmpThumbPath);
+      } else if (thumbnail_provided) {
+        newThumbnailUrl = thumbnail_provided;
+      }
+    }
+
+    const { data: updatedContent, error: updateError } = await supabaseAdmin
+      .from("content")
+      .update({
+        title: title || contentData.title,
+        description: description || contentData.description,
+        category: category || contentData.category,
+        thumbnail_url: newThumbnailUrl
+      })
+      .eq("id", content_id)
+      .select()
+      .single();
+    if (updateError) throw updateError;
+
+    res.json({
+      success: true,
+      content: {
+        title: updatedContent.title,
+        description: updatedContent.description,
+        category: updatedContent.category,
+        content_url: updatedContent.content_url,
+        thumbnail_url: updatedContent.thumbnail_url,
+        file_type: updatedContent.file_type,
+        is_active: updatedContent.is_active,
+        total_watch_time: updatedContent.total_watch_time,
+        views_count: updatedContent.views_count,
+        estimated_revenue: updatedContent.estimated_revenue,
+        created_at: updatedContent.created_at
+      }
+    });
+  } catch (err) {
+    console.error("❌ /edit-content error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// -----------------------
+// Delete content (UUID-safe)
+// -----------------------
+app.delete("/delete-content/:content_id", requireAuth, async (req, res) => {
+  try {
+    const { content_id } = req.params;
+    const user_id = req.user.id;
+
+    const { data: contentData, error: fetchError } = await supabaseAdmin
+      .from("content")
+      .select("*")
+      .eq("id", content_id)
+      .single();
+    if (fetchError || !contentData) throw new Error("Content not found");
+    if (contentData.creator_id !== user_id) throw new Error("Unauthorized");
+
+    ["content_url", "thumbnail_url"].forEach(async key => {
+      if (contentData[key]) {
+        const path = contentData[key].split("/storage/v1/object/public/content/")[1];
+        if (path) await supabaseAdmin.storage.from("content").remove([path]);
+      }
+    });
+
+    await supabaseAdmin.from("content").delete().eq("id", content_id);
+
+    res.json({ success: true, message: "Content deleted successfully" });
+  } catch (err) {
+    console.error("❌ /delete-content error:", err);
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
@@ -3187,7 +3408,50 @@ app.post('/premium/purchase', requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+// -----------------------
+// Get content details (UUID-safe)
+// -----------------------
+app.get("/content/:content_id", requireAuth, async (req, res) => {
+  try {
+    const { content_id } = req.params;
 
+    // Fetch content from DB
+    const { data: contentData, error: fetchError } = await supabaseAdmin
+      .from("content")
+      .select("*")
+      .eq("id", content_id)
+      .single();
+    if (fetchError || !contentData) throw new Error("Content not found");
+
+    // Optionally, log the view (without exposing creator_id)
+    await supabaseAdmin.from("content_views").upsert({
+      content_id,
+      viewer_id: req.user.id,
+      last_event_at: new Date()
+    }, { onConflict: ["content_id", "viewer_id"] });
+
+    // Return safe response (no UUIDs)
+    res.json({
+      success: true,
+      content: {
+        title: contentData.title,
+        description: contentData.description,
+        category: contentData.category,
+        content_url: contentData.content_url,
+        thumbnail_url: contentData.thumbnail_url,
+        file_type: contentData.file_type,
+        is_active: contentData.is_active,
+        total_watch_time: contentData.total_watch_time,
+        views_count: contentData.views_count,
+        estimated_revenue: contentData.estimated_revenue,
+        created_at: contentData.created_at
+      }
+    });
+  } catch (err) {
+    console.error("❌ /content/:content_id error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
 app.get("/content/feed", requireAuth, async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
