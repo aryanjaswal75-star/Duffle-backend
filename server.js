@@ -3425,80 +3425,6 @@ app.post('/premium/purchase', requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// -----------------------
-// Get content details (UUID-safe)
-// -----------------------
-// Get content details (UUID-safe, RLS-safe)
-// -----------------------
-app.get("/content/:content_id", async (req, res) => {
-  try {
-    const { content_id } = req.params;
-
-    // ✅ Validate UUID
-    if (!/^[0-9a-fA-F-]{36}$/.test(content_id)) {
-      return res.status(400).json({ success: false, error: "Invalid content ID" });
-    }
-
-    // Optional JWT to identify logged-in user
-    let user_id = null;
-    if (req.headers.authorization?.startsWith("Bearer ")) {
-      const token = req.headers.authorization.split(" ")[1];
-      try {
-        const user = await verifyToken(token);
-        if (user) user_id = user.id;
-      } catch (err) {
-        console.warn("Invalid token:", err.message);
-      }
-    }
-
-    // ✅ Fetch public content safely
-    const { data: content, error } = await supabaseAdmin
-      .from("content")
-      .select(`
-        id,
-        title,
-        description,
-        category,
-        content_url,
-        thumbnail_url,
-        file_type,
-        views_count,
-        total_watch_time,
-        created_at,
-        is_active
-      `)
-      .eq("id", content_id)
-      .eq("is_active", true)
-      .maybeSingle(); // ✅ safer than .single()
-
-    if (!content) {
-      console.warn(`/content/${content_id} not found or inactive`);
-      return res.status(404).json({ success: false, error: "Content not found" });
-    }
-
-    // ✅ Log view if user is logged in
-    if (user_id) {
-      await supabaseAdmin
-        .from("content_views")
-        .upsert(
-          {
-            content_id,
-            viewer_id: user_id,
-            last_event_at: new Date()
-          },
-          { onConflict: ["content_id", "viewer_id"] }
-        );
-    }
-
-    res.json({ success: true, content });
-
-  } catch (err) {
-    console.error("❌ /content/:content_id error:", err);
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-
 // ---------------------------
 // GET /trending?limit=20
 // ---------------------------
@@ -3578,6 +3504,81 @@ app.get('/trending', async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+// -----------------------
+// Get content details (UUID-safe)
+// -----------------------
+// Get content details (UUID-safe, RLS-safe)
+// -----------------------
+app.get("/content/:content_id", async (req, res) => {
+  try {
+    const { content_id } = req.params;
+
+    // ✅ Validate UUID
+    if (!/^[0-9a-fA-F-]{36}$/.test(content_id)) {
+      return res.status(400).json({ success: false, error: "Invalid content ID" });
+    }
+
+    // Optional JWT to identify logged-in user
+    let user_id = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      const token = req.headers.authorization.split(" ")[1];
+      try {
+        const user = await verifyToken(token);
+        if (user) user_id = user.id;
+      } catch (err) {
+        console.warn("Invalid token:", err.message);
+      }
+    }
+
+    // ✅ Fetch public content safely
+    const { data: content, error } = await supabaseAdmin
+      .from("content")
+      .select(`
+        id,
+        title,
+        description,
+        category,
+        content_url,
+        thumbnail_url,
+        file_type,
+        views_count,
+        total_watch_time,
+        created_at,
+        is_active
+      `)
+      .eq("id", content_id)
+      .eq("is_active", true)
+      .maybeSingle(); // ✅ safer than .single()
+
+    if (!content) {
+      console.warn(`/content/${content_id} not found or inactive`);
+      return res.status(404).json({ success: false, error: "Content not found" });
+    }
+
+    // ✅ Log view if user is logged in
+    if (user_id) {
+      await supabaseAdmin
+        .from("content_views")
+        .upsert(
+          {
+            content_id,
+            viewer_id: user_id,
+            last_event_at: new Date()
+          },
+          { onConflict: ["content_id", "viewer_id"] }
+        );
+    }
+
+    res.json({ success: true, content });
+
+  } catch (err) {
+    console.error("❌ /content/:content_id error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+
+
 
 // =======================
 // GET CONTENT LIST (PUBLIC, REELS ONLY)
