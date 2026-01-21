@@ -2379,6 +2379,28 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
   });
 }, async (req, res) => {
   try {
+    // -----------------------
+    // 7-day cleanup for incomplete uploads
+    // -----------------------
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+
+    const { data: oldUploads } = await supabaseAdmin
+      .from("content_uploads")
+      .select("*")
+      .eq("status", "in_progress");
+
+    if (oldUploads?.length) {
+      for (const upload of oldUploads) {
+        const uploadTime = new Date(upload.created_at).getTime();
+        if (now - uploadTime > SEVEN_DAYS_MS) {
+          const uploadDir = path.join(TMP_UPLOAD_DIR, upload.upload_id);
+          if (fs.existsSync(uploadDir)) fs.rmSync(uploadDir, { recursive: true, force: true });
+          await supabaseAdmin.from("content_uploads").delete().eq("upload_id", upload.upload_id);
+        }
+      }
+    }
+
     if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
 
     const creator_id = req.user.id;
