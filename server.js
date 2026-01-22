@@ -796,10 +796,9 @@ app.get('/referral-code', requireAuth, async (req, res) => {
 });
 // POST /users/profile-image
 // POST /users/profile-image
-// POST /users/profile-image
 app.post(
   "/users/profile-image",
-  requireAuth, // attaches req.user.id
+  requireAuth,
   uploadProfile.single("image"), // multer without file size limit
   async (req, res) => {
     try {
@@ -807,88 +806,104 @@ app.post(
       const bucket = "profile";
 
       if (!req.file) {
-        return res.status(400).json({
-          success: false,
-          error: "No file uploaded"
-        });
+        return res.status(400).json({ success: false, error: "No file uploaded" });
       }
 
-      // 1️⃣ Resize & compress image
-      const resizedImage = await sharp(req.file.buffer)
-        .resize(512, 512, { fit: "cover", position: "center" })
-        .jpeg({ quality: 80 })
-        .toBuffer();
+      // Resize & compress image
+      let resizedImage;
+      try {
+        resizedImage = await sharp(req.file.buffer)
+          .resize(512, 512, { fit: "cover", position: "center" })
+          .jpeg({ quality: 80 })
+          .toBuffer();
+      } catch (err) {
+        console.error("Sharp error:", err);
+        return res.status(500).json({ success: false, error: "Image processing failed" });
+      }
 
-      // 2️⃣ Check final size (KB)
       const fileSizeKB = resizedImage.length / 1024;
       if (fileSizeKB > 500) {
         return res.status(400).json({
           success: false,
-          error: `image size is too large (${Math.round(fileSizeKB)} KB). Maximum allowed is 500 KB.`
+          error: `Compressed image too large (${Math.round(fileSizeKB)} KB). Maximum allowed is 500 KB.`
         });
       }
 
-      // 3️⃣ Get old image path
-      const { data: userRow, error: fetchError } = await supabaseAdmin
-        .from("users")
-        .select("profile_image_url")
-        .eq("id", userId)
-        .single();
-      if (fetchError) throw fetchError;
+      // Get old profile image
+      let userRow;
+      try {
+        const { data, error } = await supabaseAdmin
+          .from("users")
+          .select("profile_image_url")
+          .eq("id", userId)
+          .single();
+        if (error) throw error;
+        userRow = data;
+      } catch (err) {
+        console.error("Supabase fetch error:", err);
+        return res.status(500).json({ success: false, error: "Failed to fetch user info" });
+      }
 
       const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
-      // 4️⃣ Upload new image
+      // Upload new image
       const fileName = `${userId}_${Date.now()}.jpg`;
-      const { error: uploadError } = await supabaseAdmin
-        .storage
-        .from(bucket)
-        .upload(fileName, resizedImage, {
-          contentType: "image/jpeg",
-          upsert: true
-        });
-      if (uploadError) throw uploadError;
-
-      // 5️⃣ Get public URL
-      const { data: publicData } = supabaseAdmin
-        .storage
-        .from(bucket)
-        .getPublicUrl(fileName);
-      const publicUrl = publicData.publicUrl;
-
-      // 6️⃣ Update user record
-      const { error: updateError } = await supabaseAdmin
-        .from("users")
-        .update({ profile_image_url: publicUrl })
-        .eq("id", userId);
-      if (updateError) throw updateError;
-
-      // 7️⃣ Delete old image
-      if (oldImagePath && oldImagePath !== fileName) {
-        await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
+      try {
+        const { error: uploadError } = await supabaseAdmin
+          .storage
+          .from(bucket)
+          .upload(fileName, resizedImage, { contentType: "image/jpeg", upsert: true });
+        if (uploadError) throw uploadError;
+      } catch (err) {
+        console.error("Supabase upload error:", err);
+        return res.status(500).json({ success: false, error: "Failed to upload image" });
       }
 
-      // 8️⃣ Return only public URL
+      // Get public URL
+      let publicUrl;
+      try {
+        const { data: publicData } = supabaseAdmin
+          .storage
+          .from(bucket)
+          .getPublicUrl(fileName);
+        publicUrl = publicData.publicUrl;
+      } catch (err) {
+        console.error("Supabase getPublicUrl error:", err);
+        return res.status(500).json({ success: false, error: "Failed to get public URL" });
+      }
+
+      // Update user record
+      try {
+        const { error: updateError } = await supabaseAdmin
+          .from("users")
+          .update({ profile_image_url: publicUrl })
+          .eq("id", userId);
+        if (updateError) throw updateError;
+      } catch (err) {
+        console.error("Supabase update error:", err);
+        return res.status(500).json({ success: false, error: "Failed to update user profile" });
+      }
+
+      // Delete old image
+      if (oldImagePath && oldImagePath !== fileName) {
+        try {
+          await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
+        } catch (err) {
+          console.warn("Failed to delete old image:", err);
+        }
+      }
+
       res.json({
         success: true,
         message: "Profile image updated successfully",
         profile_image_url: publicUrl
       });
-
     } catch (err) {
-      console.error("Profile upload error:", err.stack || err.message);
-      res.status(500).json({
-        success: false,
-        error: "Failed to update profile image. " + err.message
-      });
+      console.error("Unhandled profile upload error:", err.stack || err);
+      res.status(500).json({ success: false, error: "Internal server error" });
     }
   }
 );
-
-
-
-
-
 // Forgot / Reset Password
 app.post("/forgot-password", async (req, res) => {
   try {
