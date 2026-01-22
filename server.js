@@ -1312,6 +1312,9 @@ app.get("/products", async (req, res) => {
 // =======================
 // GET SINGLE PRODUCT (WITH ALL IMAGES)
 // =======================
+// =======================
+// GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
+// =======================
 app.get("/product/:product_id", async (req, res) => {
   try {
     const { product_id } = req.params;
@@ -1320,31 +1323,49 @@ app.get("/product/:product_id", async (req, res) => {
       return res.status(400).json({ success: false, error: "Invalid product id" });
     }
 
+    let product = null;
+    let productType = null;
+
     // =======================
-    // 1️⃣ Fetch product
+    // 1️⃣ Try fetching digital product
     // =======================
-    const { data: product, error: productErr } = await supabase
+    const { data: digitalProduct, error: digitalErr } = await supabase
       .from("products")
-      .select(`
-        id,
-        name,
-        description,
-        image_url,
-        price,
-        quantity,
-        max_resell_price
-      `)
+      .select(`id,name,description,image_url,price,stock,max_resell_price`)
       .eq("id", product_id)
       .eq("is_active", true)
       .maybeSingle();
 
-    if (productErr) throw productErr;
+    if (digitalErr) throw digitalErr;
+
+    if (digitalProduct) {
+      product = digitalProduct;
+      productType = "digital";
+    } else {
+      // =======================
+      // 2️⃣ Try fetching physical product
+      // =======================
+      const { data: physicalProduct, error: physicalErr } = await supabase
+        .from("physical_products")
+        .select(`id,name,description,image_url,price,stock,max_resell_price,returnable`)
+        .eq("id", product_id)
+        .eq("is_active", true)
+        .maybeSingle();
+
+      if (physicalErr) throw physicalErr;
+
+      if (physicalProduct) {
+        product = physicalProduct;
+        productType = "physical";
+      }
+    }
+
     if (!product) {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
 
     // =======================
-    // 2️⃣ Fetch ALL product images
+    // 3️⃣ Fetch ALL product images
     // =======================
     const { data: images, error: imagesErr } = await supabase
       .from("product_images")
@@ -1353,26 +1374,24 @@ app.get("/product/:product_id", async (req, res) => {
 
     if (imagesErr) throw imagesErr;
 
-    const allImages = [
-      product.image_url, // main image
-      ...(images?.map(i => i.image_url) || [])
-    ].filter(Boolean);
+    const allImages = [product.image_url, ...(images?.map(i => i.image_url) || [])].filter(Boolean);
 
     // =======================
-    // 3️⃣ Check seller listing
+    // 4️⃣ Check for seller listing
     // =======================
     const { data: sellerListing, error: sellerErr } = await supabase
       .from("user_sell_products")
       .select(`
         sell_price,
         quantity,
-        user_id,
+        seller_id,
         users (
           name,
           profile_image_url
         )
       `)
-      .eq("digital_product_id", product_id)
+      .eq(productType === "digital" ? "digital_product_id" : "physical_product_id", product_id)
+      .eq("product_type", productType)
       .eq("status", "listed")
       .limit(1)
       .maybeSingle();
@@ -1380,15 +1399,17 @@ app.get("/product/:product_id", async (req, res) => {
     if (sellerErr) throw sellerErr;
 
     // =======================
-    // 4️⃣ Build response
+    // 5️⃣ Build response
     // =======================
-    let responseProduct = {
+    const responseProduct = {
+      id: product.id,
       name: product.name,
       description: product.description,
-      images: allImages
+      images: allImages,
+      quantity: product.stock, // <-- map stock -> quantity
+      ...(productType === "physical" ? { returnable: product.returnable } : {})
     };
 
-    // 🟢 Seller product
     if (sellerListing) {
       responseProduct.seller = {
         name: sellerListing.users?.name || "Unknown",
@@ -1397,18 +1418,16 @@ app.get("/product/:product_id", async (req, res) => {
         quantity_left: sellerListing.quantity,
         max_resell_price: Number(sellerListing.sell_price) * 1.5
       };
-    }
-    // 🔵 Platform product
-    else {
+    } else {
       responseProduct.platform = {
         price: product.price,
-        quantity: product.quantity,
+        quantity: product.stock, // <-- again, map stock -> quantity
         max_resell_price: product.max_resell_price
       };
     }
 
     // =======================
-    // 5️⃣ Final response
+    // 6️⃣ Send response
     // =======================
     res.json({
       success: true,
