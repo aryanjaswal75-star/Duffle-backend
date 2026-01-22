@@ -1309,6 +1309,117 @@ app.get("/products", async (req, res) => {
   if (error) return res.status(400).json({ success: false, error: error.message });
   res.json({ success: true, products: data });
 });
+// =======================
+// GET SINGLE PRODUCT (WITH ALL IMAGES)
+// =======================
+app.get("/product/:product_id", async (req, res) => {
+  try {
+    const { product_id } = req.params;
+
+    if (!/^[0-9a-fA-F-]{36}$/.test(product_id)) {
+      return res.status(400).json({ success: false, error: "Invalid product id" });
+    }
+
+    // =======================
+    // 1️⃣ Fetch product
+    // =======================
+    const { data: product, error: productErr } = await supabase
+      .from("products")
+      .select(`
+        id,
+        name,
+        description,
+        image_url,
+        price,
+        quantity,
+        max_resell_price
+      `)
+      .eq("id", product_id)
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (productErr) throw productErr;
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
+
+    // =======================
+    // 2️⃣ Fetch ALL product images
+    // =======================
+    const { data: images, error: imagesErr } = await supabase
+      .from("product_images")
+      .select("image_url")
+      .eq("product_id", product_id);
+
+    if (imagesErr) throw imagesErr;
+
+    const allImages = [
+      product.image_url, // main image
+      ...(images?.map(i => i.image_url) || [])
+    ].filter(Boolean);
+
+    // =======================
+    // 3️⃣ Check seller listing
+    // =======================
+    const { data: sellerListing, error: sellerErr } = await supabase
+      .from("user_sell_products")
+      .select(`
+        sell_price,
+        quantity,
+        user_id,
+        users (
+          name,
+          profile_image_url
+        )
+      `)
+      .eq("digital_product_id", product_id)
+      .eq("status", "listed")
+      .limit(1)
+      .maybeSingle();
+
+    if (sellerErr) throw sellerErr;
+
+    // =======================
+    // 4️⃣ Build response
+    // =======================
+    let responseProduct = {
+      name: product.name,
+      description: product.description,
+      images: allImages
+    };
+
+    // 🟢 Seller product
+    if (sellerListing) {
+      responseProduct.seller = {
+        name: sellerListing.users?.name || "Unknown",
+        profile_image: sellerListing.users?.profile_image_url || null,
+        price: sellerListing.sell_price,
+        quantity_left: sellerListing.quantity,
+        max_resell_price: Number(sellerListing.sell_price) * 1.5
+      };
+    }
+    // 🔵 Platform product
+    else {
+      responseProduct.platform = {
+        price: product.price,
+        quantity: product.quantity,
+        max_resell_price: product.max_resell_price
+      };
+    }
+
+    // =======================
+    // 5️⃣ Final response
+    // =======================
+    res.json({
+      success: true,
+      product: responseProduct
+    });
+
+  } catch (err) {
+    console.error("❌ get single product error:", err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // ------------------------
 // Admin route: Add product (digital or physical) with multiple images (max 10)
