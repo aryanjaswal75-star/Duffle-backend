@@ -825,7 +825,7 @@ app.post(
       if (resizedImage.length > maxSize) {
         return res.status(400).json({
           success: false,
-          error: "Compressed image exceeds 500 KB. Please upload a smaller image."
+          error: "image exceeds 500 KB. Please upload a smaller size image."
         });
       }
 
@@ -841,7 +841,7 @@ app.post(
       const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
       // 5️⃣ Upload new image
-      const fileName = `${userId}_${Date.now()}.jpg`;
+      const fileName = `${userId}/resize.jpg`;
       const { error: uploadError } = await supabaseAdmin
         .storage
         .from(bucket)
