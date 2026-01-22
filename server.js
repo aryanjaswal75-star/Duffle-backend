@@ -796,7 +796,6 @@ app.get('/referral-code', requireAuth, async (req, res) => {
 });
 // POST /users/profile-image
 // POST /users/profile-image
-// POST /users/profile-image
 app.post(
   "/users/profile-image",
   requireAuth,
@@ -827,10 +826,14 @@ app.post(
       let quality = 90;
       let resizedImage;
       const maxFileSize = 500 * 1024; // 500 KB
-      const image = sharp(req.file.buffer).resize(512, 512, { fit: "cover", position: "center" });
 
       do {
-        resizedImage = await image.jpeg({ quality, mozjpeg: true }).toBuffer();
+        // Create a new sharp instance each iteration
+        resizedImage = await sharp(req.file.buffer)
+          .resize(512, 512, { fit: "cover", position: "center" })
+          .jpeg({ quality, mozjpeg: true })
+          .toBuffer();
+
         quality -= 5;
       } while (resizedImage.length > maxFileSize && quality >= 30);
 
