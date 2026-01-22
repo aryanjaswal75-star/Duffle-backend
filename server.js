@@ -796,23 +796,11 @@ app.get('/referral-code', requireAuth, async (req, res) => {
 });
 // POST /users/profile-image
 // POST /users/profile-image
+// POST /users/profile-image
 app.post(
   "/users/profile-image",
-  requireAuth, // attaches req.user.id
-  (req, res, next) => {
-    uploadProfile.single("image")(req, res, (err) => {
-      if (err) {
-        if (err.code === "LIMIT_FILE_SIZE") {
-          return res.status(400).json({
-            success: false,
-            error: "File too large. Maximum size is 500 KB."
-          });
-        }
-        return res.status(400).json({ success: false, error: err.message });
-      }
-      next();
-    });
-  },
+  requireAuth,
+  uploadProfile.single("image"),
   async (req, res) => {
     try {
       const userId = req.user.id;
@@ -825,7 +813,7 @@ app.post(
         });
       }
 
-      // 1️⃣ Get OLD profile image using Admin client
+      // 1️⃣ Get old image
       const { data: userRow, error: fetchError } = await supabaseAdmin
         .from("users")
         .select("profile_image_url")
@@ -835,44 +823,50 @@ app.post(
 
       const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
-      // 2️⃣ Resize image
-      const resizedImage = await sharp(req.file.buffer)
-        .resize(512, 512, { fit: "cover", position: "center" })
-        .jpeg({ quality: 90 })
-        .toBuffer();
+      // 2️⃣ Resize & compress
+      let quality = 90;
+      let resizedImage;
+      const maxFileSize = 500 * 1024; // 500 KB
+      const image = sharp(req.file.buffer).resize(512, 512, { fit: "cover", position: "center" });
 
-      // 3️⃣ Upload new image
+      do {
+        resizedImage = await image.jpeg({ quality, mozjpeg: true }).toBuffer();
+        quality -= 5;
+      } while (resizedImage.length > maxFileSize && quality >= 30);
+
+      // 3️⃣ Check final size
+      if (resizedImage.length > maxFileSize) {
+        return res.status(400).json({
+          success: false,
+          error: "File too large even after compression. Max size is 500 KB."
+        });
+      }
+
+      // 4️⃣ Upload new image
       const fileName = `${userId}_${Date.now()}.jpg`;
       const { error: uploadError } = await supabaseAdmin
         .storage
         .from(bucket)
-        .upload(fileName, resizedImage, {
-          contentType: "image/jpeg",
-          upsert: true
-        });
+        .upload(fileName, resizedImage, { contentType: "image/jpeg", upsert: true });
       if (uploadError) throw uploadError;
 
-      // 4️⃣ Get public URL
-      const { data: publicData } = supabaseAdmin
-        .storage
-        .from(bucket)
-        .getPublicUrl(fileName);
-
+      // 5️⃣ Get public URL
+      const { data: publicData } = supabaseAdmin.storage.from(bucket).getPublicUrl(fileName);
       const publicUrl = publicData.publicUrl;
 
-      // 5️⃣ Update user table using Admin client
+      // 6️⃣ Update DB
       const { error: updateError } = await supabaseAdmin
         .from("users")
         .update({ profile_image_url: publicUrl })
         .eq("id", userId);
       if (updateError) throw updateError;
 
-      // 6️⃣ Delete old image
+      // 7️⃣ Delete old image
       if (oldImagePath && oldImagePath !== fileName) {
         await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
       }
 
-      // 7️⃣ Respond with only profile URL
+      // 8️⃣ Respond
       res.json({
         success: true,
         message: "Profile image updated successfully",
@@ -881,13 +875,11 @@ app.post(
 
     } catch (err) {
       console.error("Profile upload error:", err.stack || err.message);
-      res.status(500).json({
-        success: false,
-        error: err.message
-      });
+      res.status(500).json({ success: false, error: err.message });
     }
   }
 );
+
 
 
 
