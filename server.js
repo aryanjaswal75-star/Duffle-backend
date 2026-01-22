@@ -2173,6 +2173,7 @@ app.get("/resell/my", requireAuth, async (req, res) => {
     const { data: digitalData, error: digitalError } = await supabase
       .from("user_sell_products")
       .select(`
+        id,
         quantity,
         sell_price,
         created_at,
