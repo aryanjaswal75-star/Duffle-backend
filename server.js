@@ -796,10 +796,11 @@ app.get('/referral-code', requireAuth, async (req, res) => {
 });
 // POST /users/profile-image
 // POST /users/profile-image
+// POST /users/profile-image
 app.post(
   "/users/profile-image",
-  requireAuth,
-  uploadProfile.single("image"),
+  requireAuth, // attaches req.user.id
+  uploadProfile.single("image"), // multer without file size limit
   async (req, res) => {
     try {
       const userId = req.user.id;
@@ -812,7 +813,22 @@ app.post(
         });
       }
 
-      // 1️⃣ Get old image
+      // 1️⃣ Resize & compress image
+      const resizedImage = await sharp(req.file.buffer)
+        .resize(512, 512, { fit: "cover", position: "center" })
+        .jpeg({ quality: 80 })
+        .toBuffer();
+
+      // 2️⃣ Check final size (KB)
+      const fileSizeKB = resizedImage.length / 1024;
+      if (fileSizeKB > 500) {
+        return res.status(400).json({
+          success: false,
+          error: `image size is too large (${Math.round(fileSizeKB)} KB). Maximum allowed is 500 KB.`
+        });
+      }
+
+      // 3️⃣ Get old image path
       const { data: userRow, error: fetchError } = await supabaseAdmin
         .from("users")
         .select("profile_image_url")
@@ -822,42 +838,25 @@ app.post(
 
       const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
-      // 2️⃣ Resize & compress
-      let quality = 90;
-      let resizedImage;
-      const maxFileSize = 500 * 1024; // 500 KB
-
-      do {
-        // Create a new sharp instance each iteration
-        resizedImage = await sharp(req.file.buffer)
-          .resize(512, 512, { fit: "cover", position: "center" })
-          .jpeg({ quality, mozjpeg: true })
-          .toBuffer();
-
-        quality -= 5;
-      } while (resizedImage.length > maxFileSize && quality >= 30);
-
-      // 3️⃣ Check final size
-      if (resizedImage.length > maxFileSize) {
-        return res.status(400).json({
-          success: false,
-          error: "File too large. Max size is 500 KB."
-        });
-      }
-
       // 4️⃣ Upload new image
       const fileName = `${userId}_${Date.now()}.jpg`;
       const { error: uploadError } = await supabaseAdmin
         .storage
         .from(bucket)
-        .upload(fileName, resizedImage, { contentType: "image/jpeg", upsert: true });
+        .upload(fileName, resizedImage, {
+          contentType: "image/jpeg",
+          upsert: true
+        });
       if (uploadError) throw uploadError;
 
       // 5️⃣ Get public URL
-      const { data: publicData } = supabaseAdmin.storage.from(bucket).getPublicUrl(fileName);
+      const { data: publicData } = supabaseAdmin
+        .storage
+        .from(bucket)
+        .getPublicUrl(fileName);
       const publicUrl = publicData.publicUrl;
 
-      // 6️⃣ Update DB
+      // 6️⃣ Update user record
       const { error: updateError } = await supabaseAdmin
         .from("users")
         .update({ profile_image_url: publicUrl })
@@ -869,7 +868,7 @@ app.post(
         await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
       }
 
-      // 8️⃣ Respond
+      // 8️⃣ Return only public URL
       res.json({
         success: true,
         message: "Profile image updated successfully",
@@ -878,7 +877,10 @@ app.post(
 
     } catch (err) {
       console.error("Profile upload error:", err.stack || err.message);
-      res.status(500).json({ success: false, error: err.message });
+      res.status(500).json({
+        success: false,
+        error: "Failed to update profile image. " + err.message
+      });
     }
   }
 );
