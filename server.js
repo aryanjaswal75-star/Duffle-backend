@@ -1190,43 +1190,29 @@ app.get('/api/admin/kyc/pending', requireAdmin, async (req, res) => {
 /* =======================
    REVIEW KYC (ADMIN) - Flexible
 ======================= */
+/* =======================
+   REVIEW KYC (ADMIN)
+======================= */
 app.post('/api/admin/kyc/review', requireAdmin, async (req, res) => {
   try {
-    let { user_id, status, admin_comment } = req.body;
+    const { user_id, status, admin_comment } = req.body;
 
-    if (!status) {
-      return res.status(400).json({ success: false, error: "Missing status" });
+    if (!user_id || !status) {
+      return res.status(400).json({ success: false, error: "Missing parameters" });
     }
 
     if (!['approved', 'rejected'].includes(status)) {
       return res.status(400).json({ success: false, error: "Invalid status" });
     }
 
-    // ✅ If no user_id provided, pick the oldest pending KYC automatically
-    if (!user_id) {
-      const { data: pendingKYC, error: fetchError } = await supabaseAdmin
-        .from('user_kyc')
-        .select('user_id, status')
-        .eq('status', 'pending')
-        .order('submitted_at', { ascending: true })
-        .limit(1)
-        .maybeSingle();
-
-      if (fetchError || !pendingKYC) {
-        return res.status(404).json({ success: false, error: "No pending KYC found" });
-      }
-
-      user_id = pendingKYC.user_id;
-    }
-
     // Fetch current KYC to ensure it's pending
-    const { data: kyc, error: fetchError2 } = await supabaseAdmin
+    const { data: kyc, error: fetchError } = await supabaseAdmin
       .from('user_kyc')
       .select('status')
       .eq('user_id', user_id)
       .maybeSingle();
 
-    if (fetchError2 || !kyc) throw new Error('KYC not found');
+    if (fetchError || !kyc) throw new Error('KYC not found');
     if (kyc.status !== 'pending') {
       return res.status(400).json({ success: false, error: "Only pending KYCs can be reviewed" });
     }
@@ -1240,25 +1226,21 @@ app.post('/api/admin/kyc/review', requireAdmin, async (req, res) => {
 
     if (reviewError) throw reviewError;
 
-    // Mark user as verified if approved
+    // Optional: mark user as verified if approved
     if (status === 'approved') {
       await supabaseAdmin.from('users').update({ kyc_verified: true }).eq('id', user_id);
     }
 
     // Log admin action
-    await logAdminAction(req.admin.id, 'review_kyc', { user_id, status, admin_comment });
+    await logAdminAction('admin', 'review_kyc', { user_id, status, admin_comment });
 
-    res.json({
-      success: true,
-      message: `KYC ${status} successfully`,
-      reviewed_user_id: user_id
-    });
-
+    res.json({ success: true, message: `KYC ${status} successfully` });
   } catch (err) {
     console.error('❌ Admin KYC review failed:', err.message);
     res.status(500).json({ success: false, error: 'Failed to review KYC' });
   }
 });
+
 
 
 /* =======================
@@ -2562,11 +2544,13 @@ app.post("/resell/cancel", requireAuth, async (req, res) => {
 });
 
 // -----------------------
-// Init a chunked upload
+// Init a chunked upload (form-data)
 // -----------------------
 app.post("/upload-content/init", requireAuth, async (req, res) => {
   try {
+    // Form-data fields
     const { file_name, total_chunks, file_type } = req.body;
+
     if (!file_name) throw new Error("file_name is required");
     if (!total_chunks || isNaN(total_chunks)) throw new Error("total_chunks must be a number");
 
@@ -2589,6 +2573,7 @@ app.post("/upload-content/init", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 // -----------------------
@@ -3004,6 +2989,7 @@ app.post('/api/admin/content/manage', requireAdmin, (req, res, next) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
 // -----------------------
 // Edit content (UUID-safe) - Fully form-data
 // -----------------------
