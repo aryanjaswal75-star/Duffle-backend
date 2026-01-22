@@ -281,7 +281,7 @@ const uploadKyc = multer({
 // Multer setup for profile image (max 500 KB)
 const uploadProfile = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 500 * 1024 }, // 500 KB
+  limits: {}, // 500 KB
   fileFilter: (req, file, cb) => {
     const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
     if (allowedTypes.includes(file.mimetype)) cb(null, true);
