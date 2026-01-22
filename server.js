@@ -605,7 +605,7 @@ app.post("/users", async (req, res) => {
       email,
       password: password || Math.random().toString(36).slice(-12),
       email_confirm: true,
-      user_metadata: { name } // this will be used by trigger
+      user_metadata: { name } // trigger will insert into users table
     });
 
     if (authErr) {
@@ -615,23 +615,16 @@ app.post("/users", async (req, res) => {
       throw authErr;
     }
 
-    const userId = createData.user.id;
+    // 2️⃣ Optional: log admin action
+    await logAdminAction(email, "create_user", { name });
 
-    // 2️⃣ Do NOT insert manually into users table — trigger handles it
-    // await supabase.from("users").insert([{ id: userId, email, name, referral_code: `REF${Math.random().toString(36).slice(2, 8).toUpperCase()}` }]);
-
-    // 3️⃣ Optional: log admin action
-    await logAdminAction(email, "create_user", { id: userId, name });
-
-    // 4️⃣ Respond success
-    res.json({ success: true, message: "Account created", user_id: userId });
+    // 3️⃣ Respond without exposing user_id
+    res.json({ success: true, message: "Account created" });
 
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
-
 
 
 /* =======================
@@ -642,7 +635,7 @@ app.post("/login", async (req, res) => {
     const { email, password } = req.body;
     if (!email || !password) throw new Error("Email & password required");
 
-    // 1️⃣ Login with Supabase
+    // Login with Supabase
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw error;
     if (!data.user || !data.session) throw new Error("Login failed");
@@ -651,19 +644,17 @@ app.post("/login", async (req, res) => {
       return res.status(401).json({ success: false, error: "Verify email first" });
     }
 
-    const userId = data.user.id;
-
-    // 2️⃣ Fetch user profile
+    // Fetch user profile
     const { data: profile } = await supabase
       .from("users")
       .select("name, is_premium")
-      .eq("id", userId)
+      .eq("id", data.user.id)
       .maybeSingle();
 
-    // 3️⃣ Fetch latest active terms
-    const { data: activeTerms, error: termsError } = await supabase
+    // Fetch latest active terms
+    const { data: activeTerms } = await supabase
       .from("terms_conditions")
-      .select("id, version, content")
+      .select("version, content")
       .eq("is_active", true)
       .order("created_at", { ascending: false })
       .limit(1)
@@ -674,11 +665,11 @@ app.post("/login", async (req, res) => {
     let termsContent = null;
 
     if (activeTerms) {
-      // 4️⃣ Check if user already accepted
+      // Check if user already accepted
       const { data: acceptance } = await supabase
         .from("user_terms_acceptance")
         .select("id")
-        .eq("user_id", userId)
+        .eq("user_id", data.user.id)
         .eq("terms_id", activeTerms.id)
         .maybeSingle();
 
@@ -689,14 +680,13 @@ app.post("/login", async (req, res) => {
       }
     }
 
-    // 5️⃣ Respond with login info + T&C if not accepted
+    // Respond without exposing user_id
     res.json({
       success: true,
       message: "Login successful",
       access_token: data.session.access_token,
       refresh_token: data.session.refresh_token,
       user: {
-        id: userId,
         email,
         name: profile?.name || "",
         is_premium: profile?.is_premium || false
@@ -710,6 +700,7 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
+
 app.get("/terms/latest", requireAuth, async (req, res) => {
   const { data, error } = await supabase
     .from("terms_conditions")
