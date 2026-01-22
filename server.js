@@ -797,7 +797,7 @@ app.get('/referral-code', requireAuth, async (req, res) => {
 // POST /users/profile-image
 app.post(
   "/users/profile-image",
-  requireAuth,
+  requireAuth, // attaches req.user.id
   (req, res, next) => {
     uploadProfile.single("image")(req, res, (err) => {
       if (err) {
@@ -824,8 +824,21 @@ app.post(
         });
       }
 
+      // ✅ Create a Supabase client with server-side JWT
+      const supabaseWithJWT = createClient(
+        process.env.SUPABASE_URL,
+        process.env.SUPABASE_ANON_KEY, // or service role if needed
+        {
+          global: {
+            headers: {
+              Authorization: `Bearer ${req.headers.authorization?.split(" ")[1]}`
+            }
+          }
+        }
+      );
+
       /* 1️⃣ Get OLD profile image */
-      const { data: userRow, error: fetchError } = await supabase
+      const { data: userRow, error: fetchError } = await supabaseWithJWT
         .from("users")
         .select("profile_image_url")
         .eq("id", userId)
@@ -833,10 +846,7 @@ app.post(
 
       if (fetchError) throw fetchError;
 
-      const oldImagePath = extractFilePath(
-        userRow.profile_image_url,
-        bucket
-      );
+      const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
       /* 2️⃣ Resize image */
       const resizedImage = await sharp(req.file.buffer)
@@ -844,7 +854,7 @@ app.post(
         .jpeg({ quality: 90 })
         .toBuffer();
 
-      /* 3️⃣ Upload new image */
+      /* 3️⃣ Upload new image using Admin key (storage does not support JWT) */
       const fileName = `${userId}_${Date.now()}.jpg`;
 
       const { error: uploadError } = await supabaseAdmin
@@ -865,8 +875,8 @@ app.post(
 
       const publicUrl = publicData.publicUrl;
 
-      /* 5️⃣ Update DB */
-      const { error: updateError } = await supabase
+      /* 5️⃣ Update DB using JWT client */
+      const { error: updateError } = await supabaseWithJWT
         .from("users")
         .update({ profile_image_url: publicUrl })
         .eq("id", userId);
@@ -875,10 +885,7 @@ app.post(
 
       /* 6️⃣ DELETE OLD IMAGE */
       if (oldImagePath && oldImagePath !== fileName) {
-        await supabaseAdmin
-          .storage
-          .from(bucket)
-          .remove([oldImagePath]);
+        await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
       }
 
       res.json({
@@ -896,6 +903,7 @@ app.post(
     }
   }
 );
+
 
 
 // Forgot / Reset Password
@@ -1111,16 +1119,29 @@ app.post(
   }
 );
 
-
-
 /* =======================
    GET KYC STATUS (USER)
 ======================= */
-app.get('/api/kyc/status', requireAuth, async (req, res) => {
+app.get('/api/kyc/status', async (req, res) => {
   try {
-    const user_id = req.user.id;
+    // 1️⃣ Extract JWT from Authorization header
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith("Bearer ")) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
+    const token = authHeader.split(" ")[1];
 
-    // Fetch only safe fields
+    // 2️⃣ Verify JWT server-side
+    let payload;
+    try {
+      payload = jwt.verify(token, process.env.JWT_SECRET); // server-side secret
+    } catch (err) {
+      return res.status(401).json({ success: false, error: "Invalid token" });
+    }
+
+    const user_id = payload.id; // assume your JWT includes user ID as `id`
+
+    // 3️⃣ Fetch only safe fields (same as before)
     const { data, error } = await supabase
       .from('user_kyc')
       .select('status, submitted_at, reviewed_at') // Only user-facing
