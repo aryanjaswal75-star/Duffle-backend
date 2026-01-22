@@ -841,7 +841,7 @@ app.post(
       if (resizedImage.length > maxFileSize) {
         return res.status(400).json({
           success: false,
-          error: "File too large even after compression. Max size is 500 KB."
+          error: "File too large. Max size is 500 KB."
         });
       }
 
