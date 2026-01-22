@@ -795,6 +795,7 @@ app.get('/referral-code', requireAuth, async (req, res) => {
   }
 });
 // POST /users/profile-image
+// POST /users/profile-image
 app.post(
   "/users/profile-image",
   requireAuth, // attaches req.user.id
@@ -824,39 +825,24 @@ app.post(
         });
       }
 
-      // ✅ Create a Supabase client with server-side JWT
-      const supabaseWithJWT = createClient(
-        process.env.SUPABASE_URL,
-        process.env.SUPABASE_ANON_KEY, // or service role if needed
-        {
-          global: {
-            headers: {
-              Authorization: `Bearer ${req.headers.authorization?.split(" ")[1]}`
-            }
-          }
-        }
-      );
-
-      /* 1️⃣ Get OLD profile image */
-      const { data: userRow, error: fetchError } = await supabaseWithJWT
+      // 1️⃣ Get OLD profile image using Admin client
+      const { data: userRow, error: fetchError } = await supabaseAdmin
         .from("users")
         .select("profile_image_url")
         .eq("id", userId)
         .single();
-
       if (fetchError) throw fetchError;
 
       const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
-      /* 2️⃣ Resize image */
+      // 2️⃣ Resize image
       const resizedImage = await sharp(req.file.buffer)
         .resize(512, 512, { fit: "cover", position: "center" })
         .jpeg({ quality: 90 })
         .toBuffer();
 
-      /* 3️⃣ Upload new image using Admin key (storage does not support JWT) */
+      // 3️⃣ Upload new image
       const fileName = `${userId}_${Date.now()}.jpg`;
-
       const { error: uploadError } = await supabaseAdmin
         .storage
         .from(bucket)
@@ -864,10 +850,9 @@ app.post(
           contentType: "image/jpeg",
           upsert: true
         });
-
       if (uploadError) throw uploadError;
 
-      /* 4️⃣ Get public URL */
+      // 4️⃣ Get public URL
       const { data: publicData } = supabaseAdmin
         .storage
         .from(bucket)
@@ -875,19 +860,19 @@ app.post(
 
       const publicUrl = publicData.publicUrl;
 
-      /* 5️⃣ Update DB using JWT client */
-      const { error: updateError } = await supabaseWithJWT
+      // 5️⃣ Update user table using Admin client
+      const { error: updateError } = await supabaseAdmin
         .from("users")
         .update({ profile_image_url: publicUrl })
         .eq("id", userId);
-
       if (updateError) throw updateError;
 
-      /* 6️⃣ DELETE OLD IMAGE */
+      // 6️⃣ Delete old image
       if (oldImagePath && oldImagePath !== fileName) {
         await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
       }
 
+      // 7️⃣ Respond with only profile URL
       res.json({
         success: true,
         message: "Profile image updated successfully",
@@ -895,7 +880,7 @@ app.post(
       });
 
     } catch (err) {
-      console.error("Profile upload error:", err.message);
+      console.error("Profile upload error:", err.stack || err.message);
       res.status(500).json({
         success: false,
         error: err.message
@@ -903,6 +888,7 @@ app.post(
     }
   }
 );
+
 
 
 
