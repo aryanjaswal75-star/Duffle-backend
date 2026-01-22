@@ -1189,29 +1189,35 @@ app.get('/api/admin/kyc/pending', requireAdmin, async (req, res) => {
 ======================= */
 app.post('/api/admin/kyc/review', requireAdmin, async (req, res) => {
   try {
-    const { user_id, status, admin_comment } = req.body;
+    const { status, admin_comment } = req.body;
 
-    if (!user_id || !status) {
-      return res.status(400).json({ success: false, error: "Missing parameters" });
+    if (!status) {
+      return res.status(400).json({ success: false, error: "Missing status" });
     }
 
     if (!['approved', 'rejected'].includes(status)) {
       return res.status(400).json({ success: false, error: "Invalid status" });
     }
 
-    // Fetch current KYC to ensure it's pending
-    const { data: kyc, error: fetchError } = await supabaseAdmin
+    // 1️⃣ Get one pending KYC automatically
+    const { data: pendingKYC, error: fetchError } = await supabaseAdmin
       .from('user_kyc')
-      .select('status')
-      .eq('user_id', user_id)
-      .maybeSingle();
+      .select('user_id, status')
+      .eq('status', 'pending')
+      .order('submitted_at', { ascending: true }) // oldest first
+      .limit(1)
+      .maybeSingle(); // use maybeSingle to avoid error if none found
 
-    if (fetchError || !kyc) throw new Error('KYC not found');
-    if (kyc.status !== 'pending') {
-      return res.status(400).json({ success: false, error: "Only pending KYCs can be reviewed" });
+    if (fetchError || !pendingKYC) {
+      return res.status(404).json({
+        success: false,
+        error: "No pending KYC found"
+      });
     }
 
-    // Call RPC to update status
+    const user_id = pendingKYC.user_id;
+
+    // 2️⃣ Call RPC to update status
     const { error: reviewError } = await supabaseAdmin.rpc('review_kyc', {
       p_user_id: user_id,
       p_status: status,
@@ -1220,20 +1226,33 @@ app.post('/api/admin/kyc/review', requireAdmin, async (req, res) => {
 
     if (reviewError) throw reviewError;
 
-    // Optional: mark user as verified if approved
+    // 3️⃣ Mark user as verified if approved
     if (status === 'approved') {
-      await supabaseAdmin.from('users').update({ kyc_verified: true }).eq('id', user_id);
+      await supabaseAdmin
+        .from('users')
+        .update({ kyc_verified: true })
+        .eq('id', user_id);
     }
 
-    // Log admin action
-    await logAdminAction('admin', 'review_kyc', { user_id, status, admin_comment });
+    // 4️⃣ Log admin action
+    await logAdminAction(req.admin.id, 'review_kyc', {
+      user_id,
+      status,
+      admin_comment
+    });
 
-    res.json({ success: true, message: `KYC ${status} successfully` });
+    res.json({
+      success: true,
+      message: `KYC ${status} successfully`,
+      reviewed_user_id: user_id
+    });
+
   } catch (err) {
     console.error('❌ Admin KYC review failed:', err.message);
     res.status(500).json({ success: false, error: 'Failed to review KYC' });
   }
 });
+
 /* =======================
    UPDATE USER INFO
 ======================= */
