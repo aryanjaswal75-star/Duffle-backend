@@ -810,10 +810,10 @@ app.get('/referral-code', requireAuth, async (req, res) => {
       return res.status(401).json({ success: false, error: "Unauthorized" });
     }
 
-    // Fetch referral code from users table
+    // Fetch referral code and user info
     const { data, error } = await supabase
       .from('users')
-      .select('referral_code')
+      .select('referral_code, name, email, is_premium')
       .eq('id', userId)
       .maybeSingle();
 
@@ -822,13 +822,14 @@ app.get('/referral-code', requireAuth, async (req, res) => {
       return res.status(500).json({ success: false, error: "Server error" });
     }
 
-    if (!data || !data.referral_code) {
-      return res.json({ success: true, referral_code: null, message: "Referral code not set" });
-    }
-
     res.json({
       success: true,
-      referral_code: data.referral_code
+      referral_code: data?.referral_code || null,
+      user: {
+        email: data?.email || "",
+        name: data?.name || "",
+        is_premium: data?.is_premium || false
+      }
     });
 
   } catch (err) {
@@ -836,6 +837,7 @@ app.get('/referral-code', requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Server error" });
   }
 });
+
 
 // POST /users/profile-image
 // POST /users/profile-image
