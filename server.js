@@ -152,6 +152,45 @@ function requireAdmin(req, res, next) {
 
   next();
 }
+/* =======================
+   ROLE MIDDLEWARE
+======================= */
+async function requireRole(allowedRoles = []) {
+  return async (req, res, next) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        return res.status(401).json({ success: false, error: "Unauthorized" });
+      }
+
+      const token = authHeader.replace("Bearer ", "");
+      const { data: { user }, error: userError } = await supabaseAnon.auth.getUser(token);
+      if (userError || !user) return res.status(401).json({ success: false, error: "Invalid token" });
+
+      req.user = user;
+
+      // Get roles from Supabase
+      const { data: rolesData, error: rolesError } = await supabase
+        .from("admin_roles")
+        .select("role")
+        .eq("user_id", user.id);
+
+      if (rolesError) throw rolesError;
+
+      const roles = (rolesData || []).map(r => r.role);
+      req.user.roles = roles;
+
+      // Check if user has at least one allowed role
+      const hasAccess = roles.some(r => allowedRoles.includes(r));
+      if (!hasAccess) return res.status(403).json({ success: false, error: "Forbidden: Insufficient role" });
+
+      next();
+    } catch (err) {
+      console.error("requireRole error:", err.message);
+      res.status(500).json({ success: false, error: "Server error" });
+    }
+  };
+}
 
 
 // Helper to get video duration in seconds with cache
@@ -197,6 +236,26 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
+async function getUserRoles(userId) {
+  const { data, error } = await supabase
+    .from("admin_roles")
+    .select("role")
+    .eq("user_id", userId);
+
+  if (error) throw error;
+  return (data || []).map(r => r.role); // ["admin", "subadmin"]
+}
+
+// Highest role helper
+function getHighestRole(roles = []) {
+  const hierarchy = ["support","manager","subadmin","admin"];
+  let highest = null;
+  for (const r of roles) {
+    if (!highest || hierarchy.indexOf(r) > hierarchy.indexOf(highest)) highest = r;
+  }
+  return highest;
+}
+
 async function ensureUserExists(user_id) {
   if (!user_id || !uuidValidate(user_id)) throw new Error("Invalid user_id");
 
@@ -1494,11 +1553,59 @@ app.get("/product/:product_id", async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
+app.get("/admin/my-role", requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.id;
+
+    const roles = await getUserRoles(userId);
+    const highest_role = getHighestRole(roles);
+
+    res.json({ success: true, roles, highest_role });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+// Promote user to a role
+app.post("/admin/promote", requireAuth, async (req, res) => {
+  try {
+    const { target_role } = req.body; // role to assign
+    const targetUser = req.user.id;    // OR passed target_user for admin
+
+    await supabase.rpc("promote_user", {
+      target_user: targetUser,
+      target_role
+    });
+
+    res.json({ success: true, message: "Role assigned" });
+  } catch (err) {
+    console.error(err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// Demote user from a role
+app.post("/admin/demote", requireAuth, async (req, res) => {
+  try {
+    const { target_role } = req.body;
+    const targetUser = req.user.id; // OR passed target_user for admin
+
+    await supabase.rpc("demote_user", {
+      target_user: targetUser,
+      target_role
+    });
+
+    res.json({ success: true, message: "Role removed" });
+  } catch (err) {
+    console.error(err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
 
 // ------------------------
 // Admin route: Add product (digital or physical) with multiple images (max 10)
 // ------------------------
-app.post('/api/admin/product/add', requireAdmin, (req, res, next) => {
+app.post('/api/admin/product/add', requireAuth, requireAdmin, await requireRole(['admin']),(req, res, next) => {
   // Decide which multer to use based on product_type
   const multerHandler = (req, res, next) => {
     const { product_type } = req.body;
