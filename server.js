@@ -701,6 +701,7 @@ app.post("/login", async (req, res) => {
   }
 });
 
+// GET /terms/latest
 app.get("/terms/latest", async (req, res) => {
   try {
     const { data, error } = await supabaseAnon
@@ -709,61 +710,71 @@ app.get("/terms/latest", async (req, res) => {
       .eq("is_active", true)
       .order("created_at", { ascending: false })
       .limit(1)
-      .single();
+      .maybeSingle();
 
-    if (error || !data) {
-      return res.status(404).json({ success: false, error: "No active terms" });
+    if (!data || error) {
+      return res.json({ success: true, terms: null, message: "No active terms" });
     }
 
     res.json({ success: true, terms: data });
   } catch (err) {
-    console.error("Terms fetch error:", err);
-    res.status(500).json({ success: false, error: "Server error" });
+    console.error("Terms fetch error:", err.stack || err);
+    res.json({ success: false, terms: null, error: "Server error" });
   }
 });
 
-
-/* =======================
-   ACCEPT T&C
-======================= */
+// POST /terms/accept
 app.post("/terms/accept", requireAuth, async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) {
+    return res.status(401).json({ success: false, error: "Unauthorized" });
+  }
+
   try {
-    const userId = req.user.id;
-
-    // 1️⃣ Get latest active terms using anon client (RLS-safe)
-    const { data: terms, error: termsError } = await supabase
-      .from("terms_conditions")
-      .select("id, version")
-      .eq("is_active", true)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .single();
-
-    if (termsError || !terms) {
-      return res.status(500).json({ success: false, error: "Terms not available" });
+    // 1️⃣ Get latest active terms safely
+    let terms = null;
+    try {
+      const { data, error } = await supabase
+        .from("terms_conditions")
+        .select("id, version")
+        .eq("is_active", true)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (data) terms = data;
+    } catch (termsErr) {
+      console.warn("Failed to fetch latest terms:", termsErr);
     }
 
-    // 2️⃣ Insert acceptance using service role client (ignore duplicates)
-    const { error: acceptError } = await supabaseAdmin
-      .from("user_terms_acceptance")
-      .upsert(
-        { user_id: userId, terms_id: terms.id },
-        { onConflict: "user_id,terms_id" }
-      );
-
-    if (acceptError) {
-      return res.status(400).json({ success: false, error: acceptError.message });
+    if (!terms) {
+      return res.json({
+        success: true,
+        message: "No terms to accept",
+        terms_required: false,
+        user: { id: userId }
+      });
     }
 
-    // 3️⃣ Fetch updated user profile
-    const { data: profile, error: profileError } = await supabase
-      .from("users")
-      .select("name, is_premium, email")
-      .eq("id", userId)
-      .maybeSingle();
+    // 2️⃣ Upsert acceptance safely
+    try {
+      await supabaseAdmin
+        .from("user_terms_acceptance")
+        .upsert({ user_id: userId, terms_id: terms.id }, { onConflict: "user_id,terms_id" });
+    } catch (acceptErr) {
+      console.warn("Failed to record terms acceptance:", acceptErr);
+    }
 
-    if (profileError) {
-      return res.status(400).json({ success: false, error: profileError.message });
+    // 3️⃣ Fetch user profile safely
+    let user = {};
+    try {
+      const { data: profile } = await supabase
+        .from("users")
+        .select("name, email, is_premium")
+        .eq("id", userId)
+        .maybeSingle();
+      user = profile || {};
+    } catch (profileErr) {
+      console.warn("Failed to fetch user profile:", profileErr);
     }
 
     // 4️⃣ Respond
@@ -772,16 +783,16 @@ app.post("/terms/accept", requireAuth, async (req, res) => {
       message: "Terms accepted",
       user: {
         id: userId,
-        email: profile?.email || "",
-        name: profile?.name || "",
-        is_premium: profile?.is_premium || false
+        email: user.email || "",
+        name: user.name || "",
+        is_premium: user.is_premium || false
       },
       terms_required: false
     });
 
   } catch (err) {
-    console.error("Accept terms error:", err);
-    res.status(500).json({ success: false, error: "Server error" });
+    console.error("Accept terms error:", err.stack || err);
+    res.json({ success: false, error: "Server error" });
   }
 });
 
