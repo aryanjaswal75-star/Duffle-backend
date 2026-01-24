@@ -3796,6 +3796,7 @@ app.get("/content/reels", async (req, res) => {
     let query = supabase
       .from("content")
       .select(`
+        id,
         title,
         description,
         thumbnail_url,
@@ -3881,17 +3882,32 @@ app.get("/content/reels", async (req, res) => {
 
 
 // =======================
-// GET /content/search — SAFE (AUTH REQUIRED)
+// GET /content/search — AUTH REQUIRED, SAFE (YouTube-like search)
 // =======================
 app.get("/content/search", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
-    const { title, creator_name } = req.query;
+    const { query: searchQuery } = req.query; // single search term
 
-    // ✅ Select public-safe fields + creator info
+    if (!searchQuery || !searchQuery.trim()) {
+      return res.json({ success: true, content: [] });
+    }
+
+    const searchTerm = `%${searchQuery.trim()}%`;
+
+    // 1️⃣ Search for creators matching the name
+    const { data: creators } = await supabase
+      .from("users")
+      .select("id")
+      .ilike("name", searchTerm);
+
+    const creatorIds = creators?.length ? creators.map(c => c.id) : [];
+
+    // 2️⃣ Search content by title, description, or creator_id
     let query = supabase
       .from("content")
       .select(`
+        id,
         title,
         description,
         thumbnail_url,
@@ -3903,32 +3919,22 @@ app.get("/content/search", requireAuth, async (req, res) => {
           profile_image_url
         )
       `)
-      .eq("is_active", true);
-
-    // Filter by title
-    if (title) query = query.ilike("title", `%${title}%`);
-
-    // Filter by creator name
-    if (creator_name) {
-      const { data: creators } = await supabase
-        .from("users")
-        .select("id")
-        .ilike("name", `%${creator_name}%`);
-
-      query = query.in(
-        "creator_id",
-        creators?.length ? creators.map(c => c.id) : ["00000000-0000-0000-0000-000000000000"]
+      .eq("is_active", true)
+      .or(
+        [
+          `title.ilike.${searchTerm}`,
+          `description.ilike.${searchTerm}`,
+          ...(creatorIds.length ? [`creator_id.in.(${creatorIds.join(",")})`] : [])
+        ].join(",")
       );
-    }
 
-    // Fetch content
     const { data: contents, error } = await query;
     if (error) throw error;
     if (!contents.length) return res.json({ success: true, content: [] });
 
     const contentIds = contents.map(c => c.id);
 
-    // Likes & views aggregation (counts only)
+    // 3️⃣ Aggregate likes & views
     const { data: likesData } = await supabase
       .from("content_likes")
       .select("content_id, user_id")
@@ -3951,7 +3957,7 @@ app.get("/content/search", requireAuth, async (req, res) => {
       viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
     });
 
-    // ✅ Final SAFE response
+    // 4️⃣ Build response WITHOUT IDs
     const result = contents.map(c => ({
       title: c.title,
       description: c.description,
@@ -3966,16 +3972,14 @@ app.get("/content/search", requireAuth, async (req, res) => {
       creator_profile_image: c.creator?.profile_image_url || null
     }));
 
-    res.json({
-      success: true,
-      content: result
-    });
+    res.json({ success: true, content: result });
 
   } catch (err) {
     console.error("❌ /content/search error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 
 
@@ -4011,7 +4015,7 @@ app.get("/content/feed", async (req, res) => {
         content_url,
         file_type,
         created_at,
-        creator:creator_id (
+        creator:users (
           name,
           profile_image
         )
@@ -4233,7 +4237,7 @@ app.get("/creator/content/analytics", requireAuth, async (req, res) => {
     // 1️⃣ Fetch creator videos
     const { data: contents, error } = await supabase
       .from("content")
-      .select("id, title, thumbnail, created_at, is_active")
+      .select("id, title, thumbnail_url, created_at, is_active")
       .eq("creator_id", creator_id)
       .order("created_at", { ascending: false });
 
@@ -4276,7 +4280,7 @@ app.get("/creator/content/analytics", requireAuth, async (req, res) => {
 
       return {
         title: c.title,
-        thumbnail: c.thumbnail,
+        thumbnail_url: c.thumbnail_url,
         created_at: c.created_at,
         status: c.is_active ? "public" : "private",
         total_views: stats.total_views,
@@ -4315,7 +4319,7 @@ app.get("/creator/content/all", requireAuth, async (req, res) => {
     // Fetch all content for this creator
     const { data: contents, error } = await supabase
       .from("content")
-      .select("id, title, thumbnail, created_at, is_active, views_count")
+      .select("id, title, thumbnail_url, created_at, is_active, views_count")
       .eq("creator_id", creator_id)
       .order("created_at", { ascending: false });
 
@@ -4339,10 +4343,10 @@ app.get("/creator/content/all", requireAuth, async (req, res) => {
     // Map content WITHOUT sensitive analytics
     const result = contents.map(c => ({
       title: c.title,
-      thumbnail: c.thumbnail,
+      thumbnail_url: c.thumbnail_url,
       created_at: c.created_at,
       status: c.is_active ? "public" : "private",
-      total_views: c.views_count || 0,       // optional
+      total_views: c.views_count || 0,
       total_likes: likeMap[c.id] || 0,
       creator_name: creator?.name || "Unknown",
       creator_profile_image: creator?.profile_image_url || null
@@ -4355,7 +4359,6 @@ app.get("/creator/content/all", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 
 
 // GET /admin/payouts
