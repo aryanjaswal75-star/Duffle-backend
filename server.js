@@ -701,10 +701,14 @@ app.post("/login", async (req, res) => {
   }
 });
 
-// GET /terms/latest
-app.get("/terms/latest", async (req, res) => {
+// GET /terms/latest (auth required)
+app.get("/terms/latest", requireAuth, async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
+
   try {
-    const { data, error } = await supabaseAnon
+    // 1️⃣ Fetch latest active terms
+    const { data: terms, error } = await supabase
       .from("terms_conditions")
       .select("id, version, content")
       .eq("is_active", true)
@@ -712,14 +716,32 @@ app.get("/terms/latest", async (req, res) => {
       .limit(1)
       .maybeSingle();
 
-    if (!data || error) {
+    if (!terms || error) {
       return res.json({ success: true, terms: null, message: "No active terms" });
     }
 
-    res.json({ success: true, terms: data });
+    // 2️⃣ Check if user already accepted terms
+    const { data: accepted } = await supabase
+      .from("user_terms_acceptance")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("terms_id", terms.id)
+      .maybeSingle();
+
+    // 3️⃣ Respond WITHOUT sending the internal id
+    res.json({
+      success: true,
+      terms: {
+        version: terms.version,
+        content: terms.content
+      },
+      accepted: !!accepted,
+      terms_required: !accepted
+    });
+
   } catch (err) {
     console.error("Terms fetch error:", err.stack || err);
-    res.json({ success: false, terms: null, error: "Server error" });
+    res.status(500).json({ success: false, error: "Server error" });
   }
 });
 
@@ -731,97 +753,90 @@ app.post("/terms/accept", requireAuth, async (req, res) => {
   }
 
   try {
-    // 1️⃣ Get latest active terms safely
-    let terms = null;
-    try {
-      const { data, error } = await supabase
-        .from("terms_conditions")
-        .select("id, version")
-        .eq("is_active", true)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (data) terms = data;
-    } catch (termsErr) {
-      console.warn("Failed to fetch latest terms:", termsErr);
-    }
+    // 1️⃣ Get latest active terms (only version, no id returned to user)
+    const { data: latestTerms } = await supabase
+      .from("terms_conditions")
+      .select("id, version") // id is only for DB usage, not sent in response
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-    if (!terms) {
+    // 2️⃣ If no active terms, respond
+    if (!latestTerms) {
       return res.json({
         success: true,
         message: "No terms to accept",
         terms_required: false,
-        user: { id: userId }
+        user: { email: "", name: "", is_premium: false }
       });
     }
 
-    // 2️⃣ Upsert acceptance safely
-    try {
-      await supabaseAdmin
-        .from("user_terms_acceptance")
-        .upsert({ user_id: userId, terms_id: terms.id }, { onConflict: "user_id,terms_id" });
-    } catch (acceptErr) {
-      console.warn("Failed to record terms acceptance:", acceptErr);
-    }
+    // 3️⃣ Upsert acceptance safely (internal use only)
+    await supabaseAdmin
+      .from("user_terms_acceptance")
+      .upsert({ user_id: userId, terms_id: latestTerms.id }, { onConflict: "user_id,terms_id" });
 
-    // 3️⃣ Fetch user profile safely
-    let user = {};
-    try {
-      const { data: profile } = await supabase
-        .from("users")
-        .select("name, email, is_premium")
-        .eq("id", userId)
-        .maybeSingle();
-      user = profile || {};
-    } catch (profileErr) {
-      console.warn("Failed to fetch user profile:", profileErr);
-    }
+    // 4️⃣ Fetch user profile safely
+    const { data: profile } = await supabase
+      .from("users")
+      .select("name, email, is_premium")
+      .eq("id", userId)
+      .maybeSingle();
 
-    // 4️⃣ Respond
+    // 5️⃣ Respond without exposing terms id
     res.json({
       success: true,
       message: "Terms accepted",
       user: {
-        id: userId,
-        email: user.email || "",
-        name: user.name || "",
-        is_premium: user.is_premium || false
+        email: profile?.email || "",
+        name: profile?.name || "",
+        is_premium: !!profile?.is_premium
       },
       terms_required: false
     });
 
   } catch (err) {
     console.error("Accept terms error:", err.stack || err);
-    res.json({ success: false, error: "Server error" });
+    res.status(500).json({ success: false, error: "Server error" });
   }
 });
-
-
 
 // GET /referral-code
 app.get('/referral-code', requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // logged-in user
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
 
     // Fetch referral code from users table
     const { data, error } = await supabase
       .from('users')
       .select('referral_code')
-      .eq('id', user_id)
-      .single();
+      .eq('id', userId)
+      .maybeSingle();
 
-    if (error) throw error;
-    if (!data?.referral_code) throw new Error("Referral code not set");
+    if (error) {
+      console.error("Supabase error fetching referral code:", error);
+      return res.status(500).json({ success: false, error: "Server error" });
+    }
+
+    if (!data || !data.referral_code) {
+      return res.json({ success: true, referral_code: null, message: "Referral code not set" });
+    }
 
     res.json({
       success: true,
       referral_code: data.referral_code
     });
+
   } catch (err) {
-    console.error("❌ /referral-code error:", err);
-    res.status(400).json({ success: false, error: err.message || "Something went wrong" });
+    console.error("❌ /referral-code error:", err.stack || err);
+    res.status(500).json({ success: false, error: "Server error" });
   }
 });
+
 // POST /users/profile-image
 // POST /users/profile-image
 // POST /users/profile-image
