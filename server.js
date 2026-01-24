@@ -6,7 +6,7 @@ import cors from 'cors';
 import { createClient } from '@supabase/supabase-js';
 import { v4 as uuidv4, validate as uuidValidate } from 'uuid';
 import sharp from 'sharp';
-
+import NodeCache from "node-cache";
 import multer from 'multer';
 import Razorpay from "razorpay";
 import crypto from "crypto";
@@ -20,6 +20,8 @@ import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 
 ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 import cron from "node-cron";
+// In-memory cache for video durations (key: file path, value: duration in seconds)
+const videoDurationCache = new NodeCache({ stdTTL: 60 * 60 }); // 1 hour TTL
 
 // Temporary folder for resumable uploads
 const TMP_UPLOAD_DIR = path.resolve("tmp/uploads");
@@ -151,14 +153,27 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// Helper to get video duration in seconds
+
+// Helper to get video duration in seconds with cache
 const getVideoDuration = (filePath) =>
   new Promise((resolve, reject) => {
+    // 1️⃣ Check cache first
+    const cached = videoDurationCache.get(filePath);
+    if (cached) return resolve(cached); // return cached value instantly
+
+    // 2️⃣ If not cached, use ffprobe
     ffmpeg.ffprobe(filePath, (err, metadata) => {
       if (err) return reject(err);
-      resolve(metadata.format.duration);
+
+      const duration = metadata.format.duration;
+
+      // 3️⃣ Store in cache for 1 hour (stdTTL)
+      videoDurationCache.set(filePath, duration);
+
+      resolve(duration);
     });
   });
+
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
@@ -3689,6 +3704,7 @@ app.get("/content/reels", requireAuth, async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit) || 10, 50);
     const offset = (page - 1) * limit;
 
+    // 1️⃣ Fetch content (videos only)
     const { data: contents, error } = await supabase
       .from("content")
       .select(`
@@ -3705,29 +3721,41 @@ app.get("/content/reels", requireAuth, async (req, res) => {
         )
       `)
       .eq("is_active", true)
+      .eq("file_type", "video")
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
     if (error) throw error;
     if (!contents.length) return res.json({ success: true, page, limit, content: [] });
 
-    const contentIds = contents.map(c => c.id);
+    // 2️⃣ Filter videos ≤ 60s in parallel
+    const reels = (
+      await Promise.all(
+        contents.map(async (c) => {
+          try {
+            // ✅ Get cached duration
+            const duration = await getVideoDuration(c.content_url);
+            return duration <= 60 ? c : null;
+          } catch (err) {
+            console.warn(`Failed to get duration for video ${c.content_url}:`, err.message);
+            return null;
+          }
+        })
+      )
+    ).filter(Boolean);
 
-    // Aggregate likes & views
-    let likesData = [], viewsData = [];
-    if (contentIds.length) {
-      const { data: likes } = await supabase
-        .from("content_likes")
-        .select("content_id, user_id")
-        .in("content_id", contentIds);
-      likesData = likes || [];
+    if (!reels.length) return res.json({ success: true, page, limit, content: [] });
 
-      const { data: views } = await supabase
-        .from("content_views")
-        .select("content_id")
-        .in("content_id", contentIds);
-      viewsData = views || [];
-    }
+    const contentIds = reels.map(c => c.id);
+
+    // 3️⃣ Aggregate likes & views in parallel
+    const [likesDataRes, viewsDataRes] = await Promise.all([
+      supabase.from("content_likes").select("content_id, user_id").in("content_id", contentIds),
+      supabase.from("content_views").select("content_id").in("content_id", contentIds)
+    ]);
+
+    const likesData = likesDataRes.data || [];
+    const viewsData = viewsDataRes.data || [];
 
     const likesCountMap = {};
     const likedByUserMap = {};
@@ -3741,8 +3769,9 @@ app.get("/content/reels", requireAuth, async (req, res) => {
       viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
     });
 
-    const result = contents.map(c => ({
-      
+    // 4️⃣ Build response
+    const result = reels.map(c => ({
+     
       title: c.title,
       description: c.description,
       thumbnail_url: c.thumbnail_url,
@@ -3763,6 +3792,8 @@ app.get("/content/reels", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
+
 
 // =======================
 // GET /content/search — AUTH REQUIRED
@@ -4415,7 +4446,7 @@ app.get("/content/:content_id", async (req, res) => {
     const liked_by_user = likesData?.some(like => like.user_id === user_id) || false;
 
     const response = {
-      content_id: c.id,
+      
       title: content.title,
       description: content.description,
       category: content.category,
