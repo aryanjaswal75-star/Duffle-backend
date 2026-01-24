@@ -3656,6 +3656,7 @@ app.get("/content/trending", async (req, res) => {
 
     // 3️⃣ Map for safe public response
     const trending = contents.map(c => ({
+      content_id: c.id,
       title: c.title,
       description: c.description,
       category: c.category,
@@ -3752,6 +3753,7 @@ app.get("/content/:content_id", async (req, res) => {
     const liked_by_user = likesData?.some(like => like.user_id === user_id) || false;
 
     const response = {
+      content_id: c.id,
       title: content.title,
       description: content.description,
       category: content.category,
@@ -3838,6 +3840,7 @@ app.get("/content/reels", requireAuth, async (req, res) => {
     });
 
     const result = contents.map(c => ({
+      content_id: c.id,   
       title: c.title,
       description: c.description,
       thumbnail_url: c.thumbnail_url,
@@ -3936,6 +3939,7 @@ app.get("/content/search", requireAuth, async (req, res) => {
     });
 
     const result = contents.map(c => ({
+      content_id: c.id,   
       title: c.title,
       description: c.description,
       thumbnail_url: c.thumbnail_url,
@@ -4029,6 +4033,7 @@ app.get("/content/feed", async (req, res) => {
     });
 
     const result = contents.map(c => ({
+      content_id: c.id,   
       title: c.title,
       description: c.description,
       thumbnail_url: c.thumbnail_url,
@@ -4145,6 +4150,7 @@ app.get("/content", async (req, res) => {
 
     // Final response
     const result = contents.map(c => ({
+      content_id: c.id,
       title: c.title,
       description: c.description,
       thumbnail_url: c.thumbnail_url,
