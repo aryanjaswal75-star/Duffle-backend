@@ -1605,7 +1605,7 @@ app.post("/admin/demote", requireAuth, async (req, res) => {
 // ------------------------
 // Admin route: Add product (digital or physical) with multiple images (max 10)
 // ------------------------
-app.post('/api/admin/product/add', requireAuth, requireAdmin, await requireRole(['admin']),(req, res, next) => {
+app.post('/api/admin/product/add', requireAuth, requireAdmin, requireRole(['admin']),(req, res, next) => {
   // Decide which multer to use based on product_type
   const multerHandler = (req, res, next) => {
     const { product_type } = req.body;
