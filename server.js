@@ -3187,7 +3187,7 @@ app.get("/upload-content/resume", requireAuth, async (req, res) => {
 });
 
 app.get("/upload-progress", requireAuth, async (req, res) => {
-  const supabase = req.supabase; 
+  const supabase = supabaseAdmin; // ✅ use admin client
   const { upload_id } = req.query;
   const creator_id = req.user.id;
 
@@ -3198,14 +3198,14 @@ app.get("/upload-progress", requireAuth, async (req, res) => {
       .from("content_uploads")
       .select("*")
       .eq("upload_id", upload_id)
-      .eq("creator_id", creator_id) // ✅ enforce RLS: user can only access their own uploads
+      .eq("creator_id", creator_id)
       .maybeSingle();
 
     if (error) throw error;
     if (!upload) return res.status(404).json({ success: false, error: "Upload not found" });
 
     const progress = upload.total_chunks
-      ? Math.floor((upload.uploaded_chunks?.length || 0) / upload.total_chunks * 100)
+      ? Math.floor((upload.uploaded_chunks || 0) / upload.total_chunks * 100)
       : 100;
 
     res.json({
@@ -3219,6 +3219,7 @@ app.get("/upload-progress", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 cron.schedule("0 * * * *", async () => {
   try {
