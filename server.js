@@ -729,24 +729,9 @@ app.get("/terms/latest", async (req, res) => {
 app.post("/terms/accept", requireAuth, async (req, res) => {
   try {
     const userId = req.user.id;
-    const authHeader = req.headers.authorization;
-    const token = authHeader.replace("Bearer ", "");
 
-    // Create user-bound Supabase client
-    const supabaseUser = createClient(
-      process.env.SUPABASE_URL,
-      process.env.SUPABASE_ANON_KEY,
-      {
-        global: {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      }
-    );
-
-    // 1️⃣ Get latest active terms
-    const { data: terms, error: termsError } = await supabaseUser
+    // 1️⃣ Get latest active terms using anon client (RLS-safe)
+    const { data: terms, error: termsError } = await supabase
       .from("terms_conditions")
       .select("id, version")
       .eq("is_active", true)
@@ -758,8 +743,8 @@ app.post("/terms/accept", requireAuth, async (req, res) => {
       return res.status(500).json({ success: false, error: "Terms not available" });
     }
 
-    // 2️⃣ Insert acceptance (idempotent)
-    const { error: acceptError } = await supabaseUser
+    // 2️⃣ Insert acceptance using service role client (ignore duplicates)
+    const { error: acceptError } = await supabaseAdmin
       .from("user_terms_acceptance")
       .upsert(
         { user_id: userId, terms_id: terms.id },
@@ -771,7 +756,7 @@ app.post("/terms/accept", requireAuth, async (req, res) => {
     }
 
     // 3️⃣ Fetch updated user profile
-    const { data: profile, error: profileError } = await supabaseUser
+    const { data: profile, error: profileError } = await supabase
       .from("users")
       .select("name, is_premium, email")
       .eq("id", userId)
