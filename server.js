@@ -3776,235 +3776,15 @@ app.get("/content/:content_id", async (req, res) => {
 
 
 // =======================
-// GET CONTENT LIST (PUBLIC, REELS ONLY) — SAFE
+// GET /content/reels — AUTH REQUIRED
 // =======================
-app.get("/content/reels", async (req, res) => {
-  try {
-    let user_id = null;
-    if (req.headers.authorization?.startsWith("Bearer ")) {
-      try {
-        const token = req.headers.authorization.split(" ")[1];
-        const user = await verifyToken(token);
-        if (user) user_id = user.id;
-      } catch {}
-    }
-
-    const { title, creator_name, page = 1, limit = 10 } = req.query;
-    const offset = (page - 1) * limit;
-
-    // ✅ Fetch content with creator info
-    let query = supabase
-      .from("content")
-      .select(`
-        id,
-        title,
-        description,
-        thumbnail_url,
-        content_url,
-        file_type,
-        created_at,
-        creator:users (
-          name,
-          profile_image_url
-        )
-      `)
-      .eq("is_active", true)
-      .eq("file_type", "video")
-      .lte("duration_sec", 120);
-
-    if (title) query = query.ilike("title", `%${title}%`);
-
-    if (creator_name) {
-      const { data: creators } = await supabase
-        .from("users")
-        .select("id")
-        .ilike("name", `%${creator_name}%`);
-      query = query.in(
-        "creator_id",
-        creators?.length ? creators.map(c => c.id) : ["00000000-0000-0000-0000-000000000000"]
-      );
-    }
-
-    const { data: contents, error } = await query.range(offset, offset + limit - 1);
-    if (error) throw error;
-    if (!contents.length) return res.json({ success: true, page, limit, content: [] });
-
-    // Aggregate likes & views (inside endpoint)
-    const contentIds = contents.map((_, index) => index); // internal placeholder
-    const { data: likesData } = await supabase
-      .from("content_likes")
-      .select("content_id, user_id")
-      .in("content_id", contents.map(c => c.id));
-    const { data: viewsData } = await supabase
-      .from("content_views")
-      .select("content_id")
-      .in("content_id", contents.map(c => c.id));
-
-    const likesCountMap = {};
-    const likedByUserMap = {};
-    likesData?.forEach(l => {
-      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
-      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
-    });
-
-    const viewsCountMap = {};
-    viewsData?.forEach(v => {
-      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
-    });
-
-    // ✅ Final SAFE response (no IDs exposed)
-    const result = contents.map(c => ({
-      title: c.title,
-      description: c.description,
-      thumbnail_url: c.thumbnail_url,
-      content_url: c.content_url,
-      file_type: c.file_type,
-      created_at: c.created_at,
-      total_views: viewsCountMap[c.id] || 0,
-      total_likes: likesCountMap[c.id] || 0,
-      liked_by_user: !!likedByUserMap[c.id],
-      creator_name: c.creator?.name || "Unknown",
-      creator_profile_image: c.creator?.profile_image_url || null
-    }));
-
-    res.json({
-      success: true,
-      page: Number(page),
-      limit: Number(limit),
-      content: result
-    });
-
-  } catch (err) {
-    console.error("❌ /content/reels error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-
-
-// =======================
-// GET /content/search — AUTH REQUIRED, SAFE (YouTube-like search)
-// =======================
-app.get("/content/search", requireAuth, async (req, res) => {
+app.get("/content/reels", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
-    const { query: searchQuery } = req.query; // single search term
-
-    if (!searchQuery || !searchQuery.trim()) {
-      return res.json({ success: true, content: [] });
-    }
-
-    const searchTerm = `%${searchQuery.trim()}%`;
-
-    // 1️⃣ Search for creators matching the name
-    const { data: creators } = await supabase
-      .from("users")
-      .select("id")
-      .ilike("name", searchTerm);
-
-    const creatorIds = creators?.length ? creators.map(c => c.id) : [];
-
-    // 2️⃣ Search content by title, description, or creator_id
-    let query = supabase
-      .from("content")
-      .select(`
-        id,
-        title,
-        description,
-        thumbnail_url,
-        content_url,
-        file_type,
-        created_at,
-        creator:users (
-          name,
-          profile_image_url
-        )
-      `)
-      .eq("is_active", true)
-      .or(
-        [
-          `title.ilike.${searchTerm}`,
-          `description.ilike.${searchTerm}`,
-          ...(creatorIds.length ? [`creator_id.in.(${creatorIds.join(",")})`] : [])
-        ].join(",")
-      );
-
-    const { data: contents, error } = await query;
-    if (error) throw error;
-    if (!contents.length) return res.json({ success: true, content: [] });
-
-    const contentIds = contents.map(c => c.id);
-
-    // 3️⃣ Aggregate likes & views
-    const { data: likesData } = await supabase
-      .from("content_likes")
-      .select("content_id, user_id")
-      .in("content_id", contentIds);
-
-    const { data: viewsData } = await supabase
-      .from("content_views")
-      .select("content_id")
-      .in("content_id", contentIds);
-
-    const likesCountMap = {};
-    const likedByUserMap = {};
-    likesData?.forEach(l => {
-      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
-      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
-    });
-
-    const viewsCountMap = {};
-    viewsData?.forEach(v => {
-      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
-    });
-
-    // 4️⃣ Build response WITHOUT IDs
-    const result = contents.map(c => ({
-      title: c.title,
-      description: c.description,
-      thumbnail_url: c.thumbnail_url,
-      content_url: c.content_url,
-      file_type: c.file_type,
-      created_at: c.created_at,
-      total_views: viewsCountMap[c.id] || 0,
-      total_likes: likesCountMap[c.id] || 0,
-      liked_by_user: !!likedByUserMap[c.id],
-      creator_name: c.creator?.name || "Unknown",
-      creator_profile_image: c.creator?.profile_image_url || null
-    }));
-
-    res.json({ success: true, content: result });
-
-  } catch (err) {
-    console.error("❌ /content/search error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-
-
-
-
-// -----------------------
-// Content feed (PUBLIC, images only — SAFE)
-// -----------------------
-app.get("/content/feed", async (req, res) => {
-  try {
     const page = parseInt(req.query.page) || 1;
     const limit = Math.min(parseInt(req.query.limit) || 10, 50);
     const offset = (page - 1) * limit;
 
-    // Optional JWT for user stats
-    let user_id = null;
-    if (req.headers.authorization?.startsWith("Bearer ")) {
-      const token = req.headers.authorization.split(" ")[1];
-      try {
-        const user = await verifyToken(token);
-        if (user) user_id = user.id;
-      } catch (err) {
-        console.warn("Invalid token, continuing as public:", err.message);
-      }
-    }
-
-    // ✅ Fetch content along with creator info
     const { data: contents, error } = await supabase
       .from("content")
       .select(`
@@ -4017,32 +3797,20 @@ app.get("/content/feed", async (req, res) => {
         created_at,
         creator:users (
           name,
-          profile_image
+          profile_image_url
         )
       `)
       .eq("is_active", true)
-      .eq("file_type", "image")
-      .order("views_count", { ascending: false })
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
     if (error) throw error;
-
-    if (!contents.length) {
-      return res.json({
-        success: true,
-        page,
-        limit,
-        content: []
-      });
-    }
+    if (!contents.length) return res.json({ success: true, page, limit, content: [] });
 
     const contentIds = contents.map(c => c.id);
 
-    // Likes & views (counts only)
-    let likesData = [];
-    let viewsData = [];
-
+    // Aggregate likes & views
+    let likesData = [], viewsData = [];
     if (contentIds.length) {
       const { data: likes } = await supabase
         .from("content_likes")
@@ -4069,7 +3837,197 @@ app.get("/content/feed", async (req, res) => {
       viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
     });
 
-    // ✅ Final SAFE response (with creator info)
+    const result = contents.map(c => ({
+      title: c.title,
+      description: c.description,
+      thumbnail_url: c.thumbnail_url,
+      content_url: c.content_url,
+      file_type: c.file_type,
+      created_at: c.created_at,
+      total_views: viewsCountMap[c.id] || 0,
+      total_likes: likesCountMap[c.id] || 0,
+      liked_by_user: !!likedByUserMap[c.id],
+      creator_name: c.creator?.name || "Unknown",
+      creator_profile_image: c.creator?.profile_image_url || null
+    }));
+
+    res.json({ success: true, page, limit, content: result });
+
+  } catch (err) {
+    console.error("❌ /content/reels error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// =======================
+// GET /content/search — AUTH REQUIRED
+// =======================
+app.get("/content/search", requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id;
+    const { query: searchQuery } = req.query;
+
+    if (!searchQuery?.trim()) return res.json({ success: true, content: [] });
+
+    const searchTerm = `%${searchQuery.trim()}%`;
+
+    // Search for creators
+    const { data: creators } = await supabase
+      .from("users")
+      .select("id")
+      .ilike("name", searchTerm);
+
+    const creatorIds = creators?.map(c => c.id) || [];
+
+    // Search content
+    const { data: contents, error } = await supabase
+      .from("content")
+      .select(`
+        id,
+        title,
+        description,
+        thumbnail_url,
+        content_url,
+        file_type,
+        created_at,
+        creator:users (
+          name,
+          profile_image_url
+        )
+      `)
+      .eq("is_active", true)
+      .or([
+        `title.ilike.${searchTerm}`,
+        `description.ilike.${searchTerm}`,
+        ...(creatorIds.length ? [`creator_id.in.(${creatorIds.join(",")})`] : [])
+      ].join(","));
+
+    if (error) throw error;
+    if (!contents.length) return res.json({ success: true, content: [] });
+
+    const contentIds = contents.map(c => c.id);
+
+    // Aggregate likes & views
+    let likesData = [], viewsData = [];
+    if (contentIds.length) {
+      const { data: likes } = await supabase
+        .from("content_likes")
+        .select("content_id, user_id")
+        .in("content_id", contentIds);
+      likesData = likes || [];
+
+      const { data: views } = await supabase
+        .from("content_views")
+        .select("content_id")
+        .in("content_id", contentIds);
+      viewsData = views || [];
+    }
+
+    const likesCountMap = {};
+    const likedByUserMap = {};
+    likesData.forEach(l => {
+      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
+      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
+    });
+
+    const viewsCountMap = {};
+    viewsData.forEach(v => {
+      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
+    });
+
+    const result = contents.map(c => ({
+      title: c.title,
+      description: c.description,
+      thumbnail_url: c.thumbnail_url,
+      content_url: c.content_url,
+      file_type: c.file_type,
+      created_at: c.created_at,
+      total_views: viewsCountMap[c.id] || 0,
+      total_likes: likesCountMap[c.id] || 0,
+      liked_by_user: !!likedByUserMap[c.id],
+      creator_name: c.creator?.name || "Unknown",
+      creator_profile_image: c.creator?.profile_image_url || null
+    }));
+
+    res.json({ success: true, content: result });
+
+  } catch (err) {
+    console.error("❌ /content/search error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// =======================
+// GET /content/feed — PUBLIC (images only)
+// =======================
+app.get("/content/feed", async (req, res) => {
+  try {
+    const page = parseInt(req.query.page) || 1;
+    const limit = Math.min(parseInt(req.query.limit) || 10, 50);
+    const offset = (page - 1) * limit;
+
+    // Optional JWT for user stats
+    let user_id = null;
+    if (req.headers.authorization?.startsWith("Bearer ")) {
+      const token = req.headers.authorization.split(" ")[1];
+      try {
+        const user = await verifyToken(token);
+        if (user) user_id = user.id;
+      } catch {}
+    }
+
+    const { data: contents, error } = await supabase
+      .from("content")
+      .select(`
+        id,
+        title,
+        description,
+        thumbnail_url,
+        content_url,
+        file_type,
+        created_at,
+        creator:users (
+          name,
+          profile_image_url
+        )
+      `)
+      .eq("is_active", true)
+      .eq("file_type", "image")
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) throw error;
+    if (!contents.length) return res.json({ success: true, page, limit, content: [] });
+
+    const contentIds = contents.map(c => c.id);
+
+    let likesData = [], viewsData = [];
+    if (contentIds.length) {
+      const { data: likes } = await supabase
+        .from("content_likes")
+        .select("content_id, user_id")
+        .in("content_id", contentIds);
+      likesData = likes || [];
+
+      const { data: views } = await supabase
+        .from("content_views")
+        .select("content_id")
+        .in("content_id", contentIds);
+      viewsData = views || [];
+    }
+
+    const likesCountMap = {};
+    const likedByUserMap = {};
+    likesData.forEach(l => {
+      likesCountMap[l.content_id] = (likesCountMap[l.content_id] || 0) + 1;
+      if (l.user_id === user_id) likedByUserMap[l.content_id] = true;
+    });
+
+    const viewsCountMap = {};
+    viewsData.forEach(v => {
+      viewsCountMap[v.content_id] = (viewsCountMap[v.content_id] || 0) + 1;
+    });
+
     const result = contents.map(c => ({
       title: c.title,
       description: c.description,
@@ -4081,21 +4039,17 @@ app.get("/content/feed", async (req, res) => {
       total_likes: likesCountMap[c.id] || 0,
       liked_by_user: !!likedByUserMap[c.id],
       creator_name: c.creator?.name || null,
-      creator_profile_image: c.creator?.profile_image || null
+      creator_profile_image: c.creator?.profile_image_url || null
     }));
 
-    res.json({
-      success: true,
-      page,
-      limit,
-      content: result
-    });
+    res.json({ success: true, page, limit, content: result });
 
   } catch (err) {
     console.error("❌ /content/feed error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 
 // =======================
 // GET CONTENT LIST (PUBLIC, SAFE) — WITH CREATOR INFO, LIKES & VIEWS
