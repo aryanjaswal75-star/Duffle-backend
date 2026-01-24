@@ -25,6 +25,7 @@
     "fluent-ffmpeg": "^2.1.2",
     "@ffmpeg-installer/ffmpeg": "1.1.0",
     "node-cron": "^3.0.2",
+    "node-cache": "5.1.2",
     "tesseract.js": "^5.1.0",
     "sharp": "^0.34.5"
   },
