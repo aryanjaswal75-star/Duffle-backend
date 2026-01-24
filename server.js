@@ -701,21 +701,27 @@ app.post("/login", async (req, res) => {
   }
 });
 
-app.get("/terms/latest", requireAuth, async (req, res) => {
-  const { data, error } = await supabase
-    .from("terms_conditions")
-    .select("id, version, content")
-    .eq("is_active", true)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .single();
+app.get("/terms/latest", async (req, res) => {
+  try {
+    const { data, error } = await supabaseAnon
+      .from("terms_conditions")
+      .select("id, version, content")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .single();
 
-  if (error || !data) {
-    return res.status(404).json({ success: false, error: "No active terms" });
+    if (error || !data) {
+      return res.status(404).json({ success: false, error: "No active terms" });
+    }
+
+    res.json({ success: true, terms: data });
+  } catch (err) {
+    console.error("Terms fetch error:", err);
+    res.status(500).json({ success: false, error: "Server error" });
   }
-
-  res.json({ success: true, terms: data });
 });
+
 
 /* =======================
    ACCEPT T&C
@@ -723,9 +729,24 @@ app.get("/terms/latest", requireAuth, async (req, res) => {
 app.post("/terms/accept", requireAuth, async (req, res) => {
   try {
     const userId = req.user.id;
+    const authHeader = req.headers.authorization;
+    const token = authHeader.replace("Bearer ", "");
+
+    // Create user-bound Supabase client
+    const supabaseUser = createClient(
+      process.env.SUPABASE_URL,
+      process.env.SUPABASE_ANON_KEY,
+      {
+        global: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      }
+    );
 
     // 1️⃣ Get latest active terms
-    const { data: terms } = await supabase
+    const { data: terms, error: termsError } = await supabaseUser
       .from("terms_conditions")
       .select("id, version")
       .eq("is_active", true)
@@ -733,25 +754,34 @@ app.post("/terms/accept", requireAuth, async (req, res) => {
       .limit(1)
       .single();
 
-    if (!terms) {
+    if (termsError || !terms) {
       return res.status(500).json({ success: false, error: "Terms not available" });
     }
 
-    // 2️⃣ Insert acceptance (ignore duplicate)
-    await supabase
+    // 2️⃣ Insert acceptance (idempotent)
+    const { error: acceptError } = await supabaseUser
       .from("user_terms_acceptance")
-      .upsert({ user_id: userId, terms_id: terms.id })
-      .eq("user_id", userId)
-      .eq("terms_id", terms.id);
+      .upsert(
+        { user_id: userId, terms_id: terms.id },
+        { onConflict: "user_id,terms_id" }
+      );
+
+    if (acceptError) {
+      return res.status(400).json({ success: false, error: acceptError.message });
+    }
 
     // 3️⃣ Fetch updated user profile
-    const { data: profile } = await supabase
+    const { data: profile, error: profileError } = await supabaseUser
       .from("users")
       .select("name, is_premium, email")
       .eq("id", userId)
       .maybeSingle();
 
-    // 4️⃣ Respond with user info and T&C accepted
+    if (profileError) {
+      return res.status(400).json({ success: false, error: profileError.message });
+    }
+
+    // 4️⃣ Respond
     res.json({
       success: true,
       message: "Terms accepted",
@@ -765,9 +795,11 @@ app.post("/terms/accept", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    res.status(400).json({ success: false, error: err.message });
+    console.error("Accept terms error:", err);
+    res.status(500).json({ success: false, error: "Server error" });
   }
 });
+
 
 
 // GET /referral-code
