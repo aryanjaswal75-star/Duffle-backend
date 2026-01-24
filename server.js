@@ -1151,30 +1151,18 @@ app.post(
 /* =======================
    GET KYC STATUS (USER)
 ======================= */
-app.get('/api/kyc/status', async (req, res) => {
+app.get('/api/kyc/status', requireAuth, async (req, res) => {
   try {
-    // 1️⃣ Extract JWT from Authorization header
-    const authHeader = req.headers.authorization;
-    if (!authHeader?.startsWith("Bearer ")) {
+    const userId = req.user?.id;
+    if (!userId) {
       return res.status(401).json({ success: false, error: "Unauthorized" });
     }
-    const token = authHeader.split(" ")[1];
 
-    // 2️⃣ Verify JWT server-side
-    let payload;
-    try {
-      payload = jwt.verify(token, process.env.JWT_SECRET); // server-side secret
-    } catch (err) {
-      return res.status(401).json({ success: false, error: "Invalid token" });
-    }
-
-    const user_id = payload.id; // assume your JWT includes user ID as `id`
-
-    // 3️⃣ Fetch only safe fields (same as before)
+    // Fetch only safe fields for the logged-in user
     const { data, error } = await supabase
       .from('user_kyc')
-      .select('status, submitted_at, reviewed_at') // Only user-facing
-      .eq('user_id', user_id)
+      .select('status, submitted_at, reviewed_at')
+      .eq('user_id', userId)
       .maybeSingle();
 
     if (error) throw error;
@@ -1198,11 +1186,13 @@ app.get('/api/kyc/status', async (req, res) => {
         reviewed_at: data?.reviewed_at || null
       }
     });
+
   } catch (err) {
-    console.error('❌ /api/kyc/status error:', err.message);
+    console.error('❌ /api/kyc/status error:', err.stack || err);
     res.status(500).json({ success: false, error: 'Unable to fetch KYC status. Please try again later.' });
   }
 });
+
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
