@@ -140,22 +140,7 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 /* =======================
    MIDDLEWARES
 ======================= */
-function requireAdmin(req, res, next) {
-  const adminKey = req.headers["x-admin-key"];
-
-  if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
-    return res.status(403).json({
-      success: false,
-      error: "Admin access denied"
-    });
-  }
-
-  next();
-}
-/* =======================
-   ROLE MIDDLEWARE
-======================= */
-async function requireRole(allowedRoles = []) {
+function requireAdminHierarchy(allowedRoles = []) {
   return async (req, res, next) => {
     try {
       const authHeader = req.headers.authorization;
@@ -164,12 +149,16 @@ async function requireRole(allowedRoles = []) {
       }
 
       const token = authHeader.replace("Bearer ", "");
-      const { data: { user }, error: userError } = await supabaseAnon.auth.getUser(token);
-      if (userError || !user) return res.status(401).json({ success: false, error: "Invalid token" });
+
+      // 1️⃣ Verify login
+      const { data: { user }, error } = await supabaseAnon.auth.getUser(token);
+      if (error || !user) {
+        return res.status(401).json({ success: false, error: "Invalid token" });
+      }
 
       req.user = user;
 
-      // Get roles from Supabase
+      // 2️⃣ Fetch roles
       const { data: rolesData, error: rolesError } = await supabase
         .from("admin_roles")
         .select("role")
@@ -178,20 +167,40 @@ async function requireRole(allowedRoles = []) {
       if (rolesError) throw rolesError;
 
       const roles = (rolesData || []).map(r => r.role);
-      req.user.roles = roles;
+      if (!roles.length) {
+        return res.status(403).json({ success: false, error: "Not admin staff" });
+      }
 
-      // Check if user has at least one allowed role
-      const hasAccess = roles.some(r => allowedRoles.includes(r));
-      if (!hasAccess) return res.status(403).json({ success: false, error: "Forbidden: Insufficient role" });
+      const highestRole = getHighestRole(roles);
+      req.user.roles = roles;
+      req.user.highest_role = highestRole;
+
+      // 3️⃣ Role check
+      if (!allowedRoles.includes(highestRole)) {
+        return res.status(403).json({ success: false, error: "Insufficient role" });
+      }
+
+      // 4️⃣ Extra security ONLY for admin
+      if (highestRole === "admin") {
+        const adminKey = req.headers["x-admin-key"];
+        if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
+          return res.status(403).json({ success: false, error: "Admin key required" });
+        }
+      }
 
       next();
     } catch (err) {
-      console.error("requireRole error:", err.message);
+      console.error("requireAdminHierarchy:", err.message);
       res.status(500).json({ success: false, error: "Server error" });
     }
   };
 }
 
+// Helper: check if manager can manage target role
+function canManageRole(managerRole, targetRole) {
+  const hierarchy = { admin: 4, subadmin: 3, manager: 2, support: 1 };
+  return hierarchy[managerRole] > hierarchy[targetRole];
+}
 
 // Helper to get video duration in seconds with cache
 const getVideoDuration = (filePath) =>
@@ -1270,7 +1279,8 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
-app.get('/api/admin/kyc/pending', requireAdmin, async (req, res) => {
+app.get('/api/admin/kyc/pending',requireAuth,
+  requireAdminHierarchy(['admin']), async (req, res) => {
   try {
     // Fetch pending KYCs
     const { data, error } = await supabaseAdmin
@@ -1298,7 +1308,8 @@ app.get('/api/admin/kyc/pending', requireAdmin, async (req, res) => {
 /* =======================
    REVIEW KYC (ADMIN)
 ======================= */
-app.post('/api/admin/kyc/review', requireAdmin, async (req, res) => {
+app.post('/api/admin/kyc/review', requireAuth,
+  requireAdminHierarchy(['admin']), async (req, res) => {
   try {
     const { user_id, status, admin_comment } = req.body;
 
@@ -1553,49 +1564,102 @@ app.get("/product/:product_id", async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-app.get("/admin/my-role", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user.id;
+// ---------------------------
+// GET MY ROLE
+// ---------------------------
+// ---------------------------
+// GET MY ROLE
+// ---------------------------
+app.get(
+  "/admin/my-role",
+  requireAuth,
+  requireAdminHierarchy(['admin', 'subadmin', 'manager', 'support']),
+  async (req, res) => {
+    try {
+      // Roles and highest_role are already set by middleware
+      const { roles, highest_role } = req.user;
 
-    const roles = await getUserRoles(userId);
+      res.json({
+        success: true,
+        roles,
+        highest_role
+      });
+    } catch (err) {
+      console.error("❌ /admin/my-role error:", err.message);
+      res.status(500).json({ success: false, error: "Server error" });
+    }
+  }
+);
+
+
+// ---------------------------
+// PROMOTE USER
+// ---------------------------
+app.post("/admin/promote", requireAuth, requireAdminHierarchy(['admin','subadmin','manager']), async (req, res) => {
+  try {
+    const { target_role, target_user } = req.body;
+
+    if (!target_user || !target_role)
+      return res.status(400).json({ success: false, error: "target_user & target_role required" });
+
+    const roles = await getUserRoles(req.user.id);
     const highest_role = getHighestRole(roles);
 
-    res.json({ success: true, roles, highest_role });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-// Promote user to a role
-app.post("/admin/promote", requireAuth, async (req, res) => {
-  try {
-    const { target_role } = req.body; // role to assign
-    const targetUser = req.user.id;    // OR passed target_user for admin
+    // Only admin/subadmin/manager can promote
+    if (!['admin', 'subadmin', 'manager'].includes(highest_role)) {
+      return res.status(403).json({ success: false, error: "Insufficient role to promote" });
+    }
 
-    await supabase.rpc("promote_user", {
-      target_user: targetUser,
-      target_role
-    });
+    // Prevent self-promotion
+    if (target_user === req.user.id) {
+      return res.status(403).json({ success: false, error: "Cannot promote yourself" });
+    }
 
-    res.json({ success: true, message: "Role assigned" });
+    // Check hierarchy
+    if (!canManageRole(highest_role, target_role)) {
+      return res.status(403).json({ success: false, error: "Cannot promote this role" });
+    }
+
+    await supabase.rpc("promote_user", { target_user, target_role });
+
+    res.json({ success: true, message: `Role '${target_role}' assigned to user ${target_user}` });
   } catch (err) {
     console.error(err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
-// Demote user from a role
-app.post("/admin/demote", requireAuth, async (req, res) => {
+// ---------------------------
+// DEMOTE USER
+// ---------------------------
+app.post("/admin/demote", requireAuth, requireAdminHierarchy(['admin','subadmin','manager']), async (req, res) => {
   try {
-    const { target_role } = req.body;
-    const targetUser = req.user.id; // OR passed target_user for admin
+    const { target_role, target_user } = req.body;
 
-    await supabase.rpc("demote_user", {
-      target_user: targetUser,
-      target_role
-    });
+    if (!target_user || !target_role)
+      return res.status(400).json({ success: false, error: "target_user & target_role required" });
 
-    res.json({ success: true, message: "Role removed" });
+    const roles = await getUserRoles(req.user.id);
+    const highest_role = getHighestRole(roles);
+
+    // Only admin/subadmin/manager can demote
+    if (!['admin', 'subadmin', 'manager'].includes(highest_role)) {
+      return res.status(403).json({ success: false, error: "Insufficient role to demote" });
+    }
+
+    // Prevent self-demotion
+    if (target_user === req.user.id) {
+      return res.status(403).json({ success: false, error: "Cannot demote yourself" });
+    }
+
+    // Check hierarchy
+    if (!canManageRole(highest_role, target_role)) {
+      return res.status(403).json({ success: false, error: "Cannot demote this role" });
+    }
+
+    await supabase.rpc("demote_user", { target_user, target_role });
+
+    res.json({ success: true, message: `Role '${target_role}' removed from user ${target_user}` });
   } catch (err) {
     console.error(err);
     res.status(400).json({ success: false, error: err.message });
@@ -1605,7 +1669,7 @@ app.post("/admin/demote", requireAuth, async (req, res) => {
 // ------------------------
 // Admin route: Add product (digital or physical) with multiple images (max 10)
 // ------------------------
-app.post('/api/admin/product/add', requireAuth, requireAdmin, requireRole(['admin']),(req, res, next) => {
+app.post('/api/admin/product/add', requireAuth, requireAdminHierarchy(['admin']),(req, res, next) => {
   // Decide which multer to use based on product_type
   const multerHandler = (req, res, next) => {
     const { product_type } = req.body;
@@ -1705,7 +1769,7 @@ app.post('/api/admin/product/add', requireAuth, requireAdmin, requireRole(['admi
 // ------------------------
 // ADMIN PRODUCT MANAGE
 // ------------------------
-app.post('/api/admin/product/manage', requireAdmin, async (req, res, next) => {
+app.post('/api/admin/product/manage', requireAuth, requireAdminHierarchy(['admin']),(req, res, next) => {async (req, res, next) => {
   // Choose correct multer based on product type
   const productType = req.body.product_type;
   if (!productType) return res.status(400).json({ success: false, error: "Missing product_type" });
@@ -2530,7 +2594,7 @@ app.get("/orders/:orderId", requireAuth, async (req, res) => {
 
 
 
-app.get("/admin/orders", async (req, res) => {
+app.get("/admin/orders", requireAuth, requireAdminHierarchy(['admin','subadmin','manager']), async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("physical_orders")
