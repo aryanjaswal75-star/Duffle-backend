@@ -2593,150 +2593,191 @@ app.get("/orders/:orderId", requireAuth, async (req, res) => {
 });
 
 
+// ============================
+// GET ALL ORDERS (for staff)
+// support, manager, subadmin, admin
+// ============================
+app.get(
+  "/staff/orders",
+  requireAuth,
+  requireAdminHierarchy(["support","manager","subadmin","admin"]),
+  async (req, res) => {
+    try {
+      const { data, error } = await supabase
+        .from("physical_orders")
+        .select(`
+          id,
+          status,
+          quantity,
+          total_amount,
+          pickup_date,
+          delivered_date,
+          seller_pickup_address,
+          buyer_delivery_address,
+          created_at,
+          product:physical_products(name, image_url, description, price),
+          buyer:users(name,email),
+          seller:user_sell_products!inner(seller_id)
+        `)
+        .order("created_at", { ascending: false });
 
-app.get("/admin/orders", requireAuth, requireAdminHierarchy(['admin','subadmin','manager']), async (req, res) => {
-  try {
-    const { data, error } = await supabase
-      .from("physical_orders")
-      .select(`
-        id,
-        status,
-        quantity,
-        total_amount,
-        pickup_date,
-        delivered_date,
-        seller_pickup_address,
-        buyer_delivery_address,
-        created_at,
-        product:physical_products(name, image_url, description, price),
-        buyer:users(name,email),
-        seller:user_sell_products!inner(seller_id)
-      `)
-      .order("created_at", { ascending: false });
+      if (error) throw error;
 
-    if (error) throw error;
+      const orders = data.map(order => {
+        const sellerInfo = order.seller?.seller_id
+          ? { name: order.seller.seller_id } 
+          : null;
 
-    const orders = data.map(order => {
-      const sellerInfo = order.seller?.seller_id
-        ? { name: order.seller.seller_id } // you can expand if needed
-        : null;
+        return {
+          orderId: order.id.slice(0,8),
+          status: order.status,
+          quantity: order.quantity,
+          total_amount: order.total_amount,
+          pickup_date: order.pickup_date,
+          delivered_date: order.delivered_date,
+          created_at: order.created_at,
+          seller_pickup_address: order.seller_pickup_address,
+          buyer_delivery_address: order.buyer_delivery_address,
+          product: order.product,
+          buyer: order.buyer ? { name: order.buyer.name, email: order.buyer.email } : null,
+          seller: sellerInfo
+        };
+      });
 
-      return {
-        orderId: order.id.slice(0,8),
-        status: order.status,
-        quantity: order.quantity,
-        total_amount: order.total_amount,
-        pickup_date: order.pickup_date,
-        delivered_date: order.delivered_date,
-        created_at: order.created_at,
-        seller_pickup_address: order.seller_pickup_address,
-        buyer_delivery_address: order.buyer_delivery_address,
-        product: order.product,
-        buyer: order.buyer ? { name: order.buyer.name, email: order.buyer.email } : null,
-        seller: sellerInfo
-      };
-    });
-
-    res.json({ success: true, orders });
-  } catch (err) {
-    console.error("[Admin /orders] Error:", err.message);
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-// =========================
-// PATCH /admin/orders/:orderId/status
-// Admin manually updates order status
-// =========================
-app.patch("/admin/orders/:orderId/status", async (req, res) => {
-  try {
-    const { orderId } = req.params;
-    const { status } = req.body;
-
-    const validStatuses = ['pending','picked_up','packed','shipped','out_for_delivery','delivered','cancelled'];
-    if (!validStatuses.includes(status)) {
-      return res.status(400).json({ success: false, error: "Invalid status" });
+      res.json({ success: true, orders });
+    } catch (err) {
+      console.error("[Staff /orders] Error:", err.message);
+      res.status(500).json({ success: false, error: err.message });
     }
+  }
+);
 
-    // 1️⃣ Find order by first 8 chars
-    const { data: orderData, error: fetchError } = await supabase
-      .from("physical_orders")
-      .select(`
-        id,
-        quantity,
-        total_amount,
-        pickup_date,
-        delivered_date,
-        status,
-        buyer_id,
-        seller_listing_id,
-        seller_pickup_address,
-        buyer_delivery_address,
-        created_at,
-        product:physical_products(name,image_url,description,price)
-      `)
-      .ilike("id", `${orderId}%`)
-      .maybeSingle();
+// ============================
+// PATCH /staff/orders/:orderId/mark
+// Staff marks an order status
+// support/manager/subadmin only
+// ============================
+app.patch(
+  "/staff/orders/:orderId/mark",
+  requireAuth,
+  requireAdminHierarchy(["support","manager","subadmin"]),
+  async (req, res) => {
+    try {
+      const { orderId } = req.params;
+      const { status } = req.body;
+      const validStatuses = ['pending','picked_up','packed','shipped','out_for_delivery','delivered','cancelled'];
+      if (!validStatuses.includes(status)) {
+        return res.status(400).json({ success: false, error: "Invalid status" });
+      }
 
-    if (fetchError) throw fetchError;
-    if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
-
-    // 2️⃣ Update status
-    const { data: updatedOrder, error: updateError } = await supabase.rpc(
-      'update_physical_order_status', 
-      { p_order_id: orderData.id, p_new_status: status }
-    );
-    if (updateError) throw updateError;
-
-    // 3️⃣ Fetch buyer info
-    const { data: buyerInfo } = await supabase
-      .from("users")
-      .select("name,email")
-      .eq("id", orderData.buyer_id)
-      .maybeSingle();
-
-    // 4️⃣ Fetch seller info if exists
-    let sellerInfo = null;
-    if (orderData.seller_listing_id) {
-      const { data: listingData } = await supabase
-        .from("user_sell_products")
-        .select("seller_id")
-        .eq("id", orderData.seller_listing_id)
+      // Find order
+      const { data: orderData, error: fetchError } = await supabase
+        .from("physical_orders")
+        .select("id")
+        .ilike("id", `${orderId}%`)
         .maybeSingle();
 
-      if (listingData?.seller_id) {
-        const { data: sellerData } = await supabase
-          .from("users")
-          .select("name,email")
-          .eq("id", listingData.seller_id)
-          .maybeSingle();
-        if (sellerData) sellerInfo = sellerData;
-      }
+      if (fetchError) throw fetchError;
+      if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
+
+      // Insert into order_status_marks
+      const { data: markData, error: markError } = await supabase
+        .from("order_status_marks")
+        .insert({
+          order_id: orderData.id,
+          marked_by: req.user.id,
+          role: req.user.highest_role,
+          marked_status: status
+        })
+        .select()
+        .single();
+
+      if (markError) throw markError;
+
+      res.json({ success: true, mark: markData });
+    } catch (err) {
+      console.error("[Staff PATCH /orders/:id/mark] Error:", err.message);
+      res.status(500).json({ success: false, error: err.message });
     }
-
-    res.json({
-      success: true,
-      order: {
-        orderId: updatedOrder.id.slice(0,8),
-        status: updatedOrder.status,
-        quantity: updatedOrder.quantity,
-        total_amount: updatedOrder.total_amount,
-        pickup_date: updatedOrder.pickup_date,
-        delivered_date: updatedOrder.delivered_date,
-        created_at: updatedOrder.created_at,
-        seller_pickup_address: updatedOrder.seller_pickup_address,
-        buyer_delivery_address: updatedOrder.buyer_delivery_address,
-        product: updatedOrder.product,
-        buyer: buyerInfo ? { name: buyerInfo.name, email: buyerInfo.email } : null,
-        seller: sellerInfo
-      }
-    });
-
-  } catch (err) {
-    console.error("[Admin PATCH /orders/:id] Error:", err.message);
-    res.status(500).json({ success: false, error: err.message });
   }
-});
+);
+
+// ============================
+// PATCH /admin/orders/:orderId/finalize
+// Admin finalizes the status
+// ============================
+app.patch(
+  "/admin/orders/:orderId/finalize",
+  requireAuth,
+  requireAdminHierarchy(["admin"]),
+  async (req, res) => {
+    try {
+      const { orderId } = req.params;
+      const { status } = req.body;
+      const validStatuses = ['pending','picked_up','packed','shipped','out_for_delivery','delivered','cancelled'];
+      if (!validStatuses.includes(status)) {
+        return res.status(400).json({ success: false, error: "Invalid status" });
+      }
+
+      // Find order
+      const { data: orderData, error: fetchError } = await supabase
+        .from("physical_orders")
+        .select("id")
+        .ilike("id", `${orderId}%`)
+        .maybeSingle();
+
+      if (fetchError) throw fetchError;
+      if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
+
+      // Call SQL function
+      const { data: updatedOrder, error: updateError } = await supabase.rpc(
+        "final_update_physical_order_status",
+        { p_order_id: orderData.id, p_new_status: status, p_admin_id: req.user.id }
+      );
+
+      if (updateError) throw updateError;
+
+      res.json({ success: true, order: updatedOrder });
+    } catch (err) {
+      console.error("[Admin PATCH /orders/:id/finalize] Error:", err.message);
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
+
+// ============================
+// GET /staff/orders/:orderId/marks
+// View all status marks for an order
+// ============================
+app.get(
+  "/staff/orders/:orderId/marks",
+  requireAuth,
+  requireAdminHierarchy(["support","manager","subadmin","admin"]),
+  async (req, res) => {
+    try {
+      const { orderId } = req.params;
+
+      const { data: marks, error } = await supabase
+        .from("order_status_marks")
+        .select(`
+          id,
+          marked_by:users(name,email),
+          role,
+          marked_status,
+          marked_at
+        `)
+        .eq("order_id", orderId)
+        .order("marked_at", { ascending: true });
+
+      if (error) throw error;
+
+      res.json({ success: true, marks });
+    } catch (err) {
+      console.error("[Staff GET /orders/:id/marks] Error:", err.message);
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
 
 // CANCEL RESALE LISTING
 app.post("/resell/cancel", requireAuth, async (req, res) => {
@@ -3006,207 +3047,205 @@ app.post("/upload-content", requireAuth, (req, res, next) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+// ============================
+// GET ALL CONTENT (latest first)
+// ADMIN / SUBADMIN
+// ============================
+app.get(
+  "/api/admin/content",
+  requireAuth,
+  requireAdminHierarchy(["admin","subadmin"]),
+  async (req, res) => {
+    try {
+      const { page = 1, limit = 50 } = req.query;
+      const offset = (page - 1) * limit;
 
-// -----------------------
-// Admin manage content (view, update, delete)
-// -----------------------
-app.post('/api/admin/content/manage', requireAdmin, (req, res, next) => {
-  uploadContentFields(req, res, (err) => {
-    if (err) {
-      if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({ success: false, error: 'File too large' });
-      }
-      return res.status(400).json({ success: false, error: err.message });
-    }
-    next();
-  });
-}, async (req, res) => {
-  try {
-    const { action, content_id, update_data } = req.body;
-    if (!action || !content_id)
-      return res.status(400).json({ success: false, error: "Missing action or content_id" });
-
-    const table = "contents";
-    const storageBucket = "content";
-
-    // =========================
-    // VIEW CONTENT
-    // =========================
-    if (action === "view") {
-      const { data: content, error } = await supabaseAdmin
-        .from(table)
+      const { data: contents, error } = await supabaseAdmin
+        .from("contents")
         .select("*")
-        .eq("id", content_id)
-        .maybeSingle();
+        .order("created_at", { ascending: false }) // latest first
+        .range(offset, offset + Number(limit) - 1);
 
       if (error) throw error;
-      if (!content)
-        return res.status(404).json({ success: false, error: "Content not found" });
 
-      // UUID-safe response
-      return res.json({ success: true, content: {
-        title: content.title,
-        description: content.description,
-        category: content.category,
-        content_url: content.content_url,
-        thumbnail_url: content.thumbnail_url,
-        file_type: content.file_type,
-        is_active: content.is_active,
-        total_watch_time: content.total_watch_time,
-        views_count: content.views_count,
-        estimated_revenue: content.estimated_revenue,
-        created_at: content.created_at
-      }});
+      res.json({ success: true, contents });
+    } catch (err) {
+      console.error("❌ Admin/Subadmin GET content error:", err);
+      res.status(500).json({ success: false, error: err.message });
     }
-
-    // =========================
-    // UPDATE CONTENT
-    // =========================
-    else if (action === "update") {
-      let updates = {};
-      if (update_data)
-        updates = typeof update_data === "string" ? JSON.parse(update_data) : update_data;
-
-      // Fetch content
-      const { data: existingContent, error: fetchError } = await supabaseAdmin
-        .from(table)
-        .select("*")
-        .eq("id", content_id)
-        .maybeSingle();
-      if (fetchError || !existingContent)
-        return res.status(404).json({ success: false, error: "Content not found" });
-
-      const isVideo = existingContent.file_type === "video";
-
-      // Remove protected fields
-      const protectedFields = ["file_path", "content_url", "main_content_url"];
-      protectedFields.forEach(f => delete updates[f]);
-
-      // BLOCK MAIN CONTENT UPDATE
-      if (req.files?.main_content?.length) {
-        return res.status(403).json({
-          success: false,
-          error: "Main content update is not allowed"
-        });
-      }
-
-      // THUMBNAIL UPDATE (VIDEO ONLY)
-      if (req.files?.thumbnail?.length) {
-        if (!isVideo) {
-          return res.status(403).json({
-            success: false,
-            error: "Thumbnail update is only allowed for video content"
-          });
-        }
-
-        const thumbFile = req.files.thumbnail[0];
-        const meta = await sharp(thumbFile.buffer).metadata();
-        const isReel = meta.height > meta.width;
-
-        const resizeConfig = isReel
-          ? { width: 1080, height: 1920 }
-          : { width: 1280, height: 720 };
-
-        const resizedThumb = await sharp(thumbFile.buffer)
-          .resize(resizeConfig.width, resizeConfig.height, { fit: "cover" })
-          .jpeg({ quality: 80 })
-          .toBuffer();
-
-        if (resizedThumb.length > 300 * 1024) {
-          return res.status(400).json({
-            success: false,
-            error: "Thumbnail exceeds 300 KB"
-          });
-        }
-
-        const thumbPath = `video_thumb_${content_id}_${Date.now()}.jpg`;
-        await supabaseAdmin.storage.from(storageBucket).upload(thumbPath, resizedThumb, {
-          upsert: true,
-          contentType: "image/jpeg"
-        });
-
-        const { data: publicData } = supabaseAdmin.storage.from(storageBucket).getPublicUrl(thumbPath);
-        updates.thumbnail_url = publicData.publicUrl;
-
-        // Delete old thumbnail
-        if (existingContent.thumbnail_url) {
-          const oldPath = existingContent.thumbnail_url.split("/storage/v1/object/public/content/")[1];
-          if (oldPath) await supabaseAdmin.storage.from(storageBucket).remove([oldPath]);
-        }
-      }
-
-      if (!Object.keys(updates).length) {
-        return res.status(400).json({
-          success: false,
-          error: "No valid update data provided"
-        });
-      }
-
-      const { data: updatedContent, error: updateError } = await supabaseAdmin
-        .from(table)
-        .update(updates)
-        .eq("id", content_id)
-        .select()
-        .single();
-      if (updateError) throw updateError;
-
-      return res.json({
-        success: true,
-        message: "Content updated successfully",
-        updated_fields: Object.keys(updates),
-        content: {
-          title: updatedContent.title,
-          description: updatedContent.description,
-          category: updatedContent.category,
-          content_url: updatedContent.content_url,
-          thumbnail_url: updatedContent.thumbnail_url,
-          file_type: updatedContent.file_type,
-          is_active: updatedContent.is_active,
-          total_watch_time: updatedContent.total_watch_time,
-          views_count: updatedContent.views_count,
-          estimated_revenue: updatedContent.estimated_revenue,
-          created_at: updatedContent.created_at
-        }
-      });
-    }
-
-    // =========================
-    // DELETE CONTENT
-    // =========================
-    else if (action === "delete") {
-      const { data: content, error } = await supabaseAdmin
-        .from(table)
-        .select("*")
-        .eq("id", content_id)
-        .maybeSingle();
-      if (error) throw error;
-      if (!content) return res.status(404).json({ success: false, error: "Content not found" });
-
-      // Delete files from storage
-      ["thumbnail_url", "main_content_url"].forEach(async key => {
-        if (content[key]) {
-          const path = content[key].split("/storage/v1/object/public/content/")[1];
-          if (path) await supabaseAdmin.storage.from(storageBucket).remove([path]);
-        }
-      });
-
-      // Delete DB record
-      const { error: delError } = await supabaseAdmin
-        .from(table)
-        .delete()
-        .eq("id", content_id);
-      if (delError) throw delError;
-
-      return res.json({ success: true, message: "Content deleted successfully" });
-    }
-
-    else return res.status(400).json({ success: false, error: "Invalid action" });
-
-  } catch (err) {
-    console.error("❌ Admin manage content error:", err);
-    res.status(500).json({ success: false, error: err.message });
   }
-});
+);
+
+// ============================
+// ADMIN / SUBADMIN: Manage Content
+// View, Update, Delete
+// ============================
+app.post(
+  "/api/admin/content/manage",
+  requireAuth,
+  requireAdminHierarchy(["admin","subadmin"]), // only admin + subadmin
+  (req, res, next) => {
+    uploadContentFields(req, res, (err) => {
+      if (err) {
+        if (err.code === "LIMIT_FILE_SIZE") {
+          return res.status(400).json({ success: false, error: "File too large" });
+        }
+        return res.status(400).json({ success: false, error: err.message });
+      }
+      next();
+    });
+  },
+  async (req, res) => {
+    try {
+      const { action, content_id, update_data } = req.body;
+      if (!action || !content_id) {
+        return res.status(400).json({ success: false, error: "Missing action or content_id" });
+      }
+
+      const table = "contents";
+      const storageBucket = "content";
+
+      // =========================
+      // VIEW CONTENT
+      // =========================
+      if (action === "view") {
+        const { data: content, error } = await supabaseAdmin
+          .from(table)
+          .select("*")
+          .eq("id", content_id)
+          .maybeSingle();
+
+        if (error) throw error;
+        if (!content) return res.status(404).json({ success: false, error: "Content not found" });
+
+        return res.json({ success: true, content });
+      }
+
+      // =========================
+      // UPDATE CONTENT
+      // =========================
+      else if (action === "update") {
+        let updates = update_data;
+        if (typeof update_data === "string") updates = JSON.parse(update_data);
+
+        const { data: existingContent, error: fetchError } = await supabaseAdmin
+          .from(table)
+          .select("*")
+          .eq("id", content_id)
+          .maybeSingle();
+
+        if (fetchError || !existingContent)
+          return res.status(404).json({ success: false, error: "Content not found" });
+
+        const isVideo = existingContent.file_type === "video";
+
+        // Remove protected fields
+        ["file_path", "content_url", "main_content_url"].forEach(f => delete updates[f]);
+
+        // BLOCK MAIN CONTENT UPDATE
+        if (req.files?.main_content?.length) {
+          return res.status(403).json({ success: false, error: "Main content update is not allowed" });
+        }
+
+        // THUMBNAIL UPDATE (VIDEO ONLY)
+        if (req.files?.thumbnail?.length) {
+          if (!isVideo) {
+            return res.status(403).json({ success: false, error: "Thumbnail update only allowed for video" });
+          }
+
+          const thumbFile = req.files.thumbnail[0];
+          const meta = await sharp(thumbFile.buffer).metadata();
+          const isReel = meta.height > meta.width;
+
+          const resizeConfig = isReel
+            ? { width: 1080, height: 1920 }
+            : { width: 1280, height: 720 };
+
+          const resizedThumb = await sharp(thumbFile.buffer)
+            .resize(resizeConfig.width, resizeConfig.height, { fit: "cover" })
+            .jpeg({ quality: 80 })
+            .toBuffer();
+
+          if (resizedThumb.length > 300 * 1024) {
+            return res.status(400).json({ success: false, error: "Thumbnail exceeds 300 KB" });
+          }
+
+          const thumbPath = `video_thumb_${content_id}_${Date.now()}.jpg`;
+          await supabaseAdmin.storage.from(storageBucket).upload(thumbPath, resizedThumb, {
+            upsert: true,
+            contentType: "image/jpeg"
+          });
+
+          const { data: publicData } = supabaseAdmin.storage.from(storageBucket).getPublicUrl(thumbPath);
+          updates.thumbnail_url = publicData.publicUrl;
+
+          // Remove old thumbnail
+          if (existingContent.thumbnail_url) {
+            const oldPath = existingContent.thumbnail_url.split("/storage/v1/object/public/content/")[1];
+            if (oldPath) await supabaseAdmin.storage.from(storageBucket).remove([oldPath]);
+          }
+        }
+
+        if (!Object.keys(updates).length) {
+          return res.status(400).json({ success: false, error: "No valid update data provided" });
+        }
+
+        const { data: updatedContent, error: updateError } = await supabaseAdmin
+          .from(table)
+          .update(updates)
+          .eq("id", content_id)
+          .select()
+          .single();
+
+        if (updateError) throw updateError;
+
+        return res.json({
+          success: true,
+          message: "Content updated successfully",
+          updated_fields: Object.keys(updates),
+          content: updatedContent
+        });
+      }
+
+      // =========================
+      // DELETE CONTENT
+      // =========================
+      else if (action === "delete") {
+        const { data: content, error } = await supabaseAdmin
+          .from(table)
+          .select("*")
+          .eq("id", content_id)
+          .maybeSingle();
+
+        if (error) throw error;
+        if (!content) return res.status(404).json({ success: false, error: "Content not found" });
+
+        // Delete files
+        ["thumbnail_url", "main_content_url"].forEach(async key => {
+          if (content[key]) {
+            const path = content[key].split("/storage/v1/object/public/content/")[1];
+            if (path) await supabaseAdmin.storage.from(storageBucket).remove([path]);
+          }
+        });
+
+        // Delete DB record
+        const { error: delError } = await supabaseAdmin
+          .from(table)
+          .delete()
+          .eq("id", content_id);
+        if (delError) throw delError;
+
+        return res.json({ success: true, message: "Content deleted successfully" });
+      }
+
+      else return res.status(400).json({ success: false, error: "Invalid action" });
+    } catch (err) {
+      console.error("❌ Admin/Subadmin content manage error:", err);
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
+
 
 // -----------------------
 // Edit content (UUID-safe) - Fully form-data
@@ -4640,9 +4679,13 @@ app.get("/content/:content_id", async (req, res) => {
   }
 });
 
+// ============================
+// Admin Only: Payouts & Audit Management
+// ============================
+
 // GET /admin/payouts
 // Params: ?status=initiated|processed|failed&page=1&limit=50
-app.get("/admin/payouts", requireAdmin, async (req, res) => {
+app.get("/admin/payouts", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const { status, page = 1, limit = 50 } = req.query;
     const offset = (page - 1) * limit;
@@ -4653,26 +4696,24 @@ app.get("/admin/payouts", requireAdmin, async (req, res) => {
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
-    if (status) {
-      query = query.eq("status", status);
-    }
+    if (status) query = query.eq("status", status);
 
     const { data, error } = await query;
-
     if (error) throw error;
 
     // Log admin action
-    await logAdminAction("admin", "view_payouts", { status, page: Number(page), limit: Number(limit) });
+    await logAdminAction(req.user.id, "view_payouts", { status, page: Number(page), limit: Number(limit) });
 
     res.json({ success: true, payouts: data });
   } catch (err) {
+    console.error("[Admin GET /payouts] Error:", err.message);
     res.status(400).json({ success: false, error: err.message });
   }
 });
 
 // GET /admin/audit
 // Params: ?page=1&limit=50
-app.get("/admin/audit", requireAdmin, async (req, res) => {
+app.get("/admin/audit", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const { page = 1, limit = 50 } = req.query;
     const offset = (page - 1) * limit;
@@ -4686,10 +4727,11 @@ app.get("/admin/audit", requireAdmin, async (req, res) => {
     if (error) throw error;
 
     // Log admin action
-    await logAdminAction("admin", "view_audit", { page: Number(page), limit: Number(limit) });
+    await logAdminAction(req.user.id, "view_audit", { page: Number(page), limit: Number(limit) });
 
     res.json({ success: true, logs: data });
   } catch (err) {
+    console.error("[Admin GET /audit] Error:", err.message);
     res.status(400).json({ success: false, error: err.message });
   }
 });
@@ -4697,7 +4739,7 @@ app.get("/admin/audit", requireAdmin, async (req, res) => {
 // POST /admin/retry-payout
 // Retry a failed payout manually
 // Body: { payout_id: "<uuid>" }
-app.post("/admin/retry-payout", requireAdmin, async (req, res) => {
+app.post("/admin/retry-payout", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const { payout_id } = req.body;
     if (!payout_id) return res.status(400).json({ success: false, error: "payout_id is required" });
@@ -4736,7 +4778,7 @@ app.post("/admin/retry-payout", requireAdmin, async (req, res) => {
     const payoutRequest = {
       account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
       fund_account,
-      amount: parseFloat(payout.amount) * 100,
+      amount: parseFloat(payout.amount) * 100, // paise
       currency: "INR",
       mode: kyc.payout_mode,
       purpose: "payout",
@@ -4747,20 +4789,22 @@ app.post("/admin/retry-payout", requireAdmin, async (req, res) => {
 
     const newPayout = await razorpay.payouts.create(payoutRequest);
 
-    // Update payout with new Razorpay ID and set status to 'initiated'
+    // Update payout with new Razorpay ID and status
     await supabase
       .from("seller_payouts")
       .update({ razorpay_transfer_id: newPayout.id, status: "initiated" })
       .eq("id", payout.id);
 
     // Log admin action
-    await logAdminAction("admin", "retry_payout", { payout_id: payout.id, new_razorpay_id: newPayout.id });
+    await logAdminAction(req.user.id, "retry_payout", { payout_id: payout.id, new_razorpay_id: newPayout.id });
 
     res.json({ success: true, message: "Payout retried", razorpay_transfer_id: newPayout.id });
   } catch (err) {
+    console.error("[Admin POST /retry-payout] Error:", err.message);
     res.status(400).json({ success: false, error: err.message });
   }
 });
+
 // =======================
 // SET / UPDATE USER PAYOUT INFO
 // =======================
