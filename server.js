@@ -1770,7 +1770,7 @@ app.post('/api/admin/product/add', requireAuth, requireAdminHierarchy(['admin'])
 // ADMIN PRODUCT MANAGE
 // ------------------------
 app.post('/api/admin/product/manage', requireAuth, requireAdminHierarchy(['admin']),async (req, res, next) => {
-  try {
+  
   // Choose correct multer based on product type
   const productType = req.body.product_type;
   if (!productType) return res.status(400).json({ success: false, error: "Missing product_type" });
