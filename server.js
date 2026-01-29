@@ -1017,6 +1017,70 @@ app.post(
     }
   }
 );
+// DELETE /users/profile-image
+app.delete(
+  "/users/profile-image",
+  requireAuth, // attaches req.user.id
+  async (req, res) => {
+    try {
+      const userId = req.user.id;
+      const bucket = "profile";
+
+      // 1️⃣ Get current profile image
+      const { data: userRow, error: fetchError } = await supabaseAdmin
+        .from("users")
+        .select("profile_image_url")
+        .eq("id", userId)
+        .single();
+
+      if (fetchError) throw fetchError;
+
+      if (!userRow?.profile_image_url) {
+        return res.status(400).json({
+          success: false,
+          error: "No profile image to delete"
+        });
+      }
+
+      // 2️⃣ Extract file path from URL
+      const imagePath = extractFilePath(
+        userRow.profile_image_url,
+        bucket
+      );
+
+      // 3️⃣ Delete image from storage
+      if (imagePath) {
+        const { error: deleteError } = await supabaseAdmin
+          .storage
+          .from(bucket)
+          .remove([imagePath]);
+
+        if (deleteError) throw deleteError;
+      }
+
+      // 4️⃣ Update DB (remove image URL)
+      const { error: updateError } = await supabaseAdmin
+        .from("users")
+        .update({ profile_image_url: null })
+        .eq("id", userId);
+
+      if (updateError) throw updateError;
+
+      // 5️⃣ Respond
+      res.json({
+        success: true,
+        message: "Profile image deleted successfully"
+      });
+
+    } catch (err) {
+      console.error("Profile delete error:", err.stack || err);
+      res.status(500).json({
+        success: false,
+        error: err.message || "Internal server error"
+      });
+    }
+  }
+);
 
 // Forgot / Reset Password
 app.post("/forgot-password", async (req, res) => {
