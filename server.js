@@ -1363,7 +1363,8 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 app.get('/api/admin/kyc/pending', requireAuth,
   requireAdminHierarchy(['admin']), async (req, res) => {
   try {
-    const searchEmail = (req.query.email as string)?.trim().toLowerCase() || "";
+    // Convert email to string safely in plain JS
+    const searchEmail = (req.query.email || "").toString().trim().toLowerCase();
 
     // Fetch pending KYCs
     let query = supabaseAdmin
