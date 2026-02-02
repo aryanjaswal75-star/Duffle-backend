@@ -2230,6 +2230,47 @@ app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin","su
     res.status(500).json({ success: false, error: "Failed to send admin message" });
   }
 });
+// Cancel Complaint
+app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    // Get complaint first
+    const { data: complaint, error: fetchError } = await supabase
+      .from("complaints")
+      .select("id, user_id, status")
+      .eq("id", id)
+      .single();
+
+    if (fetchError) throw fetchError;
+    if (!complaint) return res.status(404).json({ success: false, error: "Complaint not found" });
+
+    // Only the user who created it can cancel
+    if (complaint.user_id !== req.user.id) {
+      return res.status(403).json({ success: false, error: "You cannot cancel this complaint" });
+    }
+
+    // Only pending or in_review complaints can be canceled
+    if (!["pending", "in_review"].includes(complaint.status)) {
+      return res.status(400).json({ success: false, error: "Only pending or in_review complaints can be canceled" });
+    }
+
+    // Delete the complaint
+    const { error: deleteError } = await supabase
+      .from("complaints")
+      .delete()
+      .eq("id", id);
+
+    if (deleteError) throw deleteError;
+
+    res.json({ success: true, message: "Complaint canceled successfully" });
+
+  } catch (err) {
+    console.error("Cancel complaint:", err.message);
+    res.status(500).json({ success: false, error: "Failed to cancel complaint" });
+  }
+});
+
 // Run cleanup every day at midnight
 const CLEANUP_INTERVAL = 24 * 60 * 60 * 1000; // 24 hours
 
