@@ -2230,6 +2230,37 @@ app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin","su
     res.status(500).json({ success: false, error: "Failed to send admin message" });
   }
 });
+// Run cleanup every day at midnight
+const CLEANUP_INTERVAL = 24 * 60 * 60 * 1000; // 24 hours
+
+setInterval(async () => {
+  try {
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+    // Delete complaint messages first
+    await supabase
+      .from("complaint_messages")
+      .delete()
+      .in("complaint_id", supabase
+        .from("complaints")
+        .select("id")
+        .eq("status", "resolved")
+        .lte("updated_at", sevenDaysAgo)
+      );
+
+    // Delete complaints marked resolved > 7 days ago
+    const { error } = await supabase
+      .from("complaints")
+      .delete()
+      .eq("status", "resolved")
+      .lte("updated_at", sevenDaysAgo);
+
+    if (error) throw error;
+    console.log("[Cleanup] Old resolved complaints deleted successfully");
+  } catch (err) {
+    console.error("[Cleanup] Failed to delete old complaints:", err.message);
+  }
+}, CLEANUP_INTERVAL);
 
 // ------------------------
 // Admin route: Add product (digital or physical) with multiple images (max 10)
