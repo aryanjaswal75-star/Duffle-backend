@@ -1672,6 +1672,43 @@ app.get(
   }
 );
 
+app.get("/admin/users", requireAuth, requireAdminHierarchy(['admin','subadmin','manager','support']), async (req, res) => {
+  try {
+    const { email, name } = req.query;
+    const highest_role = req.user.highest_role;
+    const requesterId = req.user.id;
+
+    // Support sees no one
+    if (highest_role === 'support') {
+      return res.json({ success: true, users: [] });
+    }
+
+    // Fetch all users with optional filters
+    let query = supabase.from('users').select('id, email, name, roles, created_at');
+
+    if (email) query = query.ilike('email', `%${email}%`);
+    if (name) query = query.ilike('name', `%${name}%`);
+
+    const { data: users, error } = await query;
+    if (error) throw new Error(error.message);
+
+    // Filter by hierarchy & exclude requester
+    const filteredUsers = users.filter(user => {
+      if (user.id === requesterId) return false; // skip self
+
+      const userRoles = user.roles && user.roles.length ? user.roles : ['normal'];
+      const targetHighestRole = getHighestRole(userRoles);
+
+      // Use your canManageRole logic for view
+      return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetHighestRole];
+    });
+
+    res.json({ success: true, users: filteredUsers });
+  } catch (err) {
+    console.error("❌ /admin/users error:", err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // ---------------------------
 // PROMOTE USER
