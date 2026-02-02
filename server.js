@@ -60,6 +60,23 @@ const kycResubmitLimiter = rateLimit({
 const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
 // Trust proxy for correct client IP
 app.set('trust proxy', 1)
+
+// In-memory store for chat sessions
+// Structure: { [userKey]: lastActiveTimestamp }
+const chatSessions = {};
+
+// Session timeout (5 minutes)
+const SESSION_TIMEOUT = 5 * 60 * 1000; // 5 minutes in ms
+// Helper to clean expired sessions every minute
+setInterval(() => {
+  const now = Date.now();
+  for (const key in chatSessions) {
+    if (now - chatSessions[key] > SESSION_TIMEOUT) {
+      delete chatSessions[key];
+      console.log(`[Chat] Session expired for userKey: ${key}`);
+    }
+  }
+}, 60 * 1000); // every minute
 /* =======================
    SUPABASE SETUP
 ======================= */
@@ -1729,6 +1746,490 @@ app.post("/admin/demote", requireAuth, requireAdminHierarchy(['admin','subadmin'
     res.status(400).json({ success: false, error: err.message });
   }
 });
+// Get user's purchases
+app.get("/api/user/purchases", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("purchases")
+      .select("id, name, total_amount, created_at")
+      .eq("user_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("User purchases:", err.message);
+    res.status(500).json({ success: false, error: "Failed to load purchases" });
+  }
+});
+
+// Get user's physical orders
+app.get("/api/user/physical-orders", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("physical_orders")
+      .select("id, name, status, created_at")
+      .eq("user_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("User physical orders:", err.message);
+    res.status(500).json({ success: false, error: "Failed to load physical orders" });
+  }
+});
+
+// Get user's products
+app.get("/api/user/products", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("products")
+      .select("id, name, type, created_at")
+      .eq("user_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("User products:", err.message);
+    res.status(500).json({ success: false, error: "Failed to load products" });
+  }
+});
+
+// Get user's transactions
+app.get("/api/user/transactions", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select("id, type, amount, currency, status, created_at")
+      .eq("user_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error("User transactions:", err.message);
+    res.status(500).json({ success: false, error: "Failed to load transactions" });
+  }
+});
+// =======================
+// Chat API
+// =======================
+app.post("/api/chat", (req, res) => {
+  const raw = (req.body.message || "").trim();
+  const msg = raw.toLowerCase();
+
+  // Identify user (use userId if logged in, else IP)
+  const userKey = req.body.userId || req.ip;
+
+  const now = Date.now();
+
+  // Initialize or update session
+  if (!chatSessions[userKey] || now - chatSessions[userKey].lastActive > CHAT_TIMEOUT) {
+    chatSessions[userKey] = { lastActive: now };
+  } else {
+    chatSessions[userKey].lastActive = now;
+  }
+
+  // Detect Hindi automatically
+  const isHindi = /[अ-ह]/.test(raw);
+
+  let reply = "";
+  let action = null;
+
+  // =====================
+  // GREETING
+  // =====================
+  if (["hi","hello","hey","namaste"].some(w => msg.includes(w))) {
+    reply = isHindi
+      ? "नमस्ते 👋 मैं आपकी कैसे मदद कर सकता हूँ?"
+      : "Hello 👋 How can I help you?";
+  }
+
+  // =====================
+  // SIGNUP
+  // =====================
+  else if (msg.includes("signup") || msg.includes("register") || msg.includes("account")) {
+    reply = isHindi
+      ? `खाता बनाने के लिए:
+• साइन अप करें
+• ईमेल और पासवर्ड डालें
+• ईमेल वेरिफाई करें`
+      : `To create an account:
+• Click on Sign Up
+• Enter your email and password
+• Verify your email`;
+  }
+
+  // =====================
+  // LOGIN
+  // =====================
+  else if (msg.includes("login") || msg.includes("sign in")) {
+    reply = isHindi
+      ? `लॉगिन करने के लिए:
+• ईमेल और पासवर्ड डालें`
+      : `To login:
+• Enter your registered email and password`;
+  }
+
+  // =====================
+  // BUY / PRODUCT
+  // =====================
+  else if (msg.includes("buy") || msg.includes("product") || msg.includes("purchase")) {
+    reply = isHindi
+      ? `हम डिजिटल और फिजिकल दोनों प्रोडक्ट बेचते हैं।
+डिजिटल प्रोडक्ट तुरंत मिलते हैं।
+अगर आप प्रोडक्ट खरीदना चाहते हैं तो प्रोडक्ट सेक्शन में जाएँ।`
+      : `We provide both Digital and Physical products.
+Digital products are delivered instantly.
+To buy products, go to the Product section.`;
+  }
+
+  // =====================
+  // SELL / RESELL
+  // =====================
+  else if (msg.includes("sell") || msg.includes("resell") || msg.includes("list")) {
+    reply = isHindi
+      ? `प्रोडक्ट बेचने के लिए:
+• पहले प्रोडक्ट खरीदें
+• फिर उसे लिस्ट करें
+• बेचकर मुनाफा कमाएं`
+      : `To sell or resell a product:
+• First purchase a product
+• Then list it for sale
+• Earn profit by selling`;
+  }
+
+  // =====================
+  // BUSINESS / EARN
+  // =====================
+  else if (msg.includes("business") || msg.includes("earn") || msg.includes("profit")) {
+    reply = isHindi
+      ? `बिज़नेस करने का तरीका:
+1️⃣ प्रोडक्ट खरीदें
+2️⃣ लिस्ट करें
+3️⃣ बेचें
+4️⃣ मुनाफा कमाएं`
+      : `To run a business:
+1️⃣ Buy products
+2️⃣ List them
+3️⃣ Sell
+4️⃣ Earn profit`;
+  }
+
+  // =====================
+  // PAYMENT
+  // =====================
+  else if (msg.includes("payment") || msg.includes("transaction") || msg.includes("failed")) {
+    reply = isHindi
+      ? `अगर पैसा कट गया और फेल हुआ:
+24 घंटे में रिफंड हो जाएगा।`
+      : `If payment failed:
+Any deducted amount will be refunded within 24 hours.`;
+  }
+
+  // =====================
+  // DELIVERY
+  // =====================
+  else if (msg.includes("delivery") || msg.includes("delay") || msg.includes("not received")) {
+    reply = isHindi
+      ? `कुछ प्रोडक्ट विदेश से आते हैं इसलिए देर हो सकती है।`
+      : `Some products are shipped from other countries, so delivery may take time.`;
+  }
+
+  // =====================
+  // PASSWORD RESET
+  // =====================
+  else if (msg.includes("password") || msg.includes("reset")) {
+    reply = isHindi
+      ? `पासवर्ड रीसेट करने के लिए:
+प्रोफाइल → पासवर्ड रीसेट`
+      : `To reset your password:
+Go to Profile → Reset Password`;
+  }
+
+  // =====================
+  // UPDATE PROFILE
+  // =====================
+  else if (msg.includes("update profile") || msg.includes("edit profile") || msg.includes("profile info")) {
+    reply = isHindi
+      ? `प्रोफाइल अपडेट करने के लिए:
+• प्रोफाइल सेक्शन में जाएँ
+• नाम, ईमेल या तस्वीर बदलें`
+      : `To update your profile:
+• Go to Profile section
+• Update your name, email, or picture`;
+  }
+
+  // =====================
+  // CONTENT UPLOAD
+  // =====================
+  else if (msg.includes("upload content") || msg.includes("add content") || msg.includes("post content")) {
+    reply = isHindi
+      ? `कंटेंट अपलोड करने के लिए:
+• कंटेंट सेक्शन में जाएँ
+• इमेज या वीडियो अपलोड करें`
+      : `To upload content:
+• Go to the Content section
+• Upload your image or video`;
+    action = "UPLOAD_CONTENT";
+  }
+
+  // =====================
+  // SUPPORT
+  // =====================
+  else if (msg.includes("support") || msg.includes("complaint") || msg.includes("issue")) {
+    reply = isHindi
+      ? "आप सपोर्ट टीम को शिकायत भेज सकते हैं।"
+      : "Please click below to send your complaint.";
+    action = "CREATE_COMPLAINT";
+  }
+
+  // =====================
+  // SMART FALLBACK
+  // =====================
+  else {
+    if (msg.includes("money") || msg.includes("price") || msg.includes("cost")) {
+      reply = isHindi
+        ? "प्रोडक्ट की कीमत देखने के लिए प्रोडक्ट सेक्शन खोलें।"
+        : "You can check product prices in the product section.";
+    }
+    else if (msg.includes("order")) {
+      reply = isHindi
+        ? "आप अपने ऑर्डर की जानकारी ऑर्डर सेक्शन में देख सकते हैं।"
+        : "You can check your order details in the orders section.";
+    }
+    else if (msg.includes("id") || msg.includes("user")) {
+      reply = isHindi
+        ? "अकाउंट से जुड़ी जानकारी के लिए साइनअप या लॉगिन करें।"
+        : "For account related queries, please signup or login.";
+    }
+    else {
+      reply = isHindi
+        ? "आप प्रोडक्ट खरीदकर उसे लिस्ट कर सकते हैं और बेचकर मुनाफा कमा सकते हैं।"
+        : "You can buy products, list them for sale and earn profit.";
+    }
+  }
+
+  res.json({ reply, action });
+});
+// Get user's purchases
+app.get("/api/complaints/options/purchases", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("purchases")
+      .select("id, name, amount, status")
+      .eq("user_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to fetch purchases" });
+  }
+});
+
+// Get user's physical orders
+app.get("/api/complaints/options/physical_orders", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("physical_orders")
+      .select("id, product_name, status")
+      .eq("user_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to fetch physical orders" });
+  }
+});
+
+// Get user's sold products
+app.get("/api/complaints/options/sell_products", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("user_sell_products")
+      .select("id, product_type, digital_product_id, physical_product_id, sell_price, status")
+      .eq("seller_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to fetch sell products" });
+  }
+});
+
+// Get user's transactions
+app.get("/api/complaints/options/transactions", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select("id, type, amount, status, created_at")
+      .eq("user_id", req.user.id)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to fetch transactions" });
+  }
+});
+app.post("/api/complaints", requireAuth, async (req, res) => {
+  try {
+    const {
+      message,
+      user_sell_product_id,
+      purchase_id,
+      physical_order_id,
+      product_id,
+      transaction_id
+    } = req.body;
+
+    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
+
+    const { data, error } = await supabase
+      .from("complaints")
+      .insert([{
+        user_id: req.user.id,
+        message,
+        user_sell_product_id: user_sell_product_id || null,
+        purchase_id: purchase_id || null,
+        physical_order_id: physical_order_id || null,
+        product_id: product_id || null,
+        transaction_id: transaction_id || null
+      }])
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Complaint submitted", data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to submit complaint" });
+  }
+});
+
+app.get("/api/complaints/my", requireAuth, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("complaints")
+      .select(`
+        id, message, status, created_at,
+        complaint_messages(id, sender_id, message, created_at)
+      `)
+      .eq("user_id", req.user.id)
+      .in("status", ["pending", "in_review"])
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    if (error) throw error;
+
+    res.json({ success: true, data: data[0] || null });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to fetch complaint" });
+  }
+});
+app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
+  try {
+    const { id: complaintId } = req.params;
+    const { message } = req.body;
+
+    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
+
+    const { data, error } = await supabase
+      .from("complaint_messages")
+      .insert([{
+        complaint_id: complaintId,
+        sender_id: req.user.id,
+        message
+      }])
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Message sent", data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to send message" });
+  }
+});
+// Fetch all complaints
+app.get("/api/complaints/all", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("complaints")
+      .select(`
+        *,
+        users(email, full_name),
+        complaint_messages(id, sender_id, message, created_at)
+      `)
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    res.json({ success: true, data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to fetch complaints" });
+  }
+});
+
+// Update complaint status
+app.patch("/api/complaints/:id/status", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+
+    if (!["pending","in_review","resolved","rejected"].includes(status)) {
+      return res.status(400).json({ success: false, error: "Invalid status" });
+    }
+
+    const { error } = await supabase
+      .from("complaints")
+      .update({ status })
+      .eq("id", id);
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Complaint status updated" });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to update status" });
+  }
+});
+
+// Admin can send message to complaint
+app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { message } = req.body;
+
+    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
+
+    const { data, error } = await supabase
+      .from("complaint_messages")
+      .insert([{ complaint_id: id, sender_id: req.user.id, message }])
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Admin message sent", data });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).json({ success: false, error: "Failed to send admin message" });
+  }
+});
 
 // ------------------------
 // Admin route: Add product (digital or physical) with multiple images (max 10)
@@ -1967,6 +2468,48 @@ app.post('/api/admin/product/manage', requireAuth, requireAdminHierarchy(['admin
     res.status(500).json({ success: false, error: err.message });
   }
 });
+// POST /api/admin/purchase-products
+app.post(
+  "/api/admin/purchase-products",
+  requireAdminHierarchy(["admin"]), // Only allow highest role admin
+  async (req, res) => {
+    try {
+      const { total_amount, product_type } = req.body;
+
+      if (!total_amount || !product_type) {
+        return res.status(400).json({ success: false, error: "Missing parameters" });
+      }
+
+      if (!["digital", "physical"].includes(product_type)) {
+        return res.status(400).json({ success: false, error: "Invalid product type" });
+      }
+
+      // Call Postgres function
+      const { data, error } = await supabaseAdmin.rpc(
+        "admin_purchase_user_listed_products",
+        {
+          p_total_amount: total_amount,
+          p_product_type: product_type
+        }
+      );
+
+      if (error) {
+        console.error("Purchase error:", error);
+        return res.status(500).json({ success: false, error: error.message });
+      }
+
+      res.json({
+        success: true,
+        message: `Admin purchase executed for type ${product_type}`,
+        remaining_amount: data?.v_amount_left ?? 0
+      });
+
+    } catch (err) {
+      console.error("Server error:", err.message);
+      res.status(500).json({ success: false, error: "Server error" });
+    }
+  }
+);
 
 // GET /api/products/physical
 app.get('/api/products/physical', async (req, res) => {
