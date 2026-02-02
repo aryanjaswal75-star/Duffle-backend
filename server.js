@@ -1360,14 +1360,24 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
-app.get('/api/admin/kyc/pending',requireAuth,
+app.get('/api/admin/kyc/pending', requireAuth,
   requireAdminHierarchy(['admin']), async (req, res) => {
   try {
+    const searchEmail = (req.query.email as string)?.trim().toLowerCase() || "";
+
     // Fetch pending KYCs
-    const { data, error } = await supabaseAdmin
+    let query = supabaseAdmin
       .from('user_kyc')
-      .select('user_id, full_name, dob, pan_url, aadhaar_url, submitted_at')
-      .eq('status', 'pending');
+      .select('user_id, full_name, dob, pan_url, aadhaar_url, submitted_at, users(email)')
+      .eq('status', 'pending')
+      .order('submitted_at', { ascending: false });
+
+    // If search query provided, filter by email
+    if (searchEmail) {
+      query = query.ilike('users.email', `%${searchEmail}%`);
+    }
+
+    const { data, error } = await query;
 
     if (error) throw error;
 
@@ -1380,6 +1390,7 @@ app.get('/api/admin/kyc/pending',requireAuth,
     res.status(500).json({ success: false, error: 'Unable to fetch pending KYCs' });
   }
 });
+
 /* =======================
    REVIEW KYC (ADMIN)
 ======================= */
@@ -3964,143 +3975,7 @@ app.post(
 );
 
 
-// -----------------------
-// Edit content (UUID-safe) - Fully form-data
-// -----------------------
-app.put("/edit-content/:content_id", requireAuth, upload.single("file"), async (req, res) => {
-  try {
-    const { content_id } = req.params;
-    const user_id = req.user.id;
-    const { title, description, category, thumbnail_provided } = req.body;
 
-    // Fetch content
-    const { data: contentData, error: fetchError } = await supabaseAdmin
-      .from("content")
-      .select("*")
-      .eq("id", content_id)
-      .single();
-    if (fetchError || !contentData) throw new Error("Content not found");
-    if (contentData.creator_id !== user_id) throw new Error("Unauthorized");
-
-    let newThumbnailUrl = contentData.thumbnail_url;
-
-    if (contentData.file_type === "video" && req.file) {
-      // Use ffmpeg directly from buffer
-      const videoBuffer = req.file.buffer;
-
-      // Extract video metadata (duration, width, height)
-      const metadata = await new Promise((resolve, reject) => {
-        const proc = ffmpeg()
-          .input(Buffer.from(videoBuffer))
-          .inputFormat('mp4') // adjust if your videos are different format
-          .ffprobe((err, data) => err ? reject(err) : resolve(data));
-      });
-
-      const { height, width, duration } = metadata.streams[0];
-      const display_type = height > width ? "reel" : "long";
-      const middleTime = duration / 2;
-
-      // Generate screenshot directly from buffer
-      const screenshotBuffer = await new Promise((resolve, reject) => {
-        const chunks = [];
-        ffmpeg(Buffer.from(videoBuffer))
-          .inputFormat('mp4')
-          .screenshots({
-            timestamps: [middleTime],
-            size: display_type === "reel" ? '1080x1920' : '1280x720',
-            filename: 'screenshot.jpg'
-          })
-          .on('end', () => {
-            // Read screenshot from output
-            // Note: We can also pipe screenshot to buffer if needed
-            const screenshotPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
-            sharp(screenshotPath)
-              .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: 'cover' })
-              .jpeg({ quality: 80 })
-              .toBuffer()
-              .then(resolve)
-              .catch(reject);
-          })
-          .on('error', reject);
-      });
-
-      // Upload to Supabase Storage
-      const thumbPath = `${user_id}/thumb_${Date.now()}.jpg`;
-      await supabaseAdmin.storage.from("content").upload(thumbPath, screenshotBuffer, { contentType: "image/jpeg", upsert: true });
-
-      const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
-      newThumbnailUrl = thumbData.publicUrl;
-    } else if (thumbnail_provided) {
-      newThumbnailUrl = thumbnail_provided;
-    }
-
-    // Update content metadata in DB
-    const { data: updatedContent, error: updateError } = await supabaseAdmin
-      .from("content")
-      .update({
-        title: title || contentData.title,
-        description: description || contentData.description,
-        category: category || contentData.category,
-        thumbnail_url: newThumbnailUrl
-      })
-      .eq("id", content_id)
-      .select()
-      .single();
-    if (updateError) throw updateError;
-
-    res.json({
-      success: true,
-      content: {
-        title: updatedContent.title,
-        description: updatedContent.description,
-        category: updatedContent.category,
-        content_url: updatedContent.content_url,
-        thumbnail_url: updatedContent.thumbnail_url,
-        file_type: updatedContent.file_type,
-        is_active: updatedContent.is_active,
-        total_watch_time: updatedContent.total_watch_time,
-        views_count: updatedContent.views_count,
-        estimated_revenue: updatedContent.estimated_revenue,
-        created_at: updatedContent.created_at
-      }
-    });
-  } catch (err) {
-    console.error("❌ /edit-content error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
-
-// -----------------------
-// Delete content (UUID-safe)
-// -----------------------
-app.delete("/delete-content/:content_id", requireAuth, async (req, res) => {
-  try {
-    const { content_id } = req.params;
-    const user_id = req.user.id;
-
-    const { data: contentData, error: fetchError } = await supabaseAdmin
-      .from("content")
-      .select("*")
-      .eq("id", content_id)
-      .single();
-    if (fetchError || !contentData) throw new Error("Content not found");
-    if (contentData.creator_id !== user_id) throw new Error("Unauthorized");
-
-    ["content_url", "thumbnail_url"].forEach(async key => {
-      if (contentData[key]) {
-        const path = contentData[key].split("/storage/v1/object/public/content/")[1];
-        if (path) await supabaseAdmin.storage.from("content").remove([path]);
-      }
-    });
-
-    await supabaseAdmin.from("content").delete().eq("id", content_id);
-
-    res.json({ success: true, message: "Content deleted successfully" });
-  } catch (err) {
-    console.error("❌ /delete-content error:", err);
-    res.status(400).json({ success: false, error: err.message });
-  }
-});
 
 
 
@@ -4190,6 +4065,7 @@ cron.schedule("0 * * * *", async () => {
     console.error("❌ Cleanup cron failed:", err);
   }
 });
+
 // POST /content/watch
 // body: { content_id, viewer_id, watch_increment, event_type, is_background }
 app.post("/content/watch", async (req, res) => {
@@ -5177,6 +5053,143 @@ app.get("/creator/content/all", requireAuth, async (req, res) => {
   } catch (err) {
     console.error("Error fetching creator content:", err);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+// -----------------------
+// Edit content (UUID-safe) - Fully form-data
+// -----------------------
+app.put("/edit-content/:content_id", requireAuth, upload.single("file"), async (req, res) => {
+  try {
+    const { content_id } = req.params;
+    const user_id = req.user.id;
+    const { title, description, category, thumbnail_provided } = req.body;
+
+    // Fetch content
+    const { data: contentData, error: fetchError } = await supabaseAdmin
+      .from("content")
+      .select("*")
+      .eq("id", content_id)
+      .single();
+    if (fetchError || !contentData) throw new Error("Content not found");
+    if (contentData.creator_id !== user_id) throw new Error("Unauthorized");
+
+    let newThumbnailUrl = contentData.thumbnail_url;
+
+    if (contentData.file_type === "video" && req.file) {
+      // Use ffmpeg directly from buffer
+      const videoBuffer = req.file.buffer;
+
+      // Extract video metadata (duration, width, height)
+      const metadata = await new Promise((resolve, reject) => {
+        const proc = ffmpeg()
+          .input(Buffer.from(videoBuffer))
+          .inputFormat('mp4') // adjust if your videos are different format
+          .ffprobe((err, data) => err ? reject(err) : resolve(data));
+      });
+
+      const { height, width, duration } = metadata.streams[0];
+      const display_type = height > width ? "reel" : "long";
+      const middleTime = duration / 2;
+
+      // Generate screenshot directly from buffer
+      const screenshotBuffer = await new Promise((resolve, reject) => {
+        const chunks = [];
+        ffmpeg(Buffer.from(videoBuffer))
+          .inputFormat('mp4')
+          .screenshots({
+            timestamps: [middleTime],
+            size: display_type === "reel" ? '1080x1920' : '1280x720',
+            filename: 'screenshot.jpg'
+          })
+          .on('end', () => {
+            // Read screenshot from output
+            // Note: We can also pipe screenshot to buffer if needed
+            const screenshotPath = path.join(TMP_UPLOAD_DIR, `thumb_${Date.now()}.jpg`);
+            sharp(screenshotPath)
+              .resize(display_type === "reel" ? 1080 : 1280, display_type === "reel" ? 1920 : 720, { fit: 'cover' })
+              .jpeg({ quality: 80 })
+              .toBuffer()
+              .then(resolve)
+              .catch(reject);
+          })
+          .on('error', reject);
+      });
+
+      // Upload to Supabase Storage
+      const thumbPath = `${user_id}/thumb_${Date.now()}.jpg`;
+      await supabaseAdmin.storage.from("content").upload(thumbPath, screenshotBuffer, { contentType: "image/jpeg", upsert: true });
+
+      const { data: thumbData } = supabaseAdmin.storage.from("content").getPublicUrl(thumbPath);
+      newThumbnailUrl = thumbData.publicUrl;
+    } else if (thumbnail_provided) {
+      newThumbnailUrl = thumbnail_provided;
+    }
+
+    // Update content metadata in DB
+    const { data: updatedContent, error: updateError } = await supabaseAdmin
+      .from("content")
+      .update({
+        title: title || contentData.title,
+        description: description || contentData.description,
+        category: category || contentData.category,
+        thumbnail_url: newThumbnailUrl
+      })
+      .eq("id", content_id)
+      .select()
+      .single();
+    if (updateError) throw updateError;
+
+    res.json({
+      success: true,
+      content: {
+        title: updatedContent.title,
+        description: updatedContent.description,
+        category: updatedContent.category,
+        content_url: updatedContent.content_url,
+        thumbnail_url: updatedContent.thumbnail_url,
+        file_type: updatedContent.file_type,
+        is_active: updatedContent.is_active,
+        total_watch_time: updatedContent.total_watch_time,
+        views_count: updatedContent.views_count,
+        estimated_revenue: updatedContent.estimated_revenue,
+        created_at: updatedContent.created_at
+      }
+    });
+  } catch (err) {
+    console.error("❌ /edit-content error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// -----------------------
+// Delete content (UUID-safe)
+// -----------------------
+app.delete("/delete-content/:content_id", requireAuth, async (req, res) => {
+  try {
+    const { content_id } = req.params;
+    const user_id = req.user.id;
+
+    const { data: contentData, error: fetchError } = await supabaseAdmin
+      .from("content")
+      .select("*")
+      .eq("id", content_id)
+      .single();
+    if (fetchError || !contentData) throw new Error("Content not found");
+    if (contentData.creator_id !== user_id) throw new Error("Unauthorized");
+
+    ["content_url", "thumbnail_url"].forEach(async key => {
+      if (contentData[key]) {
+        const path = contentData[key].split("/storage/v1/object/public/content/")[1];
+        if (path) await supabaseAdmin.storage.from("content").remove([path]);
+      }
+    });
+
+    await supabaseAdmin.from("content").delete().eq("id", content_id);
+
+    res.json({ success: true, message: "Content deleted successfully" });
+  } catch (err) {
+    console.error("❌ /delete-content error:", err);
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 // GET /recommendations - personalized recommendations (SAFE + LIKE READY)
