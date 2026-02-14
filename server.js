@@ -247,15 +247,16 @@ async function requireAuth(req, res, next) {
     }
 
     const token = authHeader.replace("Bearer ", "");
-    const { data, error } = await supabaseAnon.auth.getUser(token);
 
+    // 1️⃣ Validate JWT with anon client
+    const { data, error } = await supabaseAnon.auth.getUser(token);
     if (error || !data?.user) {
       return res.status(401).json({ success: false, error: "Invalid token" });
     }
 
     const user = data.user;
 
-    // 🔹 Fetch roles from your admin_roles table
+    // 2️⃣ Fetch admin roles using **service client**
     const { data: rolesData, error: rolesError } = await supabase
       .from("admin_roles")
       .select("role")
@@ -264,9 +265,8 @@ async function requireAuth(req, res, next) {
     if (rolesError) throw rolesError;
 
     const roles = rolesData?.map(r => r.role) || [];
-    const highest_role = getHighestRole(roles); // your helper function
+    const highest_role = getHighestRole(roles);
 
-    // Attach enriched user
     req.user = {
       ...user,
       roles,
@@ -279,6 +279,7 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
+
 
 // =======================
 // Fetch roles safely, bypassing RLS
