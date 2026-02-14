@@ -1668,6 +1668,9 @@ app.get("/product/:product_id", async (req, res) => {
 // ---------------------------
 // GET MY ROLE
 // ---------------------------
+// ---------------------------
+// GET CURRENT USER ROLE
+// ---------------------------
 app.get(
   "/admin/my-role",
   requireAuth,
@@ -1689,10 +1692,13 @@ app.get(
   }
 );
 
+// ---------------------------
+// GET USERS (FILTERED BY HIERARCHY)
+// ---------------------------
 app.get(
   "/admin/users",
   requireAuth,
-  requireAdminHierarchy(['admin','subadmin','manager','support']),
+  requireAdminHierarchy(['admin', 'subadmin', 'manager', 'support']),
   async (req, res) => {
     try {
       const { email, name } = req.query;
@@ -1724,7 +1730,7 @@ app.get(
         email: u.email,
         name: u.name,
         created_at: u.created_at,
-        roles: u.admin_roles?.map((r: any) => r.role) || ['normal']
+        roles: u.admin_roles?.map(r => r.role) || ['normal']
       }));
 
       // Filter by hierarchy & exclude requester
@@ -1735,7 +1741,7 @@ app.get(
       });
 
       res.json({ success: true, users: filteredUsers });
-    } catch (err: any) {
+    } catch (err) {
       console.error("❌ /admin/users error:", err.message);
       res.status(500).json({ success: false, error: err.message });
     }
@@ -1748,7 +1754,7 @@ app.get(
 app.post(
   "/admin/promote",
   requireAuth,
-  requireAdminHierarchy(['admin','subadmin','manager']),
+  requireAdminHierarchy(['admin', 'subadmin', 'manager']),
   async (req, res) => {
     try {
       const { target_role, target_user } = req.body;
@@ -1758,7 +1764,6 @@ app.post(
       const roles = await getUserRoles(req.user.id);
       const highest_role = getHighestRole(roles);
 
-      // Only admin/subadmin/manager can promote
       if (!['admin', 'subadmin', 'manager'].includes(highest_role))
         return res.status(403).json({ success: false, error: "Insufficient role to promote" });
 
@@ -1768,11 +1773,10 @@ app.post(
       if (!canManageRole(highest_role, target_role))
         return res.status(403).json({ success: false, error: "Cannot promote this role" });
 
-      // Use RLS-safe function
       await supabase.rpc("promote_user", { target_user, target_role });
 
       res.json({ success: true, message: `Role '${target_role}' assigned to user ${target_user}` });
-    } catch (err: any) {
+    } catch (err) {
       console.error("❌ /admin/promote error:", err.message || err);
       res.status(400).json({ success: false, error: err.message });
     }
@@ -1785,7 +1789,7 @@ app.post(
 app.post(
   "/admin/demote",
   requireAuth,
-  requireAdminHierarchy(['admin','subadmin','manager']),
+  requireAdminHierarchy(['admin', 'subadmin', 'manager']),
   async (req, res) => {
     try {
       const { target_role, target_user } = req.body;
@@ -1804,11 +1808,10 @@ app.post(
       if (!canManageRole(highest_role, target_role))
         return res.status(403).json({ success: false, error: "Cannot demote this role" });
 
-      // Use RLS-safe function
       await supabase.rpc("demote_user", { target_user, target_role });
 
       res.json({ success: true, message: `Role '${target_role}' removed from user ${target_user}` });
-    } catch (err: any) {
+    } catch (err) {
       console.error("❌ /admin/demote error:", err.message || err);
       res.status(400).json({ success: false, error: err.message });
     }
