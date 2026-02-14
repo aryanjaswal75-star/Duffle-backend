@@ -161,47 +161,22 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 // ADMIN / HIERARCHY MIDDLEWARE
 // =======================
 function requireAdminHierarchy(allowedRoles = []) {
-  return async (req, res, next) => {
+  return (req, res, next) => {
     try {
-      // 1️⃣ Verify login
-      const authHeader = req.headers.authorization;
-      if (!authHeader?.startsWith("Bearer ")) {
-        return res.status(401).json({ success: false, error: "Unauthorized" });
-      }
+      const user = req.user;
+      if (!user) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-      const token = authHeader.replace("Bearer ", "");
-      const { data: { user }, error: authError } = await supabaseAnon.auth.getUser(token);
+      const { roles, highest_role } = user;
 
-      if (authError || !user) {
-        return res.status(401).json({ success: false, error: "Invalid token" });
-      }
+      if (!roles?.length) return res.status(403).json({ success: false, error: "Not admin staff" });
 
-      req.user = { id: user.id, email: user.email };
-
-      // 2️⃣ Fetch roles using service client (bypass RLS)
-      const { data: rolesData, error: rolesError } = await supabaseAdmin
-        .from("admin_roles")
-        .select("role")
-        .eq("user_id", user.id);
-
-      if (rolesError) throw rolesError;
-
-      const roles = (rolesData || []).map(r => r.role);
-      if (!roles.length) {
-        return res.status(403).json({ success: false, error: "Not admin staff" });
-      }
-
-      const highestRole = getHighestRole(roles);
-      req.user.roles = roles;
-      req.user.highest_role = highestRole;
-
-      // 3️⃣ Check if allowed
-      if (!allowedRoles.includes(highestRole)) {
+      // Check if highest_role is allowed
+      if (!allowedRoles.includes(highest_role)) {
         return res.status(403).json({ success: false, error: "Insufficient role" });
       }
 
-      // 4️⃣ Extra security for top admin
-      if (highestRole === "admin") {
+      // Extra check for top admin
+      if (highest_role === "admin") {
         const adminKey = req.headers["x-admin-key"];
         if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
           return res.status(403).json({ success: false, error: "Admin key required" });
@@ -215,6 +190,7 @@ function requireAdminHierarchy(allowedRoles = []) {
     }
   };
 }
+
 
 // Helper: check if manager can manage target role
 function canManageRole(managerRole, targetRole) {
@@ -247,30 +223,26 @@ const getVideoDuration = (filePath) =>
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    if (!authHeader?.startsWith("Bearer ")) {
       return res.status(401).json({ success: false, error: "Unauthorized" });
     }
 
     const token = authHeader.replace("Bearer ", "");
 
     // ✅ Validate token with anon client
-    const { data: userData, error: userError } = await supabaseAnon.auth.getUser(token);
-
-    if (userError || !userData?.user) {
+    const { data: userData, error } = await supabaseAnon.auth.getUser(token);
+    if (error || !userData?.user) {
       return res.status(401).json({ success: false, error: "Invalid token" });
     }
 
     const user = userData.user;
 
-    // ✅ Attach roles and highest_role
+    // ✅ Fetch roles using service client (bypass RLS)
     const roles = await getUserRoles(user.id);
     const highest_role = getHighestRole(roles);
 
-    req.user = {
-      ...user,
-      roles,
-      highest_role,
-    };
+    // Attach full user info to req
+    req.user = { id: user.id, email: user.email, roles, highest_role };
 
     next();
   } catch (err) {
@@ -1685,26 +1657,14 @@ app.get("/product/:product_id", async (req, res) => {
 // ---------------------------
 // GET MY ROLE
 // ---------------------------
-// ---------------------------
-// GET MY ROLE
-// ---------------------------
-// ---------------------------
-// GET CURRENT USER ROLE
-// ---------------------------
 app.get(
   "/admin/my-role",
   requireAuth,
   requireAdminHierarchy(['admin', 'subadmin', 'manager', 'support']),
   async (req, res) => {
     try {
-      // Roles and highest_role are already set by middleware
       const { roles, highest_role } = req.user;
-
-      res.json({
-        success: true,
-        roles,
-        highest_role
-      });
+      res.json({ success: true, roles, highest_role });
     } catch (err) {
       console.error("❌ /admin/my-role error:", err.message);
       res.status(500).json({ success: false, error: "Server error" });
@@ -1721,15 +1681,13 @@ app.get(
   requireAdminHierarchy(['admin', 'subadmin', 'manager', 'support']),
   async (req, res) => {
     try {
-      const { email, name } = req.query;
+      const { email = '', name = '' } = req.query;
       const requesterId = req.user.id;
       const highest_role = req.user.highest_role;
 
-      if (highest_role === 'support') {
-        return res.json({ success: true, users: [] });
-      }
+      if (highest_role === 'support') return res.json({ success: true, users: [] });
 
-      // Fetch users + roles safely
+      // Fetch users + roles
       const { data: users, error } = await supabase
         .from('users')
         .select(`
@@ -1739,8 +1697,8 @@ app.get(
           created_at,
           admin_roles:admin_roles(role)
         `)
-        .ilike('email', `%${email || ''}%`)
-        .ilike('name', `%${name || ''}%`);
+        .ilike('email', `%${email}%`)
+        .ilike('name', `%${name}%`);
 
       if (error) throw new Error(error.message);
 
@@ -1754,6 +1712,7 @@ app.get(
       }));
 
       // Filter by hierarchy & exclude requester
+      const ROLE_HIERARCHY = { support: 1, manager: 2, subadmin: 3, admin: 4 };
       const filteredUsers = usersWithRoles.filter(user => {
         if (user.id === requesterId) return false;
         const targetHighestRole = getHighestRole(user.roles);
@@ -1777,27 +1736,18 @@ app.post(
   requireAdminHierarchy(['admin', 'subadmin', 'manager']),
   async (req, res) => {
     try {
-      const { target_role, target_user } = req.body;
-      if (!target_user || !target_role)
-        return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      const { target_user, target_role } = req.body;
+      if (!target_user || !target_role) return res.status(400).json({ success: false, error: "target_user & target_role required" });
 
-      const roles = await getUserRoles(req.user.id);
-      const highest_role = getHighestRole(roles);
+      if (target_user === req.user.id) return res.status(403).json({ success: false, error: "Cannot promote yourself" });
 
-      if (!['admin', 'subadmin', 'manager'].includes(highest_role))
-        return res.status(403).json({ success: false, error: "Insufficient role to promote" });
-
-      if (target_user === req.user.id)
-        return res.status(403).json({ success: false, error: "Cannot promote yourself" });
-
-      if (!canManageRole(highest_role, target_role))
-        return res.status(403).json({ success: false, error: "Cannot promote this role" });
+      const highest_role = req.user.highest_role;
+      if (!canManageRole(highest_role, target_role)) return res.status(403).json({ success: false, error: "Cannot promote this role" });
 
       await supabase.rpc("promote_user", { target_user, target_role });
-
       res.json({ success: true, message: `Role '${target_role}' assigned to user ${target_user}` });
     } catch (err) {
-      console.error("❌ /admin/promote error:", err.message || err);
+      console.error("❌ /admin/promote error:", err.message);
       res.status(400).json({ success: false, error: err.message });
     }
   }
@@ -1812,31 +1762,23 @@ app.post(
   requireAdminHierarchy(['admin', 'subadmin', 'manager']),
   async (req, res) => {
     try {
-      const { target_role, target_user } = req.body;
-      if (!target_user || !target_role)
-        return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      const { target_user, target_role } = req.body;
+      if (!target_user || !target_role) return res.status(400).json({ success: false, error: "target_user & target_role required" });
 
-      const roles = await getUserRoles(req.user.id);
-      const highest_role = getHighestRole(roles);
+      if (target_user === req.user.id) return res.status(403).json({ success: false, error: "Cannot demote yourself" });
 
-      if (!['admin', 'subadmin', 'manager'].includes(highest_role))
-        return res.status(403).json({ success: false, error: "Insufficient role to demote" });
-
-      if (target_user === req.user.id)
-        return res.status(403).json({ success: false, error: "Cannot demote yourself" });
-
-      if (!canManageRole(highest_role, target_role))
-        return res.status(403).json({ success: false, error: "Cannot demote this role" });
+      const highest_role = req.user.highest_role;
+      if (!canManageRole(highest_role, target_role)) return res.status(403).json({ success: false, error: "Cannot demote this role" });
 
       await supabase.rpc("demote_user", { target_user, target_role });
-
       res.json({ success: true, message: `Role '${target_role}' removed from user ${target_user}` });
     } catch (err) {
-      console.error("❌ /admin/demote error:", err.message || err);
+      console.error("❌ /admin/demote error:", err.message);
       res.status(400).json({ success: false, error: err.message });
     }
   }
 );
+
 
 // Get user's purchases
 app.get("/api/user/purchases", requireAuth, async (req, res) => {
