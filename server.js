@@ -161,45 +161,26 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 // ADMIN / HIERARCHY MIDDLEWARE
 // =======================
 function requireAdminHierarchy(allowedRoles = []) {
-  return async function (req, res, next) {
+  return (req, res, next) => {
     try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      const user = req.user;
+      if (!user) {
         return res.status(401).json({ success: false, error: "Unauthorized" });
       }
-      const token = authHeader.replace("Bearer ", "");
 
-      // Get user from supabase anon
-      const { data: userData, error: userError } = await supabaseAnon.auth.getUser(token);
-      if (userError || !userData?.user) {
-        return res.status(401).json({ success: false, error: "Invalid token" });
-      }
+      const { roles, highest_role } = user;
 
-      const userId = userData.user.id;
-      req.user = { id: userId, email: userData.user.email };
-
-      // Fetch roles safely using RPC
-      const { data: rolesData, error: rolesError } = await supabase.rpc("get_user_roles_safe", {
-        p_user_id: userId,
-      });
-      if (rolesError) throw rolesError;
-
-      const roles = (rolesData || []).map((r) => r.role); // pure JS
-      if (!roles.length) {
+      if (!roles || roles.length === 0) {
         return res.status(403).json({ success: false, error: "Not admin staff" });
       }
 
-      const highestRole = getHighestRole(roles);
-      req.user.roles = roles;
-      req.user.highest_role = highestRole;
-
-      // Check if allowed
-      if (!allowedRoles.includes(highestRole)) {
+      // Check if highest_role is allowed
+      if (!allowedRoles.includes(highest_role)) {
         return res.status(403).json({ success: false, error: "Insufficient role" });
       }
 
-      // Extra admin key check
-      if (highestRole === "admin") {
+      // Extra admin key check for top admin
+      if (highest_role === "admin") {
         const adminKey = req.headers["x-admin-key"];
         if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
           return res.status(403).json({ success: false, error: "Admin key required" });
@@ -213,6 +194,7 @@ function requireAdminHierarchy(allowedRoles = []) {
     }
   };
 }
+
 // Helper: check if manager can manage target role
 function canManageRole(managerRole, targetRole) {
   const hierarchy = { admin: 4, subadmin: 3, manager: 2, support: 1 };
@@ -242,22 +224,21 @@ const getVideoDuration = (filePath) =>
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    if (!authHeader?.startsWith("Bearer ")) {
       return res.status(401).json({ success: false, error: "Unauthorized" });
     }
 
     const token = authHeader.replace("Bearer ", "");
+    const { data: userData, error: userError } = await supabaseAnon.auth.getUser(token);
 
-    // 1️⃣ Validate JWT with anon client
-    const { data, error } = await supabaseAnon.auth.getUser(token);
-    if (error || !data?.user) {
+    if (userError || !userData?.user) {
       return res.status(401).json({ success: false, error: "Invalid token" });
     }
 
-    const user = data.user;
+    const user = userData.user;
 
-    // 2️⃣ Fetch admin roles using **service client**
-    const { data: rolesData, error: rolesError } = await supabase
+    // ✅ fetch roles with service client to bypass RLS
+    const { data: rolesData, error: rolesError } = await supabaseAdmin
       .from("admin_roles")
       .select("role")
       .eq("user_id", user.id);
@@ -270,7 +251,7 @@ async function requireAuth(req, res, next) {
     req.user = {
       ...user,
       roles,
-      highest_role,
+      highest_role
     };
 
     next();
