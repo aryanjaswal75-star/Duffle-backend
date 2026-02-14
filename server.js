@@ -2213,7 +2213,8 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
   }
 });
 // Fetch all complaints
-app.get("/api/complaints/all", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
+// Fetch all complaints (only admin and subadmin)
+app.get("/api/complaints/all", requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("complaints")
@@ -2233,13 +2234,13 @@ app.get("/api/complaints/all", requireAdminHierarchy(["admin","subadmin","manage
   }
 });
 
-// Update complaint status
-app.patch("/api/complaints/:id/status", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
+// Update complaint status (only admin and subadmin)
+app.patch("/api/complaints/:id/status", requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
 
-    if (!["pending","in_review","resolved","rejected"].includes(status)) {
+    if (!["pending", "in_review", "resolved", "rejected"].includes(status)) {
       return res.status(400).json({ success: false, error: "Invalid status" });
     }
 
@@ -2257,8 +2258,8 @@ app.patch("/api/complaints/:id/status", requireAdminHierarchy(["admin","subadmin
   }
 });
 
-// Admin can send message to complaint
-app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
+// Admin/subadmin can send message to complaint
+app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
   try {
     const { id } = req.params;
     const { message } = req.body;
@@ -2279,6 +2280,7 @@ app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin","su
     res.status(500).json({ success: false, error: "Failed to send admin message" });
   }
 });
+
 // Cancel Complaint
 app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
   try {
