@@ -157,33 +157,35 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 /* =======================
    MIDDLEWARES
 ======================= */
-function requireAdminHierarchy(allowedRoles = []) {
+export function requireAdminHierarchy(allowedRoles: string[] = []) {
   return async (req, res, next) => {
     try {
+      // 1️⃣ Verify Authorization header
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith("Bearer ")) {
         return res.status(401).json({ success: false, error: "Unauthorized" });
       }
-
       const token = authHeader.replace("Bearer ", "");
 
-      // 1️⃣ Verify login
-      const { data: { user }, error } = await supabaseAnon.auth.getUser(token);
-      if (error || !user) {
+      // 2️⃣ Verify login using anon client
+      const {
+        data: { user },
+        error: authError
+      } = await supabaseAnon.auth.getUser(token);
+
+      if (authError || !user) {
         return res.status(401).json({ success: false, error: "Invalid token" });
       }
 
-      req.user = user;
+      req.user = { id: user.id, email: user.email };
 
-      // 2️⃣ Fetch roles
+      // 3️⃣ Fetch roles safely using SECURITY DEFINER RPC
       const { data: rolesData, error: rolesError } = await supabase
-        .from("admin_roles")
-        .select("role")
-        .eq("user_id", user.id);
+        .rpc("get_user_roles_safe", { p_user_id: user.id });
 
       if (rolesError) throw rolesError;
 
-      const roles = (rolesData || []).map(r => r.role);
+      const roles = (rolesData || []).map((r: any) => r.role);
       if (!roles.length) {
         return res.status(403).json({ success: false, error: "Not admin staff" });
       }
@@ -192,12 +194,12 @@ function requireAdminHierarchy(allowedRoles = []) {
       req.user.roles = roles;
       req.user.highest_role = highestRole;
 
-      // 3️⃣ Role check
+      // 4️⃣ Check if user has allowed role
       if (!allowedRoles.includes(highestRole)) {
         return res.status(403).json({ success: false, error: "Insufficient role" });
       }
 
-      // 4️⃣ Extra security ONLY for admin
+      // 5️⃣ Extra security for admin: require x-admin-key header
       if (highestRole === "admin") {
         const adminKey = req.headers["x-admin-key"];
         if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
@@ -205,9 +207,10 @@ function requireAdminHierarchy(allowedRoles = []) {
         }
       }
 
+      // ✅ All checks passed
       next();
-    } catch (err) {
-      console.error("requireAdminHierarchy:", err.message);
+    } catch (err: any) {
+      console.error("requireAdminHierarchy error:", err.message || err);
       res.status(500).json({ success: false, error: "Server error" });
     }
   };
@@ -272,10 +275,10 @@ async function getUserRoles(userId) {
   return (data || []).map(r => r.role); // ["admin", "subadmin"]
 }
 
-// Highest role helper
-function getHighestRole(roles = []) {
-  const hierarchy = ["support","manager","subadmin","admin"];
-  let highest = null;
+// Helper: get highest role
+function getHighestRole(roles: string[] = []) {
+  const hierarchy = ["support", "manager", "subadmin", "admin"];
+  let highest: string | null = null;
   for (const r of roles) {
     if (!highest || hierarchy.indexOf(r) > hierarchy.indexOf(highest)) highest = r;
   }
@@ -1684,43 +1687,58 @@ app.get(
   }
 );
 
-app.get("/admin/users", requireAuth, requireAdminHierarchy(['admin','subadmin','manager','support']), async (req, res) => {
-  try {
-    const { email, name } = req.query;
-    const highest_role = req.user.highest_role;
-    const requesterId = req.user.id;
+app.get(
+  "/admin/users",
+  requireAuth,
+  requireAdminHierarchy(['admin','subadmin','manager','support']),
+  async (req, res) => {
+    try {
+      const { email, name } = req.query;
+      const requesterId = req.user.id;
+      const highest_role = req.user.highest_role;
 
-    // Support sees no one
-    if (highest_role === 'support') {
-      return res.json({ success: true, users: [] });
+      if (highest_role === 'support') {
+        return res.json({ success: true, users: [] });
+      }
+
+      // Fetch users + roles safely
+      const { data: users, error } = await supabase
+        .from('users')
+        .select(`
+          id,
+          email,
+          name,
+          created_at,
+          admin_roles:admin_roles(role)
+        `)
+        .ilike('email', `%${email || ''}%`)
+        .ilike('name', `%${name || ''}%`);
+
+      if (error) throw new Error(error.message);
+
+      // Map roles
+      const usersWithRoles = users.map((u: any) => ({
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        created_at: u.created_at,
+        roles: u.admin_roles?.map((r: any) => r.role) || ['normal']
+      }));
+
+      // Filter by hierarchy & exclude requester
+      const filteredUsers = usersWithRoles.filter(user => {
+        if (user.id === requesterId) return false;
+        const targetHighestRole = getHighestRole(user.roles);
+        return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetHighestRole];
+      });
+
+      res.json({ success: true, users: filteredUsers });
+    } catch (err: any) {
+      console.error("❌ /admin/users error:", err.message);
+      res.status(500).json({ success: false, error: err.message });
     }
-
-    // Fetch all users with optional filters
-    let query = supabase.from('users').select('id, email, name, roles, created_at');
-
-    if (email) query = query.ilike('email', `%${email}%`);
-    if (name) query = query.ilike('name', `%${name}%`);
-
-    const { data: users, error } = await query;
-    if (error) throw new Error(error.message);
-
-    // Filter by hierarchy & exclude requester
-    const filteredUsers = users.filter(user => {
-      if (user.id === requesterId) return false; // skip self
-
-      const userRoles = user.roles && user.roles.length ? user.roles : ['normal'];
-      const targetHighestRole = getHighestRole(userRoles);
-
-      // Use your canManageRole logic for view
-      return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetHighestRole];
-    });
-
-    res.json({ success: true, users: filteredUsers });
-  } catch (err) {
-    console.error("❌ /admin/users error:", err.message);
-    res.status(500).json({ success: false, error: err.message });
   }
-});
+);
 
 // ---------------------------
 // PROMOTE USER
