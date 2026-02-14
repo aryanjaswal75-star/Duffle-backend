@@ -1719,7 +1719,7 @@ app.get(
       if (error) throw new Error(error.message);
 
       // Map roles
-      const usersWithRoles = users.map((u => ({
+      const usersWithRoles = users.map(u => ({
         id: u.id,
         email: u.email,
         name: u.name,
