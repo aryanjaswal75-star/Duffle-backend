@@ -1737,17 +1737,32 @@ app.post(
   async (req, res) => {
     try {
       const { target_user, target_role } = req.body;
-      if (!target_user || !target_role) return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      if (!target_user || !target_role) {
+        return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      }
 
-      if (target_user === req.user.id) return res.status(403).json({ success: false, error: "Cannot promote yourself" });
+      if (!ROLE_HIERARCHY[target_role]) {
+        return res.status(400).json({ success: false, error: "Invalid target_role" });
+      }
+
+      // Prevent self-promotion
+      if (target_user === req.user.id) {
+        return res.status(403).json({ success: false, error: "Cannot promote yourself" });
+      }
 
       const highest_role = req.user.highest_role;
-      if (!canManageRole(highest_role, target_role)) return res.status(403).json({ success: false, error: "Cannot promote this role" });
 
-      await supabase.rpc("promote_user", { target_user, target_role });
+      if (!canManageRole(highest_role, target_role)) {
+        return res.status(403).json({ success: false, error: "Cannot promote this role" });
+      }
+
+      // Promote via RPC
+      const { error } = await supabase.rpc("promote_user", { target_user, target_role });
+      if (error) throw error;
+
       res.json({ success: true, message: `Role '${target_role}' assigned to user ${target_user}` });
     } catch (err) {
-      console.error("❌ /admin/promote error:", err.message);
+      console.error("❌ /admin/promote error:", err.message || err);
       res.status(400).json({ success: false, error: err.message });
     }
   }
@@ -1763,17 +1778,32 @@ app.post(
   async (req, res) => {
     try {
       const { target_user, target_role } = req.body;
-      if (!target_user || !target_role) return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      if (!target_user || !target_role) {
+        return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      }
 
-      if (target_user === req.user.id) return res.status(403).json({ success: false, error: "Cannot demote yourself" });
+      if (!ROLE_HIERARCHY[target_role]) {
+        return res.status(400).json({ success: false, error: "Invalid target_role" });
+      }
+
+      // Prevent self-demotion
+      if (target_user === req.user.id) {
+        return res.status(403).json({ success: false, error: "Cannot demote yourself" });
+      }
 
       const highest_role = req.user.highest_role;
-      if (!canManageRole(highest_role, target_role)) return res.status(403).json({ success: false, error: "Cannot demote this role" });
 
-      await supabase.rpc("demote_user", { target_user, target_role });
+      if (!canManageRole(highest_role, target_role)) {
+        return res.status(403).json({ success: false, error: "Cannot demote this role" });
+      }
+
+      // Demote via RPC
+      const { error } = await supabase.rpc("demote_user", { target_user, target_role });
+      if (error) throw error;
+
       res.json({ success: true, message: `Role '${target_role}' removed from user ${target_user}` });
     } catch (err) {
-      console.error("❌ /admin/demote error:", err.message);
+      console.error("❌ /admin/demote error:", err.message || err);
       res.status(400).json({ success: false, error: err.message });
     }
   }
