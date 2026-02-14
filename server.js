@@ -247,21 +247,39 @@ async function requireAuth(req, res, next) {
     }
 
     const token = authHeader.replace("Bearer ", "");
-
-    // ✅ ALWAYS use anon client here
     const { data, error } = await supabaseAnon.auth.getUser(token);
 
     if (error || !data?.user) {
       return res.status(401).json({ success: false, error: "Invalid token" });
     }
 
-    req.user = data.user;
+    const user = data.user;
+
+    // 🔹 Fetch roles from your admin_roles table
+    const { data: rolesData, error: rolesError } = await supabase
+      .from("admin_roles")
+      .select("role")
+      .eq("user_id", user.id);
+
+    if (rolesError) throw rolesError;
+
+    const roles = rolesData?.map(r => r.role) || [];
+    const highest_role = getHighestRole(roles); // your helper function
+
+    // Attach enriched user
+    req.user = {
+      ...user,
+      roles,
+      highest_role,
+    };
+
     next();
   } catch (err) {
     console.error("Auth error:", err);
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
+
 // =======================
 // Fetch roles safely, bypassing RLS
 // =======================
