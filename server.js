@@ -265,15 +265,16 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
-async function getUserRoles(userId) {
+// Fetch roles safely, bypassing RLS
+async function getUserRoles(userId: string) {
   const { data, error } = await supabase
-    .from("admin_roles")
-    .select("role")
-    .eq("user_id", userId);
+    .rpc("get_user_roles_safe", { p_user_id: userId });
 
   if (error) throw error;
-  return (data || []).map(r => r.role); // ["admin", "subadmin"]
+
+  return (data || []).map((r: any) => r.role);
 }
+
 
 // Helper: get highest role
 function getHighestRole(roles: string[] = []) {
@@ -1743,76 +1744,76 @@ app.get(
 // ---------------------------
 // PROMOTE USER
 // ---------------------------
-app.post("/admin/promote", requireAuth, requireAdminHierarchy(['admin','subadmin','manager']), async (req, res) => {
-  try {
-    const { target_role, target_user } = req.body;
+app.post(
+  "/admin/promote",
+  requireAuth,
+  requireAdminHierarchy(['admin','subadmin','manager']),
+  async (req, res) => {
+    try {
+      const { target_role, target_user } = req.body;
+      if (!target_user || !target_role)
+        return res.status(400).json({ success: false, error: "target_user & target_role required" });
 
-    if (!target_user || !target_role)
-      return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      const roles = await getUserRoles(req.user.id);
+      const highest_role = getHighestRole(roles);
 
-    const roles = await getUserRoles(req.user.id);
-    const highest_role = getHighestRole(roles);
+      // Only admin/subadmin/manager can promote
+      if (!['admin', 'subadmin', 'manager'].includes(highest_role))
+        return res.status(403).json({ success: false, error: "Insufficient role to promote" });
 
-    // Only admin/subadmin/manager can promote
-    if (!['admin', 'subadmin', 'manager'].includes(highest_role)) {
-      return res.status(403).json({ success: false, error: "Insufficient role to promote" });
+      if (target_user === req.user.id)
+        return res.status(403).json({ success: false, error: "Cannot promote yourself" });
+
+      if (!canManageRole(highest_role, target_role))
+        return res.status(403).json({ success: false, error: "Cannot promote this role" });
+
+      // Use RLS-safe function
+      await supabase.rpc("promote_user", { target_user, target_role });
+
+      res.json({ success: true, message: `Role '${target_role}' assigned to user ${target_user}` });
+    } catch (err: any) {
+      console.error("❌ /admin/promote error:", err.message || err);
+      res.status(400).json({ success: false, error: err.message });
     }
-
-    // Prevent self-promotion
-    if (target_user === req.user.id) {
-      return res.status(403).json({ success: false, error: "Cannot promote yourself" });
-    }
-
-    // Check hierarchy
-    if (!canManageRole(highest_role, target_role)) {
-      return res.status(403).json({ success: false, error: "Cannot promote this role" });
-    }
-
-    await supabase.rpc("promote_user", { target_user, target_role });
-
-    res.json({ success: true, message: `Role '${target_role}' assigned to user ${target_user}` });
-  } catch (err) {
-    console.error(err);
-    res.status(400).json({ success: false, error: err.message });
   }
-});
+);
 
 // ---------------------------
 // DEMOTE USER
 // ---------------------------
-app.post("/admin/demote", requireAuth, requireAdminHierarchy(['admin','subadmin','manager']), async (req, res) => {
-  try {
-    const { target_role, target_user } = req.body;
+app.post(
+  "/admin/demote",
+  requireAuth,
+  requireAdminHierarchy(['admin','subadmin','manager']),
+  async (req, res) => {
+    try {
+      const { target_role, target_user } = req.body;
+      if (!target_user || !target_role)
+        return res.status(400).json({ success: false, error: "target_user & target_role required" });
 
-    if (!target_user || !target_role)
-      return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      const roles = await getUserRoles(req.user.id);
+      const highest_role = getHighestRole(roles);
 
-    const roles = await getUserRoles(req.user.id);
-    const highest_role = getHighestRole(roles);
+      if (!['admin', 'subadmin', 'manager'].includes(highest_role))
+        return res.status(403).json({ success: false, error: "Insufficient role to demote" });
 
-    // Only admin/subadmin/manager can demote
-    if (!['admin', 'subadmin', 'manager'].includes(highest_role)) {
-      return res.status(403).json({ success: false, error: "Insufficient role to demote" });
+      if (target_user === req.user.id)
+        return res.status(403).json({ success: false, error: "Cannot demote yourself" });
+
+      if (!canManageRole(highest_role, target_role))
+        return res.status(403).json({ success: false, error: "Cannot demote this role" });
+
+      // Use RLS-safe function
+      await supabase.rpc("demote_user", { target_user, target_role });
+
+      res.json({ success: true, message: `Role '${target_role}' removed from user ${target_user}` });
+    } catch (err: any) {
+      console.error("❌ /admin/demote error:", err.message || err);
+      res.status(400).json({ success: false, error: err.message });
     }
-
-    // Prevent self-demotion
-    if (target_user === req.user.id) {
-      return res.status(403).json({ success: false, error: "Cannot demote yourself" });
-    }
-
-    // Check hierarchy
-    if (!canManageRole(highest_role, target_role)) {
-      return res.status(403).json({ success: false, error: "Cannot demote this role" });
-    }
-
-    await supabase.rpc("demote_user", { target_user, target_role });
-
-    res.json({ success: true, message: `Role '${target_role}' removed from user ${target_user}` });
-  } catch (err) {
-    console.error(err);
-    res.status(400).json({ success: false, error: err.message });
   }
-});
+);
+
 // Get user's purchases
 app.get("/api/user/purchases", requireAuth, async (req, res) => {
   try {
