@@ -157,35 +157,34 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 /* =======================
    MIDDLEWARES
 ======================= */
-export function requireAdminHierarchy(allowedRoles = []) {
-  return async (req, res, next) => {
+// =======================
+// ADMIN / HIERARCHY MIDDLEWARE
+// =======================
+function requireAdminHierarchy(allowedRoles = []) {
+  return async function (req, res, next) {
     try {
-      // 1️⃣ Verify Authorization header
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith("Bearer ")) {
         return res.status(401).json({ success: false, error: "Unauthorized" });
       }
       const token = authHeader.replace("Bearer ", "");
 
-      // 2️⃣ Verify login using anon client
-      const {
-        data: { user },
-        error: authError
-      } = await supabaseAnon.auth.getUser(token);
-
-      if (authError || !user) {
+      // Get user from supabase anon
+      const { data: userData, error: userError } = await supabaseAnon.auth.getUser(token);
+      if (userError || !userData?.user) {
         return res.status(401).json({ success: false, error: "Invalid token" });
       }
 
-      req.user = { id: user.id, email: user.email };
+      const userId = userData.user.id;
+      req.user = { id: userId, email: userData.user.email };
 
-      // 3️⃣ Fetch roles safely using SECURITY DEFINER RPC
-      const { data: rolesData, error: rolesError } = await supabase
-        .rpc("get_user_roles_safe", { p_user_id: user.id });
-
+      // Fetch roles safely using RPC
+      const { data: rolesData, error: rolesError } = await supabase.rpc("get_user_roles_safe", {
+        p_user_id: userId,
+      });
       if (rolesError) throw rolesError;
 
-      const roles = (rolesData || []).map((r: any) => r.role);
+      const roles = (rolesData || []).map((r) => r.role); // pure JS
       if (!roles.length) {
         return res.status(403).json({ success: false, error: "Not admin staff" });
       }
@@ -194,12 +193,12 @@ export function requireAdminHierarchy(allowedRoles = []) {
       req.user.roles = roles;
       req.user.highest_role = highestRole;
 
-      // 4️⃣ Check if user has allowed role
+      // Check if allowed
       if (!allowedRoles.includes(highestRole)) {
         return res.status(403).json({ success: false, error: "Insufficient role" });
       }
 
-      // 5️⃣ Extra security for admin: require x-admin-key header
+      // Extra admin key check
       if (highestRole === "admin") {
         const adminKey = req.headers["x-admin-key"];
         if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
@@ -207,15 +206,13 @@ export function requireAdminHierarchy(allowedRoles = []) {
         }
       }
 
-      // ✅ All checks passed
       next();
-    } catch (err: any) {
-      console.error("requireAdminHierarchy error:", err.message || err);
+    } catch (err) {
+      console.error("requireAdminHierarchy error:", err);
       res.status(500).json({ success: false, error: "Server error" });
     }
   };
 }
-
 // Helper: check if manager can manage target role
 function canManageRole(managerRole, targetRole) {
   const hierarchy = { admin: 4, subadmin: 3, manager: 2, support: 1 };
@@ -265,24 +262,28 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ success: false, error: "Unauthorized" });
   }
 }
+// =======================
 // Fetch roles safely, bypassing RLS
-async function getUserRoles(userId: string) {
+// =======================
+async function getUserRoles(userId) {
   const { data, error } = await supabase
     .rpc("get_user_roles_safe", { p_user_id: userId });
 
   if (error) throw error;
 
-  return (data || []).map((r: any) => r.role);
+  return (data || []).map(r => r.role); // no ": any"
 }
 
 
+// =======================
 // Helper: get highest role
-function getHighestRole(roles: string[] = []) {
+// =======================
+function getHighestRole(roles = []) {
   const hierarchy = ["support", "manager", "subadmin", "admin"];
-  let highest: string | null = null;
-  for (const r of roles) {
+  let highest = null;
+  roles.forEach(r => {
     if (!highest || hierarchy.indexOf(r) > hierarchy.indexOf(highest)) highest = r;
-  }
+  });
   return highest;
 }
 
