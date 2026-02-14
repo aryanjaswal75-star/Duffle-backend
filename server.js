@@ -157,7 +157,7 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 /* =======================
    MIDDLEWARES
 ======================= */
-export function requireAdminHierarchy(allowedRoles: string[] = []) {
+export function requireAdminHierarchy(allowedRoles = []) {
   return async (req, res, next) => {
     try {
       // 1️⃣ Verify Authorization header
