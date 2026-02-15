@@ -1660,7 +1660,6 @@ app.get("/product/:product_id", async (req, res) => {
 app.get(
   "/admin/my-role",
   requireAuth,
-  requireAdminHierarchy(['admin', 'subadmin', 'manager', 'support']),
   async (req, res) => {
     try {
       const { roles, highest_role } = req.user;
