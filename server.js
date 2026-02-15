@@ -685,6 +685,20 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     res.status(500).json({ success: false, error: err.message });
   }
 });
+// POST /api/verify-admin-key
+app.post("/api/verify-admin-key", async (req, res) => {
+  try {
+    const { key } = req.body;
+    if (!key) return res.status(400).json({ success: false, error: "Missing key" });
+
+    const valid = key === process.env.ADMIN_KEY;
+    res.json({ success: valid });
+
+  } catch (err) {
+    console.error("Admin key verification error:", err.message);
+    res.status(500).json({ success: false, error: "Server error" });
+  }
+});
 
 /* =======================
    CREATE USER (Supabase Auth + Users)
