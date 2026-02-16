@@ -2212,11 +2212,8 @@ app.get("/api/complaints/options/transactions", requireAuth, async (req, res) =>
   }
 });
 
-// ✅ Helper: Check if a string is a valid UUID
-const isValidUUID = (id) => /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(id);
-
 // =======================
-// 5️⃣ Submit complaint
+// 5️⃣ Submit complaint (user)
 // =======================
 app.post("/api/complaints", requireAuth, async (req, res) => {
   try {
@@ -2224,7 +2221,7 @@ app.post("/api/complaints", requireAuth, async (req, res) => {
 
     if (!message) return res.status(400).json({ success: false, error: "Message is required" });
 
-    // Validate optional UUIDs, nullify if invalid
+    // Validate optional UUIDs
     const uSellId = user_sell_product_id && isValidUUID(user_sell_product_id) ? user_sell_product_id : null;
     const pId = purchase_id && isValidUUID(purchase_id) ? purchase_id : null;
     const poId = physical_order_id && isValidUUID(physical_order_id) ? physical_order_id : null;
@@ -2255,6 +2252,30 @@ app.post("/api/complaints", requireAuth, async (req, res) => {
 });
 
 // =======================
+// 7️⃣ Send message to complaint (user)
+// =======================
+app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { message } = req.body;
+
+    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
+    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
+
+    const { data, error } = await supabase
+      .from("complaint_messages")
+      .insert([{ complaint_id: id, sender_id: req.user.id, message }])
+      .select()
+      .maybeSingle();
+
+    if (error) throw error;
+    res.json({ success: true, message: "Message sent", data: data || null });
+  } catch (err) {
+    res.status(500).json({ success: false, error: "Failed to send message", details: err.message });
+  }
+});
+
+// =======================
 // 6️⃣ Get latest complaint for user
 // =======================
 app.get("/api/complaints/my", requireAuth, async (req, res) => {
@@ -2279,29 +2300,6 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
       error: "Failed to fetch complaint",
       details: err.message
     });
-  }
-});
-// =======================
-// 7️⃣ Send message to complaint (user)
-// =======================
-app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { message } = req.body;
-
-    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
-    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
-
-    const { data, error } = await supabase
-      .from("complaint_messages")
-      .insert([{ complaint_id: id, sender_id: req.user.id, message }])
-      .select()
-      .maybeSingle();
-
-    if (error) throw error;
-    res.json({ success: true, message: "Message sent", data: data || null });
-  } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to send message", details: err.message });
   }
 });
 
@@ -2333,6 +2331,8 @@ app.get("/api/complaints/all", requireAuth, requireAdminHierarchy(["admin", "sub
   }
 });
 
+
+
 // =======================
 // 9️⃣ Admin: Update complaint status
 // =======================
@@ -2352,6 +2352,7 @@ app.patch("/api/complaints/:id/status", requireAuth, requireAdminHierarchy(["adm
       .eq("id", id);
 
     if (error) throw error;
+
     res.json({ success: true, message: "Complaint status updated" });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to update status", details: err.message });
@@ -2413,7 +2414,6 @@ app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Failed to cancel complaint", details: err.message });
   }
 });
-
 
 
 
