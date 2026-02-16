@@ -2261,7 +2261,7 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
 });
 
 
-app.get("/api/complaints/all",
+app.get("/api/complaints/all",requireAuth,
   requireAdminHierarchy(["admin", "subadmin"]),
   async (req, res) => {
     try {
