@@ -2117,10 +2117,11 @@ app.get("/api/complaints/options/purchases", requireAuth, async (req, res) => {
 
     if (error) throw error;
 
-    // Map product name for convenience
-    const formatted = data.map((row: any) => ({
+    const formatted = data.map(row => ({
       id: row.id,
-      product_name: row.digital_product?.name || row.physical_product?.name || "Unknown",
+      product_name: (row.digital_product && row.digital_product.name) || 
+                    (row.physical_product && row.physical_product.name) || 
+                    "Unknown",
       quantity: row.quantity,
       price: row.price,
       total_amount: row.total_amount,
@@ -2129,7 +2130,7 @@ app.get("/api/complaints/options/purchases", requireAuth, async (req, res) => {
     }));
 
     res.json({ success: true, data: formatted });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch purchases", details: err.message });
   }
 });
@@ -2156,9 +2157,9 @@ app.get("/api/complaints/options/physical_orders", requireAuth, async (req, res)
 
     if (error) throw error;
 
-    const formatted = data.map((row: any) => ({
+    const formatted = data.map(row => ({
       id: row.id,
-      product_name: row.product?.name || "Unknown",
+      product_name: (row.product && row.product.name) || "Unknown",
       quantity: row.quantity,
       total_amount: row.total_amount,
       status: row.status,
@@ -2167,10 +2168,11 @@ app.get("/api/complaints/options/physical_orders", requireAuth, async (req, res)
     }));
 
     res.json({ success: true, data: formatted });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch physical orders", details: err.message });
   }
 });
+
 
 // =======================
 // 3️⃣ Get user's sold products
