@@ -2331,11 +2331,7 @@ async function requireAuth(req, res, next) {
   }
 }
 
-// =======================
-// Admin/Subadmin fetch all complaints (fixed)
-// =======================
 app.get("/api/complaints/all",
-  requireAuth,
   requireAdminHierarchy(["admin", "subadmin"]),
   async (req, res) => {
     try {
@@ -2353,7 +2349,6 @@ app.get("/api/complaints/all",
         return res.status(500).json({ success: false, error: "Failed to fetch complaints", details: error });
       }
 
-      // Ensure messages array exists
       const safeData = (data || []).map(c => ({
         ...c,
         complaint_messages: c.complaint_messages || [],
@@ -2362,8 +2357,8 @@ app.get("/api/complaints/all",
 
       res.json({ success: true, data: safeData });
     } catch (err) {
-      console.error("[Fetch All Complaints] Server error:", err);
-      res.status(500).json({ success: false, error: "Failed to fetch complaints", details: err });
+      console.error("[Fetch All Complaints] Server error:", err.message);
+      res.status(500).json({ success: false, error: "Failed to fetch complaints", details: err.message });
     }
   }
 );
