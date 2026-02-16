@@ -2271,12 +2271,16 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
       .limit(1);
 
     if (error) throw error;
-    res.json({ success: true, data: data?.[0] || null });
+
+    res.json({ success: true, data: data ? data[0] : null });
   } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to fetch complaint", details: err.message });
+    res.status(500).json({
+      success: false,
+      error: "Failed to fetch complaint",
+      details: err.message
+    });
   }
 });
-
 // =======================
 // 7️⃣ Send message to complaint (user)
 // =======================
