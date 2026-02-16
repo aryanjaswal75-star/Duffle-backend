@@ -2212,6 +2212,9 @@ app.get("/api/complaints/options/transactions", requireAuth, async (req, res) =>
   }
 });
 
+// ✅ Helper: Check if a string is a valid UUID
+const isValidUUID = (id) => /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(id);
+
 // =======================
 // 5️⃣ Submit complaint
 // =======================
@@ -2221,17 +2224,24 @@ app.post("/api/complaints", requireAuth, async (req, res) => {
 
     if (!message) return res.status(400).json({ success: false, error: "Message is required" });
 
+    // Validate optional UUIDs, nullify if invalid
+    const uSellId = user_sell_product_id && isValidUUID(user_sell_product_id) ? user_sell_product_id : null;
+    const pId = purchase_id && isValidUUID(purchase_id) ? purchase_id : null;
+    const poId = physical_order_id && isValidUUID(physical_order_id) ? physical_order_id : null;
+    const prodId = product_id && isValidUUID(product_id) ? product_id : null;
+    const txId = transaction_id && isValidUUID(transaction_id) ? transaction_id : null;
+
     const { data, error } = await supabase
       .from("complaints")
       .insert([{
         user_id: req.user.id,
         message,
         status: "pending",
-        user_sell_product_id: user_sell_product_id || null,
-        purchase_id: purchase_id || null,
-        physical_order_id: physical_order_id || null,
-        product_id: product_id || null,
-        transaction_id: transaction_id || null
+        user_sell_product_id: uSellId,
+        purchase_id: pId,
+        physical_order_id: poId,
+        product_id: prodId,
+        transaction_id: txId
       }])
       .select()
       .maybeSingle();
@@ -2261,7 +2271,6 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
       .limit(1);
 
     if (error) throw error;
-
     res.json({ success: true, data: data?.[0] || null });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch complaint", details: err.message });
@@ -2276,6 +2285,7 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
     const { id } = req.params;
     const { message } = req.body;
 
+    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
     if (!message) return res.status(400).json({ success: false, error: "Message is required" });
 
     const { data, error } = await supabase
@@ -2285,7 +2295,6 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (error) throw error;
-
     res.json({ success: true, message: "Message sent", data: data || null });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to send message", details: err.message });
@@ -2327,17 +2336,18 @@ app.patch("/api/complaints/:id/status", requireAuth, requireAdminHierarchy(["adm
   try {
     const { id } = req.params;
     const { status } = req.body;
-    const validStatuses = ["pending", "in_review", "resolved", "rejected"];
 
+    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
+
+    const validStatuses = ["pending", "in_review", "resolved", "rejected"];
     if (!validStatuses.includes(status)) return res.status(400).json({ success: false, error: "Invalid status" });
 
-    const { error } = await supabase
+    const { error } = await supabaseAdmin
       .from("complaints")
       .update({ status })
       .eq("id", id);
 
     if (error) throw error;
-
     res.json({ success: true, message: "Complaint status updated" });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to update status", details: err.message });
@@ -2352,16 +2362,16 @@ app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy
     const { id } = req.params;
     const { message } = req.body;
 
+    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
     if (!message) return res.status(400).json({ success: false, error: "Message is required" });
 
-    const { data, error } = await supabase
+    const { data, error } = await supabaseAdmin
       .from("complaint_messages")
       .insert([{ complaint_id: id, sender_id: req.user.id, message }])
       .select()
       .maybeSingle();
 
     if (error) throw error;
-
     res.json({ success: true, message: "Admin message sent", data: data || null });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to send admin message", details: err.message });
@@ -2374,6 +2384,8 @@ app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy
 app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
+
+    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
 
     const { data: complaint, error } = await supabase
       .from("complaints")
@@ -2392,12 +2404,12 @@ app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
       .eq("id", id);
 
     if (deleteError) throw deleteError;
-
     res.json({ success: true, message: "Complaint canceled successfully" });
   } catch (err) {
     res.status(500).json({ success: false, error: "Failed to cancel complaint", details: err.message });
   }
 });
+
 
 
 
