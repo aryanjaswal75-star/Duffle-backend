@@ -157,45 +157,51 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
 /* =======================
    MIDDLEWARES
 ======================= */
-// =======================
-// ADMIN / HIERARCHY MIDDLEWARE
+// ADMIN / HIERARCHY MIDDLEWARE WITH DEBUG
 // =======================
 function requireAdminHierarchy(allowedRoles = []) {
   return (req, res, next) => {
     try {
       const user = req.user;
       if (!user) {
-        return res.status(401).json({ success: false, error: "Unauthorized" });
+        console.warn("[Admin] No user attached to request");
+        return res.status(401).json({ success: false, error: "Unauthorized: no user info" });
       }
 
       const { roles, highest_role } = user;
+      console.log("[Admin] User highest role:", highest_role, "Allowed roles:", allowedRoles);
 
       if (!roles || roles.length === 0) {
+        console.warn("[Admin] User has no roles assigned");
         return res.status(403).json({ success: false, error: "Not admin staff" });
       }
 
-      // role not allowed
       if (!allowedRoles.includes(highest_role)) {
+        console.warn("[Admin] Role not allowed:", highest_role);
         return res.status(403).json({ success: false, error: "Insufficient role" });
       }
 
-      // 🔐 ONLY admin needs admin key
+      // Only admin requires the admin key
       if (highest_role === "admin") {
         const adminKey = req.headers["x-admin-key"];
+        console.log("[Admin] Admin key header:", adminKey);
 
         if (!adminKey) {
+          console.warn("[Admin] Missing x-admin-key header");
           return res.status(401).json({ success: false, error: "Admin key required" });
         }
 
         if (adminKey !== process.env.ADMIN_KEY) {
+          console.warn("[Admin] Invalid admin key provided");
           return res.status(401).json({ success: false, error: "Invalid admin key" });
         }
       }
 
+      console.log("[Admin] Access granted for role:", highest_role);
       next();
     } catch (err) {
-      console.error("requireAdminHierarchy error:", err.message);
-      res.status(500).json({ success: false, error: "Server error" });
+      console.error("[Admin] Exception:", err.message);
+      res.status(500).json({ success: false, error: "Server error in admin check" });
     }
   };
 }
@@ -227,40 +233,50 @@ const getVideoDuration = (filePath) =>
     });
   });
 // =======================
-// AUTH MIDDLEWARE
+// AUTH MIDDLEWARE WITH DEBUG
 // =======================
 async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization;
+    console.log("[Auth] Authorization header:", authHeader);
+
     if (!authHeader?.startsWith("Bearer ")) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      console.warn("[Auth] Missing or invalid Authorization header");
+      return res.status(401).json({ success: false, error: "Unauthorized: missing bearer token" });
     }
 
-    const token = authHeader.replace("Bearer ", "");
+    const token = authHeader.replace("Bearer ", "").trim();
+    console.log("[Auth] Token received:", token);
 
-    // ✅ Validate token with anon client
+    // Validate token using Supabase anon client
     const { data: userData, error } = await supabaseAnon.auth.getUser(token);
     if (error || !userData?.user) {
-      return res.status(401).json({ success: false, error: "Invalid token" });
+      console.warn("[Auth] Token validation failed:", error?.message);
+      return res.status(401).json({ success: false, error: "Unauthorized: invalid or expired token" });
     }
 
     const user = userData.user;
+    console.log("[Auth] Supabase user fetched:", { id: user.id, email: user.email });
 
-    // ✅ Fetch roles using service client (bypass RLS)
-    const roles = await getUserRoles(user.id);
+    // Fetch roles safely bypassing RLS
+    let roles = [];
+    try {
+      roles = await getUserRoles(user.id);
+    } catch (roleErr) {
+      console.error("[Auth] Failed to fetch user roles:", roleErr.message);
+      return res.status(500).json({ success: false, error: "Server error: unable to fetch roles" });
+    }
+
     const highest_role = getHighestRole(roles);
+    console.log("[Auth] User roles:", roles, "Highest role:", highest_role);
 
-    // Attach full user info to req
     req.user = { id: user.id, email: user.email, roles, highest_role };
-
     next();
   } catch (err) {
-    console.error("Auth error:", err.message);
-    return res.status(401).json({ success: false, error: "Unauthorized" });
+    console.error("[Auth] Exception:", err.message);
+    return res.status(500).json({ success: false, error: "Unauthorized: exception occurred" });
   }
 }
-
-
 // =======================
 // Fetch roles safely, bypassing RLS
 // =======================
