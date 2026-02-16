@@ -2286,35 +2286,88 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
 // =======================
 // 1️⃣ Fetch all complaints (admin/subadmin)
 // =======================
-app.get("/api/complaints/all",requireAuth,   requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
+// =======================
+// Middleware: requireAuth (fixed)
+// =======================
+async function requireAuth(req, res, next) {
   try {
-    const { data, error } = await supabase
-      .from("complaints")
-      .select(`
-        *,
-        users(email, full_name),
-        complaint_messages(id, sender_id, message, created_at)
-      `)
-      .order("created_at", { ascending: false });
-
-    if (error) {
-      console.error("[Fetch All Complaints] Supabase error:", error);
-      return res.status(500).json({ success: false, error: "Failed to fetch complaints" });
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith("Bearer ")) {
+      return res.status(401).json({ success: false, error: "Unauthorized: missing bearer token" });
     }
 
-    // Ensure every complaint has empty messages array if null
-    const safeData = (data || []).map(c => ({
-      ...c,
-      complaint_messages: c.complaint_messages || [],
-      users: c.users || { email: null, full_name: null }
-    }));
+    const token = authHeader.replace("Bearer ", "").trim();
 
-    res.json({ success: true, data: safeData });
+    // Use anon client to validate token
+    const { data: userData, error } = await supabaseAnon.auth.getUser(token);
+    if (error || !userData?.user) {
+      console.warn("[Auth] Token validation failed:", error);
+      return res.status(401).json({ success: false, error: "Unauthorized: invalid token" });
+    }
+
+    const user = userData.user;
+
+    // Fetch roles via service role (bypass RLS)
+    const { data: rolesData, error: rolesErr } = await supabaseAdmin
+      .rpc("get_user_roles_safe", { p_user_id: user.id });
+
+    if (rolesErr) {
+      console.error("[Auth] Failed fetching roles:", rolesErr);
+      return res.status(500).json({ success: false, error: "Failed to fetch user roles" });
+    }
+
+    const roles = (rolesData || []).map(r => r.role);
+    const hierarchy = ["support", "manager", "subadmin", "admin"];
+    let highest_role = null;
+    for (const r of roles) {
+      if (!highest_role || hierarchy.indexOf(r) > hierarchy.indexOf(highest_role)) highest_role = r;
+    }
+
+    req.user = { id: user.id, email: user.email, roles, highest_role };
+    next();
   } catch (err) {
-    console.error("[Fetch All Complaints] Server error:", err.message);
-    res.status(500).json({ success: false, error: "Failed to fetch complaints" });
+    console.error("[Auth] Exception:", err);
+    return res.status(500).json({ success: false, error: "Unauthorized: exception occurred" });
   }
-});
+}
+
+// =======================
+// Admin/Subadmin fetch all complaints (fixed)
+// =======================
+app.get("/api/complaints/all",
+  requireAuth,
+  requireAdminHierarchy(["admin", "subadmin"]),
+  async (req, res) => {
+    try {
+      const { data, error } = await supabaseAdmin
+        .from("complaints")
+        .select(`
+          *,
+          users(email, full_name),
+          complaint_messages(id, sender_id, message, created_at)
+        `)
+        .order("created_at", { ascending: false });
+
+      if (error) {
+        console.error("[Fetch All Complaints] Supabase error:", error);
+        return res.status(500).json({ success: false, error: "Failed to fetch complaints", details: error });
+      }
+
+      // Ensure messages array exists
+      const safeData = (data || []).map(c => ({
+        ...c,
+        complaint_messages: c.complaint_messages || [],
+        users: c.users || { email: null, full_name: null }
+      }));
+
+      res.json({ success: true, data: safeData });
+    } catch (err) {
+      console.error("[Fetch All Complaints] Server error:", err);
+      res.status(500).json({ success: false, error: "Failed to fetch complaints", details: err });
+    }
+  }
+);
+
 
 // =======================
 // 2️⃣ Update complaint status (admin/subadmin)
