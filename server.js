@@ -2259,53 +2259,7 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Failed to send message" });
   }
 });
-// =======================
-// 1️⃣ Fetch all complaints (admin/subadmin)
-// =======================
-// =======================
-// Middleware: requireAuth (fixed)
-// =======================
-async function requireAuth(req, res, next) {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader?.startsWith("Bearer ")) {
-      return res.status(401).json({ success: false, error: "Unauthorized: missing bearer token" });
-    }
 
-    const token = authHeader.replace("Bearer ", "").trim();
-
-    // Use anon client to validate token
-    const { data: userData, error } = await supabaseAnon.auth.getUser(token);
-    if (error || !userData?.user) {
-      console.warn("[Auth] Token validation failed:", error);
-      return res.status(401).json({ success: false, error: "Unauthorized: invalid token" });
-    }
-
-    const user = userData.user;
-
-    // Fetch roles via service role (bypass RLS)
-    const { data: rolesData, error: rolesErr } = await supabaseAdmin
-      .rpc("get_user_roles_safe", { p_user_id: user.id });
-
-    if (rolesErr) {
-      console.error("[Auth] Failed fetching roles:", rolesErr);
-      return res.status(500).json({ success: false, error: "Failed to fetch user roles" });
-    }
-
-    const roles = (rolesData || []).map(r => r.role);
-    const hierarchy = ["support", "manager", "subadmin", "admin"];
-    let highest_role = null;
-    for (const r of roles) {
-      if (!highest_role || hierarchy.indexOf(r) > hierarchy.indexOf(highest_role)) highest_role = r;
-    }
-
-    req.user = { id: user.id, email: user.email, roles, highest_role };
-    next();
-  } catch (err) {
-    console.error("[Auth] Exception:", err);
-    return res.status(500).json({ success: false, error: "Unauthorized: exception occurred" });
-  }
-}
 
 app.get("/api/complaints/all",
   requireAdminHierarchy(["admin", "subadmin"]),
