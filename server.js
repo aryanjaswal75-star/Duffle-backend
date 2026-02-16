@@ -2286,7 +2286,7 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
 // =======================
 // 1️⃣ Fetch all complaints (admin/subadmin)
 // =======================
-app.get("/api/complaints/all", requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
+app.get("/api/complaints/all",requireAuth,   requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("complaints")
@@ -2319,7 +2319,7 @@ app.get("/api/complaints/all", requireAdminHierarchy(["admin", "subadmin"]), asy
 // =======================
 // 2️⃣ Update complaint status (admin/subadmin)
 // =======================
-app.patch("/api/complaints/:id/status", requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
+app.patch("/api/complaints/:id/status",requireAuth,  requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
@@ -2349,7 +2349,7 @@ app.patch("/api/complaints/:id/status", requireAdminHierarchy(["admin", "subadmi
 // =======================
 // 3️⃣ Admin/subadmin send message to complaint
 // =======================
-app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
+app.post("/api/complaints/:id/message/admin",requireAuth,   requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
   try {
     const { id } = req.params;
     const { message } = req.body;
