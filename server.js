@@ -164,22 +164,31 @@ function requireAdminHierarchy(allowedRoles = []) {
   return (req, res, next) => {
     try {
       const user = req.user;
-      if (!user) return res.status(401).json({ success: false, error: "Unauthorized" });
+      if (!user) {
+        return res.status(401).json({ success: false, error: "Unauthorized" });
+      }
 
       const { roles, highest_role } = user;
 
-      if (!roles?.length) return res.status(403).json({ success: false, error: "Not admin staff" });
+      if (!roles || roles.length === 0) {
+        return res.status(403).json({ success: false, error: "Not admin staff" });
+      }
 
-      // Check if highest_role is allowed
+      // role not allowed
       if (!allowedRoles.includes(highest_role)) {
         return res.status(403).json({ success: false, error: "Insufficient role" });
       }
 
-      // Extra check for top admin
+      // 🔐 ONLY admin needs admin key
       if (highest_role === "admin") {
         const adminKey = req.headers["x-admin-key"];
-        if (!adminKey || adminKey !== process.env.ADMIN_KEY) {
-          return res.status(403).json({ success: false, error: "Admin key required" });
+
+        if (!adminKey) {
+          return res.status(401).json({ success: false, error: "Admin key required" });
+        }
+
+        if (adminKey !== process.env.ADMIN_KEY) {
+          return res.status(401).json({ success: false, error: "Invalid admin key" });
         }
       }
 
