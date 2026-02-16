@@ -2260,35 +2260,46 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
   }
 });
 
-
-app.get("/api/complaints/all",requireAuth,
+app.get(
+  "/api/complaints/all",
+  requireAuth,
   requireAdminHierarchy(["admin", "subadmin"]),
   async (req, res) => {
     try {
+      // Fetch complaints with related users and messages
       const { data, error } = await supabaseAdmin
         .from("complaints")
         .select(`
           *,
-          users(email, full_name),
+          users(email, name),
           complaint_messages(id, sender_id, message, created_at)
         `)
         .order("created_at", { ascending: false });
 
       if (error) {
         console.error("[Fetch All Complaints] Supabase error:", error);
-        return res.status(500).json({ success: false, error: "Failed to fetch complaints", details: error });
+        return res.status(500).json({
+          success: false,
+          error: "Failed to fetch complaints",
+          details: error,
+        });
       }
 
-      const safeData = (data || []).map(c => ({
+      // Ensure safe defaults for related tables
+      const safeData = (data || []).map((c) => ({
         ...c,
         complaint_messages: c.complaint_messages || [],
-        users: c.users || { email: null, full_name: null }
+        users: c.users || { email: null, name: null },
       }));
 
       res.json({ success: true, data: safeData });
     } catch (err) {
       console.error("[Fetch All Complaints] Server error:", err.message);
-      res.status(500).json({ success: false, error: "Failed to fetch complaints", details: err.message });
+      res.status(500).json({
+        success: false,
+        error: "Failed to fetch complaints",
+        details: err.message,
+      });
     }
   }
 );
