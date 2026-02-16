@@ -2100,14 +2100,36 @@ app.get("/api/complaints/options/purchases", requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("purchases")
-      .select("id, product_name, amount, status")
+      .select(`
+        id,
+        digital_product_id,
+        physical_product_id,
+        quantity,
+        price,
+        total_amount,
+        status,
+        created_at,
+        digital_product:products(id, name),
+        physical_product:physical_products(id, name)
+      `)
       .eq("user_id", req.user.id)
       .order("created_at", { ascending: false });
 
     if (error) throw error;
 
-    res.json({ success: true, data: data || [] });
-  } catch (err) {
+    // Map product name for convenience
+    const formatted = data.map((row: any) => ({
+      id: row.id,
+      product_name: row.digital_product?.name || row.physical_product?.name || "Unknown",
+      quantity: row.quantity,
+      price: row.price,
+      total_amount: row.total_amount,
+      status: row.status,
+      created_at: row.created_at,
+    }));
+
+    res.json({ success: true, data: formatted });
+  } catch (err: any) {
     res.status(500).json({ success: false, error: "Failed to fetch purchases", details: err.message });
   }
 });
@@ -2119,14 +2141,33 @@ app.get("/api/complaints/options/physical_orders", requireAuth, async (req, res)
   try {
     const { data, error } = await supabase
       .from("physical_orders")
-      .select("id, product_name, status")
-      .eq("user_id", req.user.id)
+      .select(`
+        id,
+        product_id,
+        quantity,
+        total_amount,
+        status,
+        buyer_delivery_address,
+        created_at,
+        product:physical_products(id, name)
+      `)
+      .eq("buyer_id", req.user.id)
       .order("created_at", { ascending: false });
 
     if (error) throw error;
 
-    res.json({ success: true, data: data || [] });
-  } catch (err) {
+    const formatted = data.map((row: any) => ({
+      id: row.id,
+      product_name: row.product?.name || "Unknown",
+      quantity: row.quantity,
+      total_amount: row.total_amount,
+      status: row.status,
+      delivery_address: row.buyer_delivery_address,
+      created_at: row.created_at,
+    }));
+
+    res.json({ success: true, data: formatted });
+  } catch (err: any) {
     res.status(500).json({ success: false, error: "Failed to fetch physical orders", details: err.message });
   }
 });
