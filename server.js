@@ -2107,7 +2107,7 @@ app.get("/api/complaints/options/purchases", requireAuth, async (req, res) => {
     if (error) throw error;
 
     res.json({ success: true, data: data || [] });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch purchases", details: err.message });
   }
 });
@@ -2126,7 +2126,7 @@ app.get("/api/complaints/options/physical_orders", requireAuth, async (req, res)
     if (error) throw error;
 
     res.json({ success: true, data: data || [] });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch physical orders", details: err.message });
   }
 });
@@ -2145,7 +2145,7 @@ app.get("/api/complaints/options/sell_products", requireAuth, async (req, res) =
     if (error) throw error;
 
     res.json({ success: true, data: data || [] });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch sell products", details: err.message });
   }
 });
@@ -2164,7 +2164,7 @@ app.get("/api/complaints/options/transactions", requireAuth, async (req, res) =>
     if (error) throw error;
 
     res.json({ success: true, data: data || [] });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch transactions", details: err.message });
   }
 });
@@ -2195,7 +2195,7 @@ app.post("/api/complaints", requireAuth, async (req, res) => {
     if (error) throw error;
 
     res.json({ success: true, message: "Complaint submitted", data: data || null });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to submit complaint", details: err.message });
   }
 });
@@ -2219,7 +2219,7 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
     if (error) throw error;
 
     res.json({ success: true, data: data?.[0] || null });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch complaint", details: err.message });
   }
 });
@@ -2243,7 +2243,7 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
     if (error) throw error;
 
     res.json({ success: true, message: "Message sent", data: data || null });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to send message", details: err.message });
   }
 });
@@ -2256,7 +2256,7 @@ app.get("/api/complaints/all", requireAuth, requireAdminHierarchy(["admin", "sub
     const { data, error } = await supabaseAdmin
       .from("complaints")
       .select(`
-        *,
+        * ,
         users(id, email, name),
         complaint_messages(id, sender_id, message, created_at)
       `)
@@ -2271,7 +2271,7 @@ app.get("/api/complaints/all", requireAuth, requireAdminHierarchy(["admin", "sub
     }));
 
     res.json({ success: true, data: safeData });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to fetch complaints", details: err.message });
   }
 });
@@ -2295,7 +2295,7 @@ app.patch("/api/complaints/:id/status", requireAuth, requireAdminHierarchy(["adm
     if (error) throw error;
 
     res.json({ success: true, message: "Complaint status updated" });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to update status", details: err.message });
   }
 });
@@ -2319,7 +2319,7 @@ app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy
     if (error) throw error;
 
     res.json({ success: true, message: "Admin message sent", data: data || null });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to send admin message", details: err.message });
   }
 });
@@ -2350,10 +2350,11 @@ app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
     if (deleteError) throw deleteError;
 
     res.json({ success: true, message: "Complaint canceled successfully" });
-  } catch (err: any) {
+  } catch (err) {
     res.status(500).json({ success: false, error: "Failed to cancel complaint", details: err.message });
   }
 });
+
 
 
 
