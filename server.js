@@ -2470,29 +2470,27 @@ setInterval(async () => {
 }, CLEANUP_INTERVAL);
 app.post("/api/admin/product/add", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
-    // Determine which Multer handler to use
-    const multerHandler = req.headers["content-type"].includes("multipart/form-data")
-      ? uploadPhysicalProduct.array("images", 10)
-      : null; // fallback if needed
+    if (!req.headers["content-type"].includes("multipart/form-data"))
+      return res.status(400).json({ success: false, error: "Content-Type must be multipart/form-data" });
 
+    // 1️⃣ Multer handler (memory storage)
+    const multerHandler = uploadPhysicalProduct.array("images", 10);
     await new Promise((resolve, reject) => {
       multerHandler(req, res, (err) => {
         if (err) {
-          if (err.code === "LIMIT_FILE_SIZE") return reject({ status: 400, msg: "File too large. Max 300 KB per image." });
+          if (err.code === "LIMIT_FILE_SIZE")
+            return reject({ status: 400, msg: "File too large. Max 1 MB per image." });
           return reject({ status: 400, msg: err.message });
         }
         resolve();
       });
     });
 
-    // Access text fields from req.body (Multer fills them)
     const { product_type, symbol, name, description, price, stock, max_resell_price, returnable } = req.body;
 
-    if (!product_type || !["digital", "physical"].includes(product_type))
+    if (!["digital", "physical"].includes(product_type))
       return res.status(400).json({ success: false, error: "Invalid product_type" });
-
     if (!symbol) return res.status(400).json({ success: false, error: "Missing symbol" });
-
     const files = req.files;
     if (!files?.length) return res.status(400).json({ success: false, error: "At least one image is required" });
 
@@ -2500,28 +2498,33 @@ app.post("/api/admin/product/add", requireAuth, requireAdminHierarchy(["admin"])
     const table = product_type === "digital" ? "products" : "physical_products";
     const folder = `products/${symbol}`;
 
-    // Check existing images
+    // 2️⃣ Check existing images
     const { data: existingImages = [], error: listError } = await supabaseAdmin.storage.from(bucket).list(folder);
     if (listError) throw listError;
-    if ((existingImages?.length || 0) + files.length > 10) {
+    if ((existingImages?.length || 0) + files.length > 10)
       return res.status(400).json({ success: false, error: "Maximum 10 images per product allowed" });
-    }
 
+    // 3️⃣ Resize and upload each image
     const uploadedImages = [];
     for (const file of files) {
+      // Resize & compress
       const resizedBuffer = await sharp(file.buffer)
-        .resize({ width: 500, height: 500, fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 } })
-        .jpeg({ quality: 90 })
+        .resize({ width: 500, height: 500, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 80 })
         .toBuffer();
 
       const filePath = `${folder}/${Date.now()}_${file.originalname.replace(/\s+/g, "_")}.jpeg`;
-      const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, { upsert: true, contentType: "image/jpeg" });
+      const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, {
+        upsert: true,
+        contentType: "image/jpeg"
+      });
       if (uploadError) throw uploadError;
 
       const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
       uploadedImages.push({ url: imageUrl, removeKey: filePath });
     }
 
+    // 4️⃣ Insert into database
     let data, insertError;
     if (product_type === "digital") {
       const records = uploadedImages.map(img => ({ symbol, image_url: img.url }));
@@ -2535,8 +2538,8 @@ app.post("/api/admin/product/add", requireAuth, requireAdminHierarchy(["admin"])
         stock,
         max_resell_price: max_resell_price || null,
         returnable: returnable === "true",
-        image_url: uploadedImages[0].url,
-        all_images: uploadedImages
+        image_url: uploadedImages[0].url, // main image
+        all_images: uploadedImages.map(img => img.url) // store all URLs in one column
       }])); 
     }
 
