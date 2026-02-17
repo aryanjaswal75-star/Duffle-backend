@@ -2605,23 +2605,56 @@ app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 app.post("/api/admin/purchase-products", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const { total_amount, product_type } = req.body;
 
-    if (!total_amount || isNaN(total_amount) || total_amount <= 0)
+    // 1️⃣ Log incoming data
+    console.log("=== /api/admin/purchase-products ===");
+    console.log("User ID:", req.user?.id);
+    console.log("User roles:", req.user?.roles);
+    console.log("User highest_role:", req.user?.highest_role);
+    console.log("x-admin-key header:", req.headers["x-admin-key"]);
+    console.log("ENV ADMIN_KEY:", process.env.ADMIN_KEY);
+
+    // 2️⃣ Validate request body
+    if (!total_amount || isNaN(total_amount) || total_amount <= 0) {
+      console.log("❌ Invalid total_amount:", total_amount);
       return res.status(400).json({ success: false, error: "Invalid total_amount" });
+    }
 
-    if (!["digital", "physical"].includes(product_type))
+    if (!["digital", "physical"].includes(product_type)) {
+      console.log("❌ Invalid product_type:", product_type);
       return res.status(400).json({ success: false, error: "Invalid product_type" });
+    }
 
+    // 3️⃣ Ensure admin key is correct (extra check here for debugging)
+    if (req.user?.highest_role === "admin") {
+      const sentKey = req.headers["x-admin-key"];
+      if (!sentKey || sentKey !== process.env.ADMIN_KEY) {
+        console.log("❌ Admin key mismatch");
+        return res.status(403).json({
+          success: false,
+          error: "Admin key mismatch or missing",
+          received_key: sentKey,
+          expected_key: process.env.ADMIN_KEY
+        });
+      }
+      console.log("✅ Admin key valid");
+    } else {
+      console.log("ℹ️ User is not admin, skipping key check");
+    }
+
+    // 4️⃣ Execute RPC
     const { data, error } = await supabaseAdmin.rpc("admin_purchase_user_listed_products", {
       p_total_amount: total_amount,
       p_product_type: product_type
     });
 
-    if (error) throw error;
+    if (error) {
+      console.log("❌ RPC error:", error);
+      throw error;
+    }
 
     res.json({
       success: true,
@@ -2634,6 +2667,7 @@ app.post("/api/admin/purchase-products", requireAuth, requireAdminHierarchy(["ad
     res.status(500).json({ success: false, error: "Failed to execute admin purchase", details: err.message });
   }
 });
+
 
 
 // GET /api/products/physical
