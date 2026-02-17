@@ -51,7 +51,7 @@ app.use(cors({
 
 app.options("*", cors());
 
-app.use(express.json());
+
 // Rate limiter for auth & KYC endpoints
 const limiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
