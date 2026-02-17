@@ -2470,23 +2470,31 @@ setInterval(async () => {
     console.error("[Cleanup] Failed to delete old complaints:", err.message);
   }
 }, CLEANUP_INTERVAL);
-// ------------------------
-// Admin: Add product (digital or physical) with multiple images (max 10)
-// ------------------------
+// =======================
+// ADMIN: Add Product
+// =======================
 app.post(
   "/api/admin/product/add",
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
-      const { product_type, symbol, name, description, price, stock, max_resell_price, returnable } = req.body;
+      const body = req.body || {};
+      const {
+        product_type,
+        symbol,
+        name,
+        description,
+        price,
+        stock,
+        max_resell_price,
+        returnable
+      } = body;
 
-      if (!product_type || !["digital", "physical"].includes(product_type)) {
+      if (!product_type || !["digital", "physical"].includes(product_type))
         return res.status(400).json({ success: false, error: "Invalid product_type" });
-      }
-      if (!symbol) {
-        return res.status(400).json({ success: false, error: "Missing symbol" });
-      }
+
+      if (!symbol) return res.status(400).json({ success: false, error: "Missing symbol" });
 
       // Multer handler
       const multerHandler = product_type === "digital"
@@ -2496,26 +2504,26 @@ app.post(
       await new Promise((resolve, reject) => {
         multerHandler(req, res, (err) => {
           if (err) {
-            if (err.code === "LIMIT_FILE_SIZE") return reject({ status: 400, msg: "File too large. Maximum 300 KB per image." });
+            if (err.code === "LIMIT_FILE_SIZE")
+              return reject({ status: 400, msg: "File too large. Maximum 300 KB per image." });
             return reject({ status: 400, msg: err.message });
           }
           resolve();
         });
       });
 
-      const files = req.files;
-      if (!files?.length) return res.status(400).json({ success: false, error: "At least one image is required" });
+      const files = req.files || [];
+      if (!files.length)
+        return res.status(400).json({ success: false, error: "At least one image is required" });
 
       const bucket = product_type === "digital" ? "digital_products" : "physical_products";
       const table = product_type === "digital" ? "products" : "physical_products";
       const folder = `products/${symbol}`;
 
-      // Check existing images
-      const { data: existingImages = [], error: listError } = await supabaseAdmin.storage.from(bucket).list(folder);
-      if (listError) throw listError;
-      if ((existingImages?.length || 0) + files.length > 10) {
+      // Existing images
+      const { data: existingImages = [] } = await supabaseAdmin.storage.from(bucket).list(folder);
+      if ((existingImages?.length || 0) + files.length > 10)
         return res.status(400).json({ success: false, error: "Maximum 10 images per product allowed" });
-      }
 
       const uploadedImages = [];
 
@@ -2552,7 +2560,7 @@ app.post(
           returnable: returnable === "true",
           image_url: uploadedImages[0].url,
           all_images: uploadedImages
-        }]));
+        }])); 
       }
 
       if (insertError) throw insertError;
@@ -2572,25 +2580,29 @@ app.post(
   }
 );
 
-// ------------------------
-// Admin: Manage products (update fields + main image + extra images, max 10)
-// ------------------------
+// =======================
+// ADMIN: Manage Product
+// =======================
 app.post(
   "/api/admin/product/manage",
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
-      const { action, product_type, symbol, update_data, images_to_delete } = req.body;
+      const body = req.body || {};
+      const { action, product_type, symbol, update_data, images_to_delete } = body;
 
-      if (!action || !product_type || !symbol) {
-        return res.status(400).json({ success: false, error: "Missing required fields" });
-      }
-      if (!["digital", "physical"].includes(product_type)) {
+      if (!action) return res.status(400).json({ success: false, error: "Missing action" });
+      if (!product_type || !["digital", "physical"].includes(product_type))
         return res.status(400).json({ success: false, error: "Invalid product_type" });
-      }
+      if (!symbol) return res.status(400).json({ success: false, error: "Missing symbol" });
 
-      // Multer
+      const table = product_type === "digital" ? "products" : "physical_products";
+      const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
+      const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
+      const folder = `products/${symbol}`;
+
+      // Multer for main + extra images
       const multerHandler = (product_type === "physical" ? uploadPhysicalProduct : uploadProductImage).fields([
         { name: "main_image", maxCount: 1 },
         { name: "images", maxCount: 10 }
@@ -2598,18 +2610,10 @@ app.post(
 
       await new Promise((resolve, reject) => {
         multerHandler(req, res, (err) => {
-          if (err) {
-            if (err.code === "LIMIT_FILE_SIZE") return reject({ status: 400, msg: "File too large. Max 300 KB per image." });
-            return reject({ status: 400, msg: err.message });
-          }
+          if (err) return reject({ status: 400, msg: err.message });
           resolve();
         });
       });
-
-      const table = product_type === "digital" ? "products" : "physical_products";
-      const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
-      const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
-      const folder = `products/${symbol}`;
 
       const mainFile = req.files?.main_image?.[0];
       const extraFiles = req.files?.images || [];
@@ -2621,7 +2625,6 @@ app.post(
         if (!product) return res.status(404).json({ success: false, error: "Product not found" });
 
         const { data: images } = await supabaseAdmin.from(imageTable).select("image_url").eq("product_symbol", symbol);
-
         return res.json({ success: true, product, images });
       }
 
@@ -2634,7 +2637,6 @@ app.post(
         updatedFields.updated_data = update_data;
       }
 
-      // Delete images
       if (Array.isArray(images_to_delete) && images_to_delete.length) {
         const deletePaths = images_to_delete.map(img => `products/${symbol}/${img.split("/").pop()}`);
         await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
@@ -2642,11 +2644,9 @@ app.post(
         updatedFields.deleted_images = images_to_delete;
       }
 
-      // Fetch existing extra images count
       const { data: existingImages = [] } = await supabaseAdmin.from(imageTable)
         .select("image_url").eq("product_symbol", symbol);
 
-      // Update main image
       if (mainFile) {
         const resizedBuffer = await sharp(mainFile.buffer)
           .resize({ width: 500, height: 500, fit: "contain", background: { r: 255, g: 255, b: 255, alpha: 1 } })
@@ -2658,7 +2658,6 @@ app.post(
 
         const imageUrl = supabaseAdmin.storage.from(storageFolder).getPublicUrl(filePath).data.publicUrl;
 
-        // Delete old main image
         const { data: productRow } = await supabaseAdmin.from(table).select("image_url").eq("symbol", symbol).maybeSingle();
         if (productRow?.image_url) {
           const oldFilePath = `products/${symbol}/${productRow.image_url.split("/").pop()}`;
@@ -2669,7 +2668,6 @@ app.post(
         updatedFields.main_image = { url: imageUrl, removeKey: filePath };
       }
 
-      // Add extra images
       if (extraFiles.length) {
         if ((existingImages?.length || 0) + extraFiles.length > 10) {
           return res.status(400).json({ success: false, error: "Maximum 10 images per product allowed" });
@@ -2686,15 +2684,15 @@ app.post(
           if (uploadError) throw uploadError;
 
           const imageUrl = supabaseAdmin.storage.from(storageFolder).getPublicUrl(filePath).data.publicUrl;
-          uploadedImages.push({ product_symbol: symbol, image_url: imageUrl, removeKey: filePath });
+          uploadedImages.push({ product_symbol: symbol, image_url: imageUrl });
         }
 
-        const { error: insertError, data: newImages } = await supabaseAdmin.from(imageTable).insert(uploadedImages.map(img => ({ product_symbol: img.product_symbol, image_url: img.image_url })));
+        const { error: insertError, data: newImages } = await supabaseAdmin.from(imageTable).insert(uploadedImages);
         if (insertError) throw insertError;
         updatedFields.new_images = newImages;
       }
 
-      return res.json({ success: true, message: "Product updated successfully", updatedFields });
+      res.json({ success: true, message: "Product updated successfully", updatedFields });
 
     } catch (err) {
       console.error("❌ Admin manage product error:", err);
@@ -2704,23 +2702,22 @@ app.post(
   }
 );
 
-// ------------------------
-// Admin: Purchase products RPC
-// ------------------------
+// =======================
+// ADMIN: Purchase products
+// =======================
 app.post(
   "/api/admin/purchase-products",
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
-      const { total_amount, product_type } = req.body;
+      const body = req.body || {};
+      const { total_amount, product_type } = body;
 
-      if (!total_amount || isNaN(total_amount) || total_amount <= 0) {
+      if (!total_amount || isNaN(total_amount) || total_amount <= 0)
         return res.status(400).json({ success: false, error: "Invalid total_amount" });
-      }
-      if (!["digital", "physical"].includes(product_type)) {
+      if (!["digital", "physical"].includes(product_type))
         return res.status(400).json({ success: false, error: "Invalid product_type" });
-      }
 
       const { data, error } = await supabaseAdmin.rpc("admin_purchase_user_listed_products", {
         p_total_amount: total_amount,
@@ -2729,7 +2726,6 @@ app.post(
 
       if (error) throw error;
 
-      // Assuming RPC returns remaining_amount as v_amount_left
       res.json({
         success: true,
         message: `Admin purchase executed for ${product_type}`,
@@ -2742,6 +2738,7 @@ app.post(
     }
   }
 );
+
 
 
 
