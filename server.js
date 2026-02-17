@@ -1700,6 +1700,9 @@ app.get(
 // ---------------------------
 // GET USERS (FILTERED BY HIERARCHY)
 // ---------------------------
+// ---------------------------
+// GET USERS (FILTERED BY HIERARCHY)
+// ---------------------------
 app.get(
   "/admin/users",
   requireAuth,
@@ -1712,31 +1715,34 @@ app.get(
 
       if (highest_role === 'support') return res.json({ success: true, users: [] });
 
-      // Fetch users + roles
-      const { data: users, error } = await supabase
+      // 1️⃣ Fetch users WITHOUT joining admin_roles (avoid RLS recursion)
+      const { data: users, error: usersError } = await supabase
         .from('users')
-        .select(`
-          id,
-          email,
-          name,
-          created_at,
-          admin_roles:admin_roles(role)
-        `)
+        .select('id, email, name, created_at')
         .ilike('email', `%${email}%`)
         .ilike('name', `%${name}%`);
 
-      if (error) throw new Error(error.message);
+      if (usersError) throw new Error(usersError.message);
 
-      // Map roles
-      const usersWithRoles = users.map(u => ({
-        id: u.id,
-        email: u.email,
-        name: u.name,
-        created_at: u.created_at,
-        roles: u.admin_roles?.map(r => r.role) || ['normal']
-      }));
+      // 2️⃣ Fetch roles for each user via SECURITY DEFINER function
+      const usersWithRoles = await Promise.all(
+        users.map(async (u) => {
+          const { data: roles, error: rolesError } = await supabase
+            .rpc('get_user_roles_safe', { p_user_id: u.id });
 
-      // Filter by hierarchy & exclude requester
+          if (rolesError) throw new Error(rolesError.message);
+
+          return {
+            id: u.id,
+            email: u.email,
+            name: u.name,
+            created_at: u.created_at,
+            roles: roles?.map(r => r.role) || ['normal']
+          };
+        })
+      );
+
+      // 3️⃣ Filter by hierarchy & exclude requester
       const ROLE_HIERARCHY = { support: 1, manager: 2, subadmin: 3, admin: 4 };
       const filteredUsers = usersWithRoles.filter(user => {
         if (user.id === requesterId) return false;
@@ -1751,6 +1757,7 @@ app.get(
     }
   }
 );
+
 
 // ---------------------------
 // PROMOTE USER
