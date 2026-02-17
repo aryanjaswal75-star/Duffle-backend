@@ -31,6 +31,15 @@ fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+app.use(cors({
+  origin: "*", // or your frontend domain instead of *
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Key"],
+}));
+
+app.options("*", cors());
+
+
 
 const app = express();
 
@@ -43,13 +52,6 @@ app.use(cors({
 app.options("*", cors());
 app.use(express.json());
 
-app.use(cors({
-  origin: "*", // or your frontend domain instead of *
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Key"],
-}));
-
-app.options("*", cors());
 
 
 // Rate limiter for auth & KYC endpoints
