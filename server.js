@@ -43,15 +43,12 @@ app.options("*", cors());
 app.use(express.json());
 
 app.use(cors({
-  origin: "*", // or your frontend domain instead of *
+  origin: "*",
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Key"],
 }));
 
 app.options("*", cors());
-
-
-
 
 
 
