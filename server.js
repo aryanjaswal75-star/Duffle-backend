@@ -2468,30 +2468,30 @@ setInterval(async () => {
     console.error("[Cleanup] Failed to delete old complaints:", err.message);
   }
 }, CLEANUP_INTERVAL);
-
 app.post("/api/admin/product/add", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
+    // Determine which Multer handler to use
+    const multerHandler = req.headers["content-type"].includes("multipart/form-data")
+      ? uploadPhysicalProduct.array("images", 10)
+      : null; // fallback if needed
+
+    await new Promise((resolve, reject) => {
+      multerHandler(req, res, (err) => {
+        if (err) {
+          if (err.code === "LIMIT_FILE_SIZE") return reject({ status: 400, msg: "File too large. Max 300 KB per image." });
+          return reject({ status: 400, msg: err.message });
+        }
+        resolve();
+      });
+    });
+
+    // Access text fields from req.body (Multer fills them)
     const { product_type, symbol, name, description, price, stock, max_resell_price, returnable } = req.body;
 
     if (!product_type || !["digital", "physical"].includes(product_type))
       return res.status(400).json({ success: false, error: "Invalid product_type" });
 
     if (!symbol) return res.status(400).json({ success: false, error: "Missing symbol" });
-
-    // Multer handler
-    const multerHandler = product_type === "digital"
-      ? uploadProductImage.array("images", 10)
-      : uploadPhysicalProduct.array("images", 10);
-
-    await new Promise((resolve, reject) => {
-      multerHandler(req, res, (err) => {
-        if (err) {
-          if (err.code === "LIMIT_FILE_SIZE") return reject({ status: 400, msg: "File too large. Maximum 300 KB per image." });
-          return reject({ status: 400, msg: err.message });
-        }
-        resolve();
-      });
-    });
 
     const files = req.files;
     if (!files?.length) return res.status(400).json({ success: false, error: "At least one image is required" });
@@ -2537,7 +2537,7 @@ app.post("/api/admin/product/add", requireAuth, requireAdminHierarchy(["admin"])
         returnable: returnable === "true",
         image_url: uploadedImages[0].url,
         all_images: uploadedImages
-      }]));
+      }])); 
     }
 
     if (insertError) throw insertError;
@@ -2555,6 +2555,7 @@ app.post("/api/admin/product/add", requireAuth, requireAdminHierarchy(["admin"])
     res.status(500).json({ success: false, error: "Failed to add product", details: err.message });
   }
 });
+
 app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const { action, product_type, symbol, update_data, images_to_delete } = req.body;
