@@ -2243,34 +2243,6 @@ app.post("/api/complaints", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Failed to submit complaint", details: err.message });
   }
 });
-
-// =======================
-// 2️⃣ Fetch my complaint (user)
-// =======================
-app.get("/api/complaints/my", requireAuth, async (req, res) => {
-  try {
-    if (!req.user) return res.status(401).json({ success: false, error: "Unauthorized: no user info" });
-
-    const { data, error } = await supabase
-      .from("complaints")
-      .select(`
-        id, message, status, created_at,
-        complaint_messages(id, sender_id, message, created_at)
-      `)
-      .eq("user_id", req.user.id)
-      .in("status", ["pending", "in_review"])
-      .order("created_at", { ascending: false })
-      .limit(1);
-
-    if (error) throw error;
-
-    res.json({ success: true, data: data?.[0] || null });
-  } catch (err) {
-    console.error("Fetch my complaint error:", err);
-    res.status(500).json({ success: false, error: "Failed to fetch complaint", details: err.message });
-  }
-});
-
 // =======================
 // 3️⃣ Send message to complaint (user)
 // =======================
@@ -2296,7 +2268,6 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Failed to send message", details: err.message });
   }
 });
-
 // =======================
 // 4️⃣ Cancel complaint (user)
 // =======================
@@ -2332,35 +2303,6 @@ app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
 });
 
 // =======================
-// 5️⃣ Admin: Fetch all complaints
-// =======================
-app.get("/api/complaints/all", requireAuth, requireAdminHierarchy(["admin", "subadmin", "manager"]), async (req, res) => {
-  try {
-    const { data, error } = await supabase
-      .from("complaints")
-      .select(`
-        *,
-        users(id, email, name),
-        complaint_messages(id, sender_id, message, created_at)
-      `)
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-
-    const safeData = (data || []).map(c => ({
-      ...c,
-      complaint_messages: c.complaint_messages || [],
-      users: c.users || { id: null, email: null, name: null },
-    }));
-
-    res.json({ success: true, data: safeData });
-  } catch (err) {
-    console.error("Fetch all complaints error:", err);
-    res.status(500).json({ success: false, error: "Failed to fetch complaints", details: err.message });
-  }
-});
-
-// =======================
 // 6️⃣ Admin: Update complaint status
 // =======================
 app.patch("/api/complaints/:id/status", requireAuth, requireAdminHierarchy(["admin", "subadmin", "manager"]), async (req, res) => {
@@ -2389,9 +2331,27 @@ app.patch("/api/complaints/:id/status", requireAuth, requireAdminHierarchy(["adm
 // =======================
 // 7️⃣ Admin: Send message to complaint
 // =======================
-app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy(["admin", "subadmin", "manager"]), async (r
+app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy(["admin", "subadmin", "manager"]), async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { message } = req.body;
 
+    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
 
+    const { data, error } = await supabase
+      .from("complaint_messages")
+      .insert([{ complaint_id: id, sender_id: req.user.id, message }])
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Admin message sent", data });
+  } catch (err) {
+    console.error("Admin send message error:", err);
+    res.status(500).json({ success: false, error: "Failed to send admin message", details: err.message });
+  }
+});
 // Fetch my complaint
 app.get("/api/complaints/my", requireAuth, async (req, res) => {
   try {
