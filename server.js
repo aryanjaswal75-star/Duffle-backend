@@ -2638,8 +2638,12 @@ app.post("/api/admin/purchase-products", requireAuth, async (req, res) => {
       {
         p_total_amount: total_amount,
         p_product_type: product_type
-      }
+      },
+      { headers: { "Authorization": `Bearer ${userToken}` } } // pass user JWT if possible
     );
+ 
+
+
 
     if (error) throw error;
 
