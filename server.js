@@ -2215,69 +2215,53 @@ app.get("/api/complaints/options/transactions", requireAuth, async (req, res) =>
 // =======================
 // 5️⃣ Submit complaint (user)
 // =======================
+// Create complaint
 app.post("/api/complaints", requireAuth, async (req, res) => {
   try {
-    const { message, user_sell_product_id, purchase_id, physical_order_id, product_id, transaction_id } = req.body;
+    const {
+      message,
+      user_sell_product_id,
+      purchase_id,
+      physical_order_id,
+      product_id,
+      transaction_id
+    } = req.body;
 
     if (!message) return res.status(400).json({ success: false, error: "Message is required" });
 
-    // Validate optional UUIDs
-    const uSellId = user_sell_product_id && isValidUUID(user_sell_product_id) ? user_sell_product_id : null;
-    const pId = purchase_id && isValidUUID(purchase_id) ? purchase_id : null;
-    const poId = physical_order_id && isValidUUID(physical_order_id) ? physical_order_id : null;
-    const prodId = product_id && isValidUUID(product_id) ? product_id : null;
-    const txId = transaction_id && isValidUUID(transaction_id) ? transaction_id : null;
+    // Validate UUIDs, nullify invalid ones
+    const uuids = {
+      user_sell_product_id,
+      purchase_id,
+      physical_order_id,
+      product_id,
+      transaction_id
+    };
+    for (let key in uuids) {
+      if (uuids[key] && !isUUID(uuids[key])) uuids[key] = null;
+    }
 
     const { data, error } = await supabase
       .from("complaints")
       .insert([{
         user_id: req.user.id,
         message,
-        status: "pending",
-        user_sell_product_id: uSellId,
-        purchase_id: pId,
-        physical_order_id: poId,
-        product_id: prodId,
-        transaction_id: txId
+        ...uuids
       }])
       .select()
-      .maybeSingle();
+      .single();
 
     if (error) throw error;
 
-    res.json({ success: true, message: "Complaint submitted", data: data || null });
+    res.json({ success: true, message: "Complaint submitted", data });
   } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to submit complaint", details: err.message });
+    console.error("Submit complaint:", err);
+    res.status(500).json({ success: false, error: "Failed to submit complaint" });
   }
 });
 
-// =======================
-// 7️⃣ Send message to complaint (user)
-// =======================
-app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { message } = req.body;
 
-    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
-    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
-
-    const { data, error } = await supabase
-      .from("complaint_messages")
-      .insert([{ complaint_id: id, sender_id: req.user.id, message }])
-      .select()
-      .maybeSingle();
-
-    if (error) throw error;
-    res.json({ success: true, message: "Message sent", data: data || null });
-  } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to send message", details: err.message });
-  }
-});
-
-// =======================
-// 6️⃣ Get latest complaint for user
-// =======================
+// Fetch my complaint
 app.get("/api/complaints/my", requireAuth, async (req, res) => {
   try {
     const { data, error } = await supabase
@@ -2293,15 +2277,34 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
 
     if (error) throw error;
 
-    res.json({ success: true, data: data ? data[0] : null });
+    res.json({ success: true, data: data?.[0] || null });
   } catch (err) {
-    res.status(500).json({
-      success: false,
-      error: "Failed to fetch complaint",
-      details: err.message
-    });
+    console.error("Fetch my complaint:", err);
+    res.status(500).json({ success: false, error: "Failed to fetch complaint" });
   }
 });
+
+// Send message to complaint
+app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
+  try {
+    const { id: complaintId } = req.params;
+    const { message } = req.body;
+    if (!message) return res.status(400).json({ success: false, error: "Message is required" });
+
+    const { data, error } = await supabase
+      .from("complaint_messages")
+      .insert([{ complaint_id: complaintId, sender_id: req.user.id, message }])
+      .select()
+      .single();
+
+    if (error) throw error;
+    res.json({ success: true, message: "Message sent", data });
+  } catch (err) {
+    console.error("Send message:", err);
+    res.status(500).json({ success: false, error: "Failed to send message" });
+  }
+});
+
 
 // =======================
 // 8️⃣ Admin: Get all complaints
@@ -2333,72 +2336,60 @@ app.get("/api/complaints/all", requireAuth, requireAdminHierarchy(["admin", "sub
 
 
 
-// =======================
-// 9️⃣ Admin: Update complaint status
-// =======================
-app.patch("/api/complaints/:id/status", requireAuth, requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
+// Update complaint status (admin)
+app.patch("/api/complaints/:id/status", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+    if (!["pending","in_review","resolved","rejected"].includes(status)) {
+      return res.status(400).json({ success: false, error: "Invalid status" });
+    }
 
-    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
-
-    const validStatuses = ["pending", "in_review", "resolved", "rejected"];
-    if (!validStatuses.includes(status)) return res.status(400).json({ success: false, error: "Invalid status" });
-
-    const { error } = await supabaseAdmin
+    const { error } = await supabase
       .from("complaints")
       .update({ status })
       .eq("id", id);
 
     if (error) throw error;
-
     res.json({ success: true, message: "Complaint status updated" });
   } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to update status", details: err.message });
+    console.error("Update status:", err);
+    res.status(500).json({ success: false, error: "Failed to update status" });
   }
 });
 
-// =======================
-// 🔟 Admin: Send message to complaint
-// =======================
-app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
+// Admin message
+app.post("/api/complaints/:id/message/admin", requireAdminHierarchy(["admin","subadmin","manager"]), async (req, res) => {
   try {
     const { id } = req.params;
     const { message } = req.body;
-
-    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
     if (!message) return res.status(400).json({ success: false, error: "Message is required" });
 
-    const { data, error } = await supabaseAdmin
+    const { data, error } = await supabase
       .from("complaint_messages")
       .insert([{ complaint_id: id, sender_id: req.user.id, message }])
       .select()
-      .maybeSingle();
+      .single();
 
     if (error) throw error;
-    res.json({ success: true, message: "Admin message sent", data: data || null });
+    res.json({ success: true, message: "Admin message sent", data });
   } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to send admin message", details: err.message });
+    console.error("Send admin message:", err);
+    res.status(500).json({ success: false, error: "Failed to send admin message" });
   }
 });
 
-// =======================
-// 1️⃣1️⃣ Cancel complaint (user)
-// =======================
+// Cancel complaint
 app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
-
-    if (!isValidUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
-
-    const { data: complaint, error } = await supabase
+    const { data: complaint, error: fetchError } = await supabase
       .from("complaints")
       .select("id, user_id, status")
       .eq("id", id)
-      .maybeSingle();
+      .single();
 
-    if (error) throw error;
+    if (fetchError) throw fetchError;
     if (!complaint) return res.status(404).json({ success: false, error: "Complaint not found" });
     if (complaint.user_id !== req.user.id) return res.status(403).json({ success: false, error: "You cannot cancel this complaint" });
     if (!["pending", "in_review"].includes(complaint.status)) return res.status(400).json({ success: false, error: "Only pending or in_review complaints can be canceled" });
@@ -2407,14 +2398,14 @@ app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
       .from("complaints")
       .delete()
       .eq("id", id);
-
     if (deleteError) throw deleteError;
+
     res.json({ success: true, message: "Complaint canceled successfully" });
   } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to cancel complaint", details: err.message });
+    console.error("Cancel complaint:", err);
+    res.status(500).json({ success: false, error: "Failed to cancel complaint" });
   }
 });
-
 
 
 
