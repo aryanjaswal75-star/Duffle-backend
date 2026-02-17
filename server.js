@@ -33,7 +33,24 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-app.use(cors());
+
+app.use(cors({
+  origin: "*",
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Key"],
+}));
+
+app.options("*", cors());
+app.use(express.json());
+
+app.use(cors({
+  origin: "*", // or your frontend domain instead of *
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Key"],
+}));
+
+app.options("*", cors());
+
 app.use(express.json());
 // Rate limiter for auth & KYC endpoints
 const limiter = rateLimit({
