@@ -2474,6 +2474,8 @@ setInterval(async () => {
 // -----------------------------
 // POST /api/admin/product/add
 // -----------------------------
+// POST /api/admin/product/add
+// -----------------------------
 app.post(
   "/api/admin/product/add",
   requireAuth,
@@ -2481,9 +2483,7 @@ app.post(
   async (req, res) => {
     try {
       if (!req.headers["content-type"]?.includes("multipart/form-data"))
-        return res
-          .status(400)
-          .json({ success: false, error: "Content-Type must be multipart/form-data" });
+        return res.status(400).json({ success: false, error: "Content-Type must be multipart/form-data" });
 
       const multerHandler = uploadPhysicalProduct.array("images", 10);
 
@@ -2514,35 +2514,48 @@ app.post(
       if ((existingImages?.length || 0) + files.length > 10)
         return res.status(400).json({ success: false, error: "Maximum 10 images per product allowed" });
 
-      // Resize + compress like profile endpoint
       const MAX_IMAGE_SIZE = 300 * 1024; // 300 KB
       const uploadedImages = [];
 
       for (const file of files) {
-        let quality = 80; // start similar to profile
-        let resizedBuffer = await sharp(file.buffer)
-          .resize(512, 512, { fit: "cover", position: "center" }) // same as profile
-          .jpeg({ quality })
-          .toBuffer();
+        let buffer = file.buffer;
+        let quality = 90;
 
-        // Reduce quality iteratively if size > MAX_IMAGE_SIZE
-        while (resizedBuffer.length > MAX_IMAGE_SIZE && quality > 30) {
+        // 1️⃣ Try compressing first (no resize)
+        let compressedBuffer = await sharp(buffer).jpeg({ quality }).toBuffer();
+        while (compressedBuffer.length > MAX_IMAGE_SIZE && quality > 30) {
           quality -= 5;
-          resizedBuffer = await sharp(file.buffer)
+          compressedBuffer = await sharp(buffer).jpeg({ quality }).toBuffer();
+        }
+
+        // 2️⃣ Resize if still too big
+        if (compressedBuffer.length > MAX_IMAGE_SIZE) {
+          quality = 80;
+          compressedBuffer = await sharp(buffer)
             .resize(512, 512, { fit: "cover", position: "center" })
             .jpeg({ quality })
             .toBuffer();
+
+          while (compressedBuffer.length > MAX_IMAGE_SIZE && quality > 30) {
+            quality -= 5;
+            compressedBuffer = await sharp(buffer)
+              .resize(512, 512, { fit: "cover", position: "center" })
+              .jpeg({ quality })
+              .toBuffer();
+          }
         }
 
-        if (resizedBuffer.length > MAX_IMAGE_SIZE) {
+        // 3️⃣ Fail if still too big
+        if (compressedBuffer.length > MAX_IMAGE_SIZE) {
           return res.status(400).json({
             success: false,
-            error: `Cannot compress image ${file.originalname} below ${MAX_IMAGE_SIZE / 1024} KB. Use a smaller image.`,
+            error: `Cannot compress image ${file.originalname} below ${MAX_IMAGE_SIZE / 1024} KB. Please upload a smaller image.`,
           });
         }
 
+        // 4️⃣ Upload to Supabase storage
         const filePath = `${folder}/${Date.now()}_${file.originalname.replace(/\s+/g, "_")}.jpeg`;
-        const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, resizedBuffer, {
+        const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, compressedBuffer, {
           upsert: true,
           contentType: "image/jpeg",
         });
@@ -2552,7 +2565,13 @@ app.post(
         uploadedImages.push({ url: publicUrl, removeKey: filePath });
       }
 
-      // Insert into database
+      // 5️⃣ Delete old product images if needed (optional)
+      if (existingImages?.length) {
+        const oldPaths = existingImages.map(img => img.name);
+        await supabaseAdmin.storage.from(bucket).remove(oldPaths);
+      }
+
+      // 6️⃣ Insert into database
       let data, insertError;
       if (product_type === "digital") {
         const records = uploadedImages.map((img) => ({ symbol, image_url: img.url }));
@@ -2588,6 +2607,8 @@ app.post(
     }
   }
 );
+
+
 
 
 app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
@@ -2659,7 +2680,6 @@ app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
 app.post(
   "/api/admin/purchase-products",
   requireAuth,
@@ -2669,16 +2689,21 @@ app.post(
       const { total_amount, product_type } = req.body;
 
       // Validate body
-      if (!total_amount || isNaN(total_amount) || total_amount <= 0)
-        return res.status(400).json({ success: false, error: "Invalid total_amount" });
+      if (!total_amount || isNaN(total_amount) || total_amount <= 0) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid total_amount"
+        });
+      }
 
-      if (!["digital", "physical"].includes(product_type))
-        return res.status(400).json({ success: false, error: "Invalid product_type" });
+      if (!["digital", "physical"].includes(product_type)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid product_type"
+        });
+      }
 
-      // At this point, requireAdminHierarchy ensures:
-      // req.user.highest_role === 'admin' AND correct x-admin-key
-
-      // Call RPC using service key (supabaseAdmin) — safe because server already validates admin
+      // Call RPC
       const { data, error } = await supabaseAdmin.rpc(
         "admin_purchase_user_listed_products",
         {
@@ -2695,14 +2720,29 @@ app.post(
         });
       }
 
+      // No row returned (should not happen, but safe guard)
+      if (!data || data.length === 0) {
+        return res.status(500).json({
+          success: false,
+          error: "No response from purchase function"
+        });
+      }
+
+      const result = data[0];
+
       res.json({
         success: true,
         message: `Admin purchase executed for ${product_type}`,
-        remaining_amount: data?.[0]?.v_amount_left ?? 0
+        remaining_amount: result.remaining_amount,
+        total_spent: result.total_spent,
+        total_products_purchased: result.total_products_purchased,
+        remaining_products_count: result.remaining_products_count,
+        reason: result.reason,
+        purchases: result.purchases
       });
 
     } catch (err) {
-      console.error("❌ Purchase products error:", err.message);
+      console.error("❌ Purchase products error:", err);
       res.status(500).json({
         success: false,
         error: "Failed to execute admin purchase",
@@ -2711,6 +2751,7 @@ app.post(
     }
   }
 );
+
 
 
 
