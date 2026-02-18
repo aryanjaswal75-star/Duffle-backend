@@ -1763,9 +1763,7 @@ app.get(
   }
 );
 
-// ---------------------------
-// PROMOTE USER
-// ---------------------------
+
 // ---------------------------
 // PROMOTE USER
 // ---------------------------
@@ -1781,6 +1779,7 @@ app.post(
       if (!user_id || !uuidValidate(user_id)) {
         return res.status(400).json({ success: false, error: "Invalid user_id" });
       }
+
       if (!target_role || !ROLE_HIERARCHY[target_role]) {
         return res.status(400).json({ success: false, error: "Invalid target_role" });
       }
@@ -1790,24 +1789,23 @@ app.post(
         return res.status(403).json({ success: false, error: "Cannot change your own role" });
       }
 
-      // 3️⃣ Ensure target user exists
-      await ensureUserExists(user_id);
+      // 3️⃣ Fetch target user's current roles
+      const targetRoles = await getUserRoles(user_id);
+      const currentHighestRole = getHighestRole(targetRoles);
 
-      // 4️⃣ Promote via RPC using service key (RPC enforces hierarchy)
-      const { error } = await supabaseAdmin.rpc("promote_user", {
-        target_user: user_id,
-        target_role
-      });
+      // 4️⃣ Ensure current user can assign the new role
+      if (!canManageRole(req.user.highest_role, target_role)) {
+        return res.status(403).json({ success: false, error: "Not authorized to assign this role" });
+      }
 
+      // 5️⃣ Promote via RPC using service key (bypasses RLS)
+      const { error } = await supabaseAdmin.rpc("promote_user", { target_user: user_id, target_role });
       if (error) throw error;
 
-      // 5️⃣ Log admin action
+      // 6️⃣ Log action
       await logAdminAction(req.user.id, "promote_user", { user_id, target_role });
 
-      return res.json({
-        success: true,
-        message: `User promoted to '${target_role}' successfully`
-      });
+      return res.json({ success: true, message: `User promoted to '${target_role}' successfully` });
     } catch (err) {
       console.error("[Promote] Error:", err.message || err);
       return res.status(500).json({ success: false, error: err.message || "Internal server error" });
@@ -1830,39 +1828,36 @@ app.post(
       if (!user_id || !uuidValidate(user_id)) {
         return res.status(400).json({ success: false, error: "Invalid user_id" });
       }
+
       if (!target_role || !ROLE_HIERARCHY[target_role]) {
         return res.status(400).json({ success: false, error: "Invalid target_role" });
       }
 
       // 2️⃣ Prevent self-demotion
-      if (req.user.id === user_id) {
+      if (user_id === req.user.id) {
         return res.status(403).json({ success: false, error: "Cannot demote yourself" });
       }
 
-      // 3️⃣ Ensure target user exists
-      await ensureUserExists(user_id);
+      // 3️⃣ Ensure current user can demote the target role
+      if (!canManageRole(req.user.highest_role, target_role)) {
+        return res.status(403).json({ success: false, error: "Not authorized to demote this role" });
+      }
 
-      // 4️⃣ Demote via RPC using service key (RPC enforces hierarchy)
-      const { error } = await supabaseAdmin.rpc("demote_user", {
-        target_user: user_id,
-        target_role
-      });
-
+      // 4️⃣ Demote via RPC using service key
+      const { error } = await supabaseAdmin.rpc("demote_user", { target_user: user_id, target_role });
       if (error) throw error;
 
-      // 5️⃣ Log admin action
+      // 5️⃣ Log action
       await logAdminAction(req.user.id, "demote_user", { user_id, target_role });
 
-      return res.json({
-        success: true,
-        message: `Role '${target_role}' removed from user successfully`
-      });
+      return res.json({ success: true, message: `Role '${target_role}' removed from user successfully` });
     } catch (err) {
       console.error("[Demote] Error:", err.message || err);
       return res.status(500).json({ success: false, error: err.message || "Internal server error" });
     }
   }
 );
+
 
 // Get user's purchases
 app.get("/api/user/purchases", requireAuth, async (req, res) => {
