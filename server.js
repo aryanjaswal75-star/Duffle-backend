@@ -1764,53 +1764,54 @@ app.get(
 );
 
 
+// POST /admin/promote
 app.post(
   "/admin/promote",
   requireAuth,
-  requireAdminHierarchy(['admin', 'subadmin', 'manager']),
+  requireAdminHierarchy(["admin", "subadmin", "manager"]),
   async (req, res) => {
     try {
-      const { target_user, target_role } = req.body;
-      if (!target_user || !target_role) {
-        return res.status(400).json({ success: false, error: "target_user & target_role required" });
+      const { user_id, target_role } = req.body;
+
+      // 1️⃣ Validate input
+      if (!user_id || !uuidValidate(user_id)) {
+        return res.status(400).json({ success: false, error: "Invalid user_id" });
+      }
+      if (!target_role || !ROLE_HIERARCHY[target_role]) {
+        return res.status(400).json({ success: false, error: "Invalid target role" });
       }
 
-      if (!ROLE_HIERARCHY[target_role]) {
-        return res.status(400).json({ success: false, error: "Invalid target_role" });
+      // 2️⃣ Prevent self-role assignment
+      if (req.user.id === user_id) {
+        return res.status(403).json({ success: false, error: "Cannot change your own role" });
       }
 
-      // Prevent self-promotion
-      if (target_user === req.user.id) {
-        return res.status(403).json({ success: false, error: "Cannot promote yourself" });
+      // 3️⃣ Fetch target user's roles
+      const targetRoles = await getUserRoles(user_id);
+      const currentHighestRole = getHighestRole(targetRoles);
+
+      // 4️⃣ Check if current user can manage the target role
+      if (!canManageRole(req.user.highest_role, currentHighestRole)) {
+        return res.status(403).json({
+          success: false,
+          error: "Not authorized to assign this role"
+        });
       }
 
-      // ✅ Correctly calculate highest role from roles array
-      const roles = req.user.roles || [];
-      const hierarchyOrder = ["support", "manager", "subadmin", "admin"];
-      const highest_role = roles.reduce((highest, r) => {
-        return hierarchyOrder.indexOf(r) > hierarchyOrder.indexOf(highest) ? r : highest;
-      }, "support"); // default to lowest role if empty
+      // 5️⃣ Update user's roles in DB (example)
+      await supabaseAdmin.rpc("assign_role", { p_user_id: user_id, p_role: target_role });
 
-      console.log("User roles:", roles);
-      console.log("Highest role:", highest_role);
-      console.log("Target role:", target_role);
-      console.log("Can manage?", canManageRole(highest_role, target_role));
+      // 6️⃣ Log admin action
+      await logAdminAction(req.user.id, "assign_role", { user_id, target_role });
 
-      if (!canManageRole(highest_role, target_role)) {
-        return res.status(403).json({ success: false, error: "Cannot promote this role" });
-      }
-
-      // Promote via RPC
-      const { error } = await supabase.rpc("promote_user", { target_user, target_role });
-      if (error) throw error;
-
-      res.json({ success: true, message: `Role '${target_role}' assigned to user ${target_user}` });
+      return res.json({ success: true, message: `User promoted to ${target_role}` });
     } catch (err) {
-      console.error("❌ /admin/promote error:", err.message || err);
-      res.status(400).json({ success: false, error: err.message });
+      console.error("[Promote] Error:", err.message);
+      return res.status(500).json({ success: false, error: "Internal server error" });
     }
   }
 );
+
 
 // ---------------------------
 // DEMOTE USER
