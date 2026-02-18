@@ -395,26 +395,26 @@ const uploadProfile = multer({
     else cb(new Error("Only JPEG/PNG images are allowed"));
   }
 });
-// Multer setup for product images (max 300 KB)
+// Multer setup for product images (NO SIZE LIMIT)
 const uploadProductImage = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 300 * 1024 }, // 300 KB
   fileFilter: (req, file, cb) => {
     const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
     if (allowedTypes.includes(file.mimetype)) cb(null, true);
-    else cb(new Error('Only JPEG/PNG images are allowed'));
+    else cb(new Error("Only JPEG/PNG images are allowed"));
   }
 });
-// Multer setup for physical product images (max 300 KB)
+
+// Multer setup for physical product images (NO SIZE LIMIT)
 const uploadPhysicalProduct = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 300 * 1024 }, // 300 KB
   fileFilter: (req, file, cb) => {
     const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
     if (allowedTypes.includes(file.mimetype)) cb(null, true);
-    else cb(new Error('Only JPEG/PNG images are allowed'));
+    else cb(new Error("Only JPEG/PNG images are allowed"));
   }
 });
+
 const uploadContent = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB
