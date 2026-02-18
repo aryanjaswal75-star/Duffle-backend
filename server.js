@@ -1764,9 +1764,6 @@ app.get(
 );
 
 
-// ---------------------------
-// PROMOTE USER
-// ---------------------------
 app.post(
   "/admin/promote",
   requireAuth,
@@ -1787,7 +1784,17 @@ app.post(
         return res.status(403).json({ success: false, error: "Cannot promote yourself" });
       }
 
-      const highest_role = req.user.highest_role;
+      // ✅ Correctly calculate highest role from roles array
+      const roles = req.user.roles || [];
+      const hierarchyOrder = ["support", "manager", "subadmin", "admin"];
+      const highest_role = roles.reduce((highest, r) => {
+        return hierarchyOrder.indexOf(r) > hierarchyOrder.indexOf(highest) ? r : highest;
+      }, "support"); // default to lowest role if empty
+
+      console.log("User roles:", roles);
+      console.log("Highest role:", highest_role);
+      console.log("Target role:", target_role);
+      console.log("Can manage?", canManageRole(highest_role, target_role));
 
       if (!canManageRole(highest_role, target_role)) {
         return res.status(403).json({ success: false, error: "Cannot promote this role" });
