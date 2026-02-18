@@ -165,6 +165,13 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
   });
   console.log("✅ Razorpay enabled");
 } else console.log("⚠️ Razorpay disabled (no keys)");
+// Define role hierarchy
+const ROLE_HIERARCHY = {
+  admin: 4,
+  subadmin: 3,
+  manager: 2,
+  support: 1
+};
 
 // =======================
 // AUTH MIDDLEWARE
