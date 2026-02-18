@@ -1766,6 +1766,9 @@ app.get(
 // ---------------------------
 // PROMOTE USER
 // ---------------------------
+// ---------------------------
+// PROMOTE USER
+// ---------------------------
 app.post(
   "/admin/promote",
   requireAuth,
@@ -1787,19 +1790,10 @@ app.post(
         return res.status(403).json({ success: false, error: "Cannot change your own role" });
       }
 
-      // 3️⃣ Fetch target user's current roles
-      const targetRoles = await getUserRoles(user_id);
-      const currentHighestRole = getHighestRole(targetRoles);
+      // 3️⃣ Ensure target user exists
+      await ensureUserExists(user_id);
 
-      // 4️⃣ Ensure current user can assign the new role
-      if (!canManageRole(req.user.highest_role, target_role)) {
-        return res.status(403).json({
-          success: false,
-          error: "Not authorized to assign this role"
-        });
-      }
-
-      // 5️⃣ Promote via RPC using service key (bypasses RLS)
+      // 4️⃣ Promote via RPC using service key (RPC enforces hierarchy)
       const { error } = await supabaseAdmin.rpc("promote_user", {
         target_user: user_id,
         target_role
@@ -1807,7 +1801,7 @@ app.post(
 
       if (error) throw error;
 
-      // 6️⃣ Log action
+      // 5️⃣ Log admin action
       await logAdminAction(req.user.id, "promote_user", { user_id, target_role });
 
       return res.json({
@@ -1841,23 +1835,22 @@ app.post(
       }
 
       // 2️⃣ Prevent self-demotion
-      if (user_id === req.user.id) {
+      if (req.user.id === user_id) {
         return res.status(403).json({ success: false, error: "Cannot demote yourself" });
       }
 
-      // 3️⃣ Ensure current user can demote the target role
-      if (!canManageRole(req.user.highest_role, target_role)) {
-        return res.status(403).json({ success: false, error: "Not authorized to demote this role" });
-      }
+      // 3️⃣ Ensure target user exists
+      await ensureUserExists(user_id);
 
-      // 4️⃣ Demote via RPC using service key
+      // 4️⃣ Demote via RPC using service key (RPC enforces hierarchy)
       const { error } = await supabaseAdmin.rpc("demote_user", {
         target_user: user_id,
         target_role
       });
+
       if (error) throw error;
 
-      // 5️⃣ Log action
+      // 5️⃣ Log admin action
       await logAdminAction(req.user.id, "demote_user", { user_id, target_role });
 
       return res.json({
