@@ -2471,6 +2471,9 @@ setInterval(async () => {
 // -----------------------------
 // POST /api/admin/product/add
 // -----------------------------
+// -----------------------------
+// POST /api/admin/product/add
+// -----------------------------
 app.post(
   "/api/admin/product/add",
   requireAuth,
@@ -2482,7 +2485,6 @@ app.post(
           .status(400)
           .json({ success: false, error: "Content-Type must be multipart/form-data" });
 
-      // Multer memory storage, no size limit
       const multerHandler = uploadPhysicalProduct.array("images", 10);
 
       await new Promise((resolve, reject) => {
@@ -2503,7 +2505,7 @@ app.post(
         return res.status(400).json({ success: false, error: "At least one image is required" });
 
       const bucket = product_type === "digital" ? "digital_products" : "physical_products";
-      const table = product_type === "digital" ? "products" : "physical_products";
+      const table = product_type === "digital" ? "product_images" : "physical_products";
       const folder = `products/${symbol}`;
 
       // Check existing images
@@ -2512,22 +2514,22 @@ app.post(
       if ((existingImages?.length || 0) + files.length > 10)
         return res.status(400).json({ success: false, error: "Maximum 10 images per product allowed" });
 
-      // Resize + compress
+      // Resize + compress like profile endpoint
       const MAX_IMAGE_SIZE = 300 * 1024; // 300 KB
       const uploadedImages = [];
 
       for (const file of files) {
-        let quality = 90;
+        let quality = 80; // start similar to profile
         let resizedBuffer = await sharp(file.buffer)
-          .resize({ width: 500, height: 500, fit: "inside", withoutEnlargement: true })
+          .resize(512, 512, { fit: "cover", position: "center" }) // same as profile
           .jpeg({ quality })
           .toBuffer();
 
-        // Reduce quality iteratively if size > 300 KB
+        // Reduce quality iteratively if size > MAX_IMAGE_SIZE
         while (resizedBuffer.length > MAX_IMAGE_SIZE && quality > 30) {
           quality -= 5;
           resizedBuffer = await sharp(file.buffer)
-            .resize({ width: 500, height: 500, fit: "inside", withoutEnlargement: true })
+            .resize(512, 512, { fit: "cover", position: "center" })
             .jpeg({ quality })
             .toBuffer();
         }
@@ -2535,7 +2537,7 @@ app.post(
         if (resizedBuffer.length > MAX_IMAGE_SIZE) {
           return res.status(400).json({
             success: false,
-            error: `Cannot compress image ${file.originalname} below 300 KB. Use a smaller image.`,
+            error: `Cannot compress image ${file.originalname} below ${MAX_IMAGE_SIZE / 1024} KB. Use a smaller image.`,
           });
         }
 
@@ -2546,15 +2548,15 @@ app.post(
         });
         if (uploadError) throw uploadError;
 
-        const imageUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
-        uploadedImages.push({ url: imageUrl, removeKey: filePath });
+        const publicUrl = supabaseAdmin.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
+        uploadedImages.push({ url: publicUrl, removeKey: filePath });
       }
 
       // Insert into database
       let data, insertError;
       if (product_type === "digital") {
         const records = uploadedImages.map((img) => ({ symbol, image_url: img.url }));
-        ({ data, error: insertError } = await supabaseAdmin.from("product_images").insert(records));
+        ({ data, error: insertError } = await supabaseAdmin.from(table).insert(records));
       } else {
         ({ data, error: insertError } = await supabaseAdmin.from(table).insert([
           {
@@ -2580,13 +2582,12 @@ app.post(
         images: uploadedImages,
       });
     } catch (err) {
-      console.error("❌ Add product error:", err);
+      console.error("❌ Add product error:", err.stack || err);
       if (err.status) return res.status(err.status).json({ success: false, error: err.msg });
       res.status(500).json({ success: false, error: "Failed to add product", details: err.message });
     }
   }
 );
-
 
 
 app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
@@ -2602,7 +2603,6 @@ app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin
     const table = product_type === "digital" ? "products" : "physical_products";
     const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
     const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
-    const folder = `products/${symbol}`;
 
     // ---------- VIEW ----------
     if (action === "view") {
@@ -2616,18 +2616,39 @@ app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin
 
     // ---------- UPDATE ----------
     const updatedFields = {};
+
+    // Update product fields
     if (update_data && Object.keys(update_data).length) {
       const { error } = await supabaseAdmin.from(table).update(update_data).eq("symbol", symbol);
       if (error) throw error;
       updatedFields.updated_data = update_data;
     }
 
-    // Delete selected images
-    if (Array.isArray(images_to_delete) && images_to_delete.length) {
-      const deletePaths = images_to_delete.map(img => `products/${symbol}/${img.split("/").pop()}`);
-      await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
-      await supabaseAdmin.from(imageTable).delete().in("image_url", images_to_delete);
-      updatedFields.deleted_images = images_to_delete;
+    // ---------- DELETE IMAGES ----------
+    if (Array.isArray(images_to_delete)) {
+      if (images_to_delete.length === 0) {
+        updatedFields.deleted_images = [];
+        updatedFields.message = "No images provided to delete.";
+      } else {
+        // Check if images exist in database before attempting delete
+        const { data: existingImages } = await supabaseAdmin
+          .from(imageTable)
+          .select("image_url")
+          .in("image_url", images_to_delete);
+
+        if (!existingImages || existingImages.length === 0) {
+          updatedFields.deleted_images = [];
+          updatedFields.message = "No matching images found to delete.";
+        } else {
+          const deletePaths = existingImages.map(img => `products/${symbol}/${img.image_url.split("/").pop()}`);
+          const { error: storageError } = await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
+          if (storageError) console.warn("Storage delete warning:", storageError.message);
+
+          await supabaseAdmin.from(imageTable).delete().in("image_url", existingImages.map(img => img.image_url));
+          updatedFields.deleted_images = existingImages.map(img => img.image_url);
+          updatedFields.message = "Selected images deleted successfully.";
+        }
+      }
     }
 
     res.json({ success: true, message: "Product updated successfully", updatedFields });
@@ -2638,6 +2659,7 @@ app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin
     res.status(500).json({ success: false, error: err.message });
   }
 });
+
 app.post(
   "/api/admin/purchase-products",
   requireAuth,
