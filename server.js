@@ -3502,6 +3502,8 @@ app.get(
 
 // ============================
 // PATCH /staff/orders/:orderId/mark
+// Staff marks an order status
+// support/manager/subadmin/admin only
 // ============================
 app.patch(
   "/staff/orders/:orderId/mark",
@@ -3517,6 +3519,12 @@ app.patch(
         return res.status(400).json({ success: false, error: "Invalid status" });
       }
 
+      // Validate UUID
+      if (!orderId.match(/^[0-9a-fA-F-]{36}$/)) {
+        return res.status(400).json({ success: false, error: "Invalid orderId UUID" });
+      }
+
+      // Confirm order exists
       const { data: orderData, error: fetchError } = await supabase
         .from("physical_orders")
         .select("id")
@@ -3526,6 +3534,7 @@ app.patch(
       if (fetchError) throw fetchError;
       if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
 
+      // Insert mark
       const { data: markData, error: markError } = await supabase
         .from("order_status_marks")
         .insert({
@@ -3541,7 +3550,60 @@ app.patch(
 
       res.json({ success: true, mark: markData });
     } catch (err) {
-      console.error(err.message);
+      console.error("[Staff PATCH /orders/:id/mark] Error:", err.message);
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+);
+
+// ============================
+// GET /staff/orders/:orderId/marks
+// View all status marks for an order
+// ============================
+app.get(
+  "/staff/orders/:orderId/marks",
+  requireAuth,
+  requireAdminHierarchy(["support","manager","subadmin","admin"]),
+  async (req, res) => {
+    try {
+      const { orderId } = req.params;
+
+      // Validate UUID
+      if (!orderId.match(/^[0-9a-fA-F-]{36}$/)) {
+        return res.status(400).json({ success: false, error: "Invalid orderId UUID" });
+      }
+
+      // Fetch marks
+      const { data: marks, error } = await supabase
+        .from("order_status_marks")
+        .select(`
+          id,
+          marked_by,
+          role,
+          marked_status,
+          marked_at
+        `)
+        .eq("order_id", orderId)
+        .order("marked_at", { ascending: true });
+
+      if (error) throw error;
+
+      // Fetch user info separately
+      const userIds = marks.map(m => m.marked_by);
+      const { data: users } = await supabase
+        .from("users")
+        .select("id, name, email")
+        .in("id", userIds);
+
+      // Merge
+      const marksWithUser = marks.map(m => ({
+        ...m,
+        user: users.find(u => u.id === m.marked_by) || null
+      }));
+
+      res.json({ success: true, marks: marksWithUser });
+    } catch (err) {
+      console.error("[Staff GET /orders/:id/marks] Error:", err.message);
       res.status(500).json({ success: false, error: err.message });
     }
   }
@@ -3549,6 +3611,7 @@ app.patch(
 
 // ============================
 // PATCH /admin/orders/:orderId/finalize
+// Only admin finalizes order status
 // ============================
 app.patch(
   "/admin/orders/:orderId/finalize",
@@ -3564,6 +3627,12 @@ app.patch(
         return res.status(400).json({ success: false, error: "Invalid status" });
       }
 
+      // Validate UUID
+      if (!orderId.match(/^[0-9a-fA-F-]{36}$/)) {
+        return res.status(400).json({ success: false, error: "Invalid orderId UUID" });
+      }
+
+      // Confirm order exists
       const { data: orderData, error: fetchError } = await supabase
         .from("physical_orders")
         .select("id")
@@ -3573,6 +3642,7 @@ app.patch(
       if (fetchError) throw fetchError;
       if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
 
+      // Call SQL function
       const { data: updatedOrder, error: updateError } = await supabase.rpc(
         "final_update_physical_order_status",
         { p_order_id: orderData.id, p_new_status: status, p_admin_id: req.user.id }
@@ -3582,47 +3652,12 @@ app.patch(
 
       res.json({ success: true, order: updatedOrder });
     } catch (err) {
-      console.error(err.message);
+      console.error("[Admin PATCH /orders/:id/finalize] Error:", err.message);
       res.status(500).json({ success: false, error: err.message });
     }
   }
 );
 
-// ============================
-// GET /staff/orders/:orderId/marks
-// ============================
-app.get(
-  "/staff/orders/:orderId/marks",
-  requireAuth,
-  requireAdminHierarchy(["support","manager","subadmin","admin"]),
-  async (req, res) => {
-    try {
-      const { orderId } = req.params;
-
-      const { data: marks, error } = await supabase
-        .from("order_status_marks")
-        .select(`
-          id,
-          role,
-          marked_status,
-          marked_at,
-          users!order_status_marks_marked_by_fkey (
-            name,
-            email
-          )
-        `)
-        .eq("order_id", orderId)
-        .order("marked_at", { ascending: true });
-
-      if (error) throw error;
-
-      res.json({ success: true, marks });
-    } catch (err) {
-      console.error(err.message);
-      res.status(500).json({ success: false, error: err.message });
-    }
-  }
-);
 
 
 // CANCEL RESALE LISTING
