@@ -1854,7 +1854,8 @@ app.post(
       // 5️⃣ Log action
       await logAdminAction(req.user.id, "demote_user", { user_id, target_role });
 
-      return res.json({ success: true, message: `Role '${target_role}' removed from user successfully` });
+      return res.json({ success: true, message: `Demoted to ${target_role}` });
+
     } catch (err) {
       console.error("[Demote] Error:", err.message || err);
       return res.status(500).json({ success: false, error: err.message || "Internal server error" });
