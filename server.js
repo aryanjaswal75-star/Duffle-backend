@@ -3508,7 +3508,7 @@ app.get(
 app.patch(
   "/staff/orders/:orderId/mark",
   requireAuth,
-  requireAdminHierarchy(["support","manager","subadmin"]),
+  requireAdminHierarchy(["support","manager","subadmin","admin"]),
   async (req, res) => {
     try {
       const { orderId } = req.params;
