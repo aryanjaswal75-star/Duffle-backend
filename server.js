@@ -3558,7 +3558,7 @@ app.patch(
 
 // ============================
 // GET /staff/orders/:orderId/marks
-// View all status marks for an order
+// Returns all marks with user info
 // ============================
 app.get(
   "/staff/orders/:orderId/marks",
@@ -3573,31 +3573,34 @@ app.get(
         return res.status(400).json({ success: false, error: "Invalid orderId UUID" });
       }
 
-      // Fetch marks
-      const { data: marks, error } = await supabase
+      // 1️⃣ Fetch marks for the order
+      const { data: marks, error: marksError } = await supabase
         .from("order_status_marks")
-        .select(`
-          id,
-          marked_by,
-          role,
-          marked_status,
-          marked_at
-        `)
+        .select("id, marked_by, role, marked_status, marked_at")
         .eq("order_id", orderId)
         .order("marked_at", { ascending: true });
 
-      if (error) throw error;
+      if (marksError) throw marksError;
 
-      // Fetch user info separately
-      const userIds = marks.map(m => m.marked_by);
-      const { data: users } = await supabase
+      if (marks.length === 0) {
+        return res.json({ success: true, marks: [] });
+      }
+
+      // 2️⃣ Fetch users who made the marks
+      const userIds = [...new Set(marks.map(m => m.marked_by))];
+      const { data: users, error: usersError } = await supabase
         .from("users")
         .select("id, name, email")
         .in("id", userIds);
 
-      // Merge
+      if (usersError) throw usersError;
+
+      // 3️⃣ Merge marks with user info
       const marksWithUser = marks.map(m => ({
-        ...m,
+        id: m.id,
+        role: m.role,
+        marked_status: m.marked_status,
+        marked_at: m.marked_at,
         user: users.find(u => u.id === m.marked_by) || null
       }));
 
