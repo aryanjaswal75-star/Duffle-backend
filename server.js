@@ -170,7 +170,8 @@ const ROLE_HIERARCHY = {
   admin: 4,
   subadmin: 3,
   manager: 2,
-  support: 1
+  support: 1,
+  user: 0
 };
 
 // =======================
@@ -245,8 +246,7 @@ function requireAdminHierarchy(allowedRoles = []) {
 
 // Helper: check if manager can manage target role
 function canManageRole(managerRole, targetRole) {
-  const hierarchy = { admin: 4, subadmin: 3, manager: 2, support: 1 };
-  return hierarchy[managerRole] > hierarchy[targetRole];
+  return ROLE_HIERARCHY[managerRole] > ROLE_HIERARCHY[targetRole];
 }
 
 // Helper to get video duration in seconds with cache
@@ -1829,9 +1829,13 @@ app.post(
         return res.status(400).json({ success: false, error: "Invalid user_id" });
       }
 
-      if (!target_role || !ROLE_HIERARCHY[target_role]) {
+      if (
+        !target_role ||
+        !ROLE_HIERARCHY.hasOwnProperty(target_role)
+      ) {
         return res.status(400).json({ success: false, error: "Invalid target_role" });
       }
+
 
       // 2️⃣ Prevent self-demotion
       if (user_id === req.user.id) {
