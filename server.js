@@ -1799,7 +1799,7 @@ app.post(
       }
 
       // 5️⃣ Promote via RPC using service key (bypasses RLS)
-      const { error } = await supabaseAdmin.rpc("promote_user", { target_user: user_id, target_role });
+      const { error } = await supabaseAdmin.rpc("promote_user", { target_user: user_id, target_role, caller: req.user.id });
       if (error) throw error;
 
       // 6️⃣ Log action
@@ -1844,7 +1844,7 @@ app.post(
       }
 
       // 4️⃣ Demote via RPC using service key
-      const { error } = await supabaseAdmin.rpc("demote_user", { target_user: user_id, target_role });
+      const { error } = await supabaseAdmin.rpc("demote_user", { target_user: user_id, target_role, caller: req.user.id });
       if (error) throw error;
 
       // 5️⃣ Log action
