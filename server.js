@@ -1669,6 +1669,9 @@ app.get(
 // ---------------------------
 // GET USERS (FILTERED BY HIERARCHY)
 // ---------------------------
+// ---------------------------
+// GET USERS (FILTERED BY HIERARCHY)
+// ---------------------------
 app.get(
   "/admin/users",
   requireAuth,
@@ -1679,20 +1682,21 @@ app.get(
       const requesterId = req.user.id;
       const highest_role = req.user.highest_role;
 
+      // Support role cannot see anyone
       if (highest_role === 'support') {
         return res.json({ success: true, users: [] });
       }
 
-      // 1️⃣ Fetch users
+      // 1️⃣ Fetch all users
       const { data: users, error: usersError } = await supabase
         .from('users')
         .select('id, email, name')
-        .ilike('email', `%${email}%`)
-        .ilike('name', `%${name}%`);
+        .ilike('email', `%${email}%`) // optional email filter
+        .ilike('name', `%${name}%`);  // optional name filter
 
       if (usersError) throw new Error(usersError.message);
 
-      // 2️⃣ Fetch roles
+      // 2️⃣ Fetch roles for each user
       const usersWithRoles = await Promise.all(
         users.map(async (u) => {
           const { data: roles, error: rolesError } = await supabase
@@ -1701,7 +1705,7 @@ app.get(
           if (rolesError) throw new Error(rolesError.message);
 
           return {
-            id: u.id, // ✅ KEEP internally
+            id: u.id,
             email: u.email,
             name: u.name,
             roles: roles?.map(r => r.role) || ['user']
@@ -1714,26 +1718,31 @@ app.get(
 
       const filteredUsers = usersWithRoles
         .filter(user => {
+          // exclude self
           if (user.id === requesterId) return false;
 
+          // only include users with a lower role than current user
           const targetHighestRole = getHighestRole(user.roles) || 'user';
           return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetHighestRole];
-        })
-        .map(user => ({
-          // ✅ remove id from final output
-          email: user.email,
-          name: user.name,
-          roles: user.roles
-        }));
+        });
 
-      res.json({ success: true, users: filteredUsers });
+      // 4️⃣ Return full info including id (needed for promote/demote)
+      const result = filteredUsers.map(u => ({
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        roles: u.roles
+      }));
 
-    } catch (err) {
-      console.error("❌ /admin/users error:", err.message);
-      res.status(500).json({ success: false, error: err.message });
+      res.json({ success: true, users: result });
+
+    } catch (err: any) {
+      console.error("❌ /admin/users error:", err.message || err);
+      res.status(500).json({ success: false, error: err.message || "Internal server error" });
     }
   }
 );
+
 
 
 // ---------------------------
