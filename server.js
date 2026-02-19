@@ -1705,9 +1705,6 @@ app.get(
 // ---------------------------
 // GET USERS (FILTERED BY HIERARCHY)
 // ---------------------------
-// ---------------------------
-// GET USERS (FILTERED BY HIERARCHY)
-// ---------------------------
 app.get(
   "/admin/users",
   requireAuth,
@@ -1718,18 +1715,20 @@ app.get(
       const requesterId = req.user.id;
       const highest_role = req.user.highest_role;
 
-      if (highest_role === 'support') return res.json({ success: true, users: [] });
+      if (highest_role === 'support') {
+        return res.json({ success: true, users: [] });
+      }
 
-      // 1️⃣ Fetch users WITHOUT joining admin_roles (avoid RLS recursion)
+      // 1️⃣ Fetch users
       const { data: users, error: usersError } = await supabase
         .from('users')
-        .select('id, email, name, created_at')
+        .select('id, email, name')
         .ilike('email', `%${email}%`)
         .ilike('name', `%${name}%`);
 
       if (usersError) throw new Error(usersError.message);
 
-      // 2️⃣ Fetch roles for each user via SECURITY DEFINER function
+      // 2️⃣ Fetch roles
       const usersWithRoles = await Promise.all(
         users.map(async (u) => {
           const { data: roles, error: rolesError } = await supabase
@@ -1738,22 +1737,33 @@ app.get(
           if (rolesError) throw new Error(rolesError.message);
 
           return {
+            id: u.id, // ✅ KEEP internally
             email: u.email,
             name: u.name,
-            roles: roles?.map(r => r.role) || ['normal']
+            roles: roles?.map(r => r.role) || ['user']
           };
         })
       );
 
-      // 3️⃣ Filter by hierarchy & exclude requester
-      const ROLE_HIERARCHY = { support: 1, manager: 2, subadmin: 3, admin: 4 };
-      const filteredUsers = usersWithRoles.filter(user => {
-        if (user.id === requesterId) return false;
-        const targetHighestRole = getHighestRole(user.roles);
-        return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetHighestRole];
-      });
+      // 3️⃣ Filter by hierarchy
+      const ROLE_HIERARCHY = { user: 0, support: 1, manager: 2, subadmin: 3, admin: 4 };
+
+      const filteredUsers = usersWithRoles
+        .filter(user => {
+          if (user.id === requesterId) return false;
+
+          const targetHighestRole = getHighestRole(user.roles) || 'user';
+          return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetHighestRole];
+        })
+        .map(user => ({
+          // ✅ remove id from final output
+          email: user.email,
+          name: user.name,
+          roles: user.roles
+        }));
 
       res.json({ success: true, users: filteredUsers });
+
     } catch (err) {
       console.error("❌ /admin/users error:", err.message);
       res.status(500).json({ success: false, error: err.message });
