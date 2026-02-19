@@ -1672,76 +1672,55 @@ app.get(
 // ---------------------------
 // GET USERS (FILTERED BY HIERARCHY)
 // ---------------------------
-app.get(
-  "/admin/users",
-  requireAuth,
-  requireAdminHierarchy(['admin', 'subadmin', 'manager', 'support']),
-  async (req, res) => {
-    try {
-      const { email = '', name = '' } = req.query;
-      const requesterId = req.user.id;
-      const highest_role = req.user.highest_role;
+app.get("/admin/users", requireAuth, requireAdminHierarchy(['admin','subadmin','manager','support']), async (req,res)=>{
+  try{
+    const { email='', name='' } = req.query;
+    const requesterId = req.user.id;
+    const highest_role = req.user.highest_role;
 
-      // Support role cannot see anyone
-      if (highest_role === 'support') {
-        return res.json({ success: true, users: [] });
-      }
+    if(highest_role==='support') return res.json({ success:true, users:[] });
 
-      // 1️⃣ Fetch all users
-      const { data: users, error: usersError } = await supabase
-        .from('users')
-        .select('id, email, name')
-        .ilike('email', `%${email}%`) // optional email filter
-        .ilike('name', `%${name}%`);  // optional name filter
+    const { data: users, error: usersError } = await supabase
+      .from('users')
+      .select('id,email,name')
+      .ilike('email', `%${email}%`)
+      .ilike('name', `%${name}%`);
 
-      if (usersError) throw new Error(usersError.message);
+    if(usersError) throw new Error(usersError.message);
 
-      // 2️⃣ Fetch roles for each user
-      const usersWithRoles = await Promise.all(
-        users.map(async (u) => {
-          const { data: roles, error: rolesError } = await supabase
-            .rpc('get_user_roles_safe', { p_user_id: u.id });
+    const usersWithRoles = await Promise.all(
+      users.map(async u=>{
+        const { data: roles } = await supabase.rpc('get_user_roles_safe',{p_user_id:u.id});
+        return {
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          roles: roles?.map(r=>r.role || r.role_name) || ['user']
+        };
+      })
+    );
 
-          if (rolesError) throw new Error(rolesError.message);
+    const ROLE_HIERARCHY: Record<string,number> = { user:0, support:1, manager:2, subadmin:3, admin:4 };
 
-          return {
-            id: u.id,
-            email: u.email,
-            name: u.name,
-            roles: roles?.map(r => r.role) || ['user']
-          };
-        })
-      );
-
-      // 3️⃣ Filter by hierarchy
-      const ROLE_HIERARCHY = { user: 0, support: 1, manager: 2, subadmin: 3, admin: 4 };
-
-      const filteredUsers = usersWithRoles
-        .filter(user => {
-          // exclude self
-          if (user.id === requesterId) return false;
-
-          // only include users with a lower role than current user
-          const targetHighestRole = getHighestRole(user.roles) || 'user';
-          return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetHighestRole];
-        });
-
-      // 4️⃣ Return full info including id (needed for promote/demote)
-      const result = filteredUsers.map(u => ({
-        id: u.id,
-        email: u.email,
-        name: u.name,
-        roles: u.roles
-      }));
-
-      res.json({ success: true, users: result });
-
-    } catch (err) {
-      console.error("❌ /admin/users error:", err.message || err);
-      res.status(500).json({ success: false, error: err.message || "Internal server error" });
+    function getHighestRole(roles:string[]): string {
+      return roles.filter(r=>r in ROLE_HIERARCHY)
+                  .sort((a,b)=>ROLE_HIERARCHY[b]-ROLE_HIERARCHY[a])[0] || 'user';
     }
+
+    const filteredUsers = usersWithRoles.filter(u=>{
+      if(u.id===requesterId) return false;
+      const targetRole = getHighestRole(u.roles);
+      return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetRole];
+    });
+
+    res.json({ success:true, users: filteredUsers });
+
+  } catch(err:any){
+    console.error("❌ /admin/users error:", err.message||err);
+    res.status(500).json({ success:false, error: err.message||"Internal server error" });
   }
-);
+});
+
 
 
 
