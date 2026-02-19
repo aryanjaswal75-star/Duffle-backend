@@ -1738,10 +1738,8 @@ app.get(
           if (rolesError) throw new Error(rolesError.message);
 
           return {
-            
             email: u.email,
             name: u.name,
-            
             roles: roles?.map(r => r.role) || ['normal']
           };
         })
