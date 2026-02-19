@@ -1360,63 +1360,87 @@ app.get('/api/admin/kyc/pending', requireAuth,
 /* =======================
    REVIEW KYC (ADMIN)
 ======================= */
-/* =======================
-   REVIEW KYC (ADMIN) - Flexible
-======================= */
-/* =======================
-   REVIEW KYC (ADMIN)
-======================= */
-app.post('/api/admin/kyc/review', requireAuth,
-  requireAdminHierarchy(['admin']), async (req, res) => {
-  try {
-    const { user_id, status, admin_comment } = req.body;
+app.post(
+  '/api/admin/kyc/review',
+  requireAuth,
+  requireAdminHierarchy(['admin']),
+  async (req, res) => {
+    try {
+      const { user_id, status, admin_comment } = req.body;
 
-    if (!user_id || !status) {
-      return res.status(400).json({ success: false, error: "Missing parameters" });
+      if (!user_id || !status) {
+        return res.status(400).json({ success: false, error: "Missing parameters" });
+      }
+
+      if (!['approved', 'rejected'].includes(status)) {
+        return res.status(400).json({ success: false, error: "Invalid status" });
+      }
+
+      const { data: kyc, error: fetchError } = await supabaseAdmin
+        .from('user_kyc')
+        .select('*')
+        .eq('user_id', user_id)
+        .maybeSingle();
+
+      if (fetchError || !kyc) {
+        return res.status(404).json({ success: false, error: "KYC not found" });
+      }
+
+      if (kyc.status !== 'pending') {
+        return res.status(400).json({ success: false, error: "Only pending KYCs can be reviewed" });
+      }
+
+      // =====================
+      // APPROVE
+      // =====================
+      if (status === "approved") {
+        const { error } = await supabaseAdmin.rpc("review_kyc", {
+          p_user_id: user_id,
+          p_status: "approved",
+          p_review_source: "admin"
+        });
+
+        if (error) throw error;
+
+        await supabaseAdmin
+          .from("users")
+          .update({ kyc_verified: true })
+          .eq("id", user_id);
+      }
+
+      // =====================
+      // REJECT = DELETE
+      // =====================
+      if (status === "rejected") {
+        const { error: deleteError } = await supabaseAdmin
+          .from("user_kyc")
+          .delete()
+          .eq("user_id", user_id);
+
+        if (deleteError) throw deleteError;
+
+        await deleteUserKycFiles(user_id);
+      }
+
+      await logAdminAction("admin", "review_kyc", { user_id, status, admin_comment });
+
+      res.json({
+        success: true,
+        message: status === "approved"
+          ? "KYC approved"
+          : "KYC rejected and deleted"
+      });
+
+    } catch (err) {
+      console.error("❌ Admin KYC review failed:", err);
+      res.status(500).json({
+        success: false,
+        error: err.message
+      });
     }
-
-    if (!['approved', 'rejected'].includes(status)) {
-      return res.status(400).json({ success: false, error: "Invalid status" });
-    }
-
-    // Fetch current KYC to ensure it's pending
-    const { data: kyc, error: fetchError } = await supabaseAdmin
-      .from('user_kyc')
-      .select('status')
-      .eq('user_id', user_id)
-      .maybeSingle();
-
-    if (fetchError || !kyc) throw new Error('KYC not found');
-    if (kyc.status !== 'pending') {
-      return res.status(400).json({ success: false, error: "Only pending KYCs can be reviewed" });
-    }
-
-    // Call RPC to update status
-    const { error: reviewError } = await supabaseAdmin.rpc('review_kyc', {
-      p_user_id: user_id,
-      p_status: status,
-      p_review_source: 'admin'
-    });
-
-    if (reviewError) throw reviewError;
-    // DELETE FILES IF REJECTED
-    if (status === "rejected") {
-      await deleteUserKycFiles(user_id);
-    }
-    // Optional: mark user as verified if approved
-    if (status === 'approved') {
-      await supabaseAdmin.from('users').update({ kyc_verified: true }).eq('id', user_id);
-    }
-
-    // Log admin action
-    await logAdminAction('admin', 'review_kyc', { user_id, status, admin_comment });
-
-    res.json({ success: true, message: `KYC ${status} successfully` });
-  } catch (err) {
-    console.error('❌ Admin KYC review failed:', err.message);
-    res.status(500).json({ success: false, error: 'Failed to review KYC' });
   }
-});
+);
+
 
 
 
