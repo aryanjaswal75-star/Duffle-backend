@@ -3502,8 +3502,6 @@ app.get(
 
 // ============================
 // PATCH /staff/orders/:orderId/mark
-// Staff marks an order status
-// support/manager/subadmin only
 // ============================
 app.patch(
   "/staff/orders/:orderId/mark",
@@ -3513,22 +3511,21 @@ app.patch(
     try {
       const { orderId } = req.params;
       const { status } = req.body;
+
       const validStatuses = ['pending','picked_up','packed','shipped','out_for_delivery','delivered','cancelled'];
       if (!validStatuses.includes(status)) {
         return res.status(400).json({ success: false, error: "Invalid status" });
       }
 
-      // Find order
       const { data: orderData, error: fetchError } = await supabase
         .from("physical_orders")
         .select("id")
-        .ilike("id", `${orderId}%`)
+        .eq("id", orderId)
         .maybeSingle();
 
       if (fetchError) throw fetchError;
       if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
 
-      // Insert into order_status_marks
       const { data: markData, error: markError } = await supabase
         .from("order_status_marks")
         .insert({
@@ -3544,7 +3541,7 @@ app.patch(
 
       res.json({ success: true, mark: markData });
     } catch (err) {
-      console.error("[Staff PATCH /orders/:id/mark] Error:", err.message);
+      console.error(err.message);
       res.status(500).json({ success: false, error: err.message });
     }
   }
@@ -3552,7 +3549,6 @@ app.patch(
 
 // ============================
 // PATCH /admin/orders/:orderId/finalize
-// Admin finalizes the status
 // ============================
 app.patch(
   "/admin/orders/:orderId/finalize",
@@ -3562,22 +3558,21 @@ app.patch(
     try {
       const { orderId } = req.params;
       const { status } = req.body;
+
       const validStatuses = ['pending','picked_up','packed','shipped','out_for_delivery','delivered','cancelled'];
       if (!validStatuses.includes(status)) {
         return res.status(400).json({ success: false, error: "Invalid status" });
       }
 
-      // Find order
       const { data: orderData, error: fetchError } = await supabase
         .from("physical_orders")
         .select("id")
-        .ilike("id", `${orderId}%`)
+        .eq("id", orderId)
         .maybeSingle();
 
       if (fetchError) throw fetchError;
       if (!orderData) return res.status(404).json({ success: false, error: "Order not found" });
 
-      // Call SQL function
       const { data: updatedOrder, error: updateError } = await supabase.rpc(
         "final_update_physical_order_status",
         { p_order_id: orderData.id, p_new_status: status, p_admin_id: req.user.id }
@@ -3587,7 +3582,7 @@ app.patch(
 
       res.json({ success: true, order: updatedOrder });
     } catch (err) {
-      console.error("[Admin PATCH /orders/:id/finalize] Error:", err.message);
+      console.error(err.message);
       res.status(500).json({ success: false, error: err.message });
     }
   }
@@ -3595,7 +3590,6 @@ app.patch(
 
 // ============================
 // GET /staff/orders/:orderId/marks
-// View all status marks for an order
 // ============================
 app.get(
   "/staff/orders/:orderId/marks",
@@ -3609,10 +3603,13 @@ app.get(
         .from("order_status_marks")
         .select(`
           id,
-          marked_by:users(name,email),
           role,
           marked_status,
-          marked_at
+          marked_at,
+          users!order_status_marks_marked_by_fkey (
+            name,
+            email
+          )
         `)
         .eq("order_id", orderId)
         .order("marked_at", { ascending: true });
@@ -3621,11 +3618,12 @@ app.get(
 
       res.json({ success: true, marks });
     } catch (err) {
-      console.error("[Staff GET /orders/:id/marks] Error:", err.message);
+      console.error(err.message);
       res.status(500).json({ success: false, error: err.message });
     }
   }
 );
+
 
 // CANCEL RESALE LISTING
 app.post("/resell/cancel", requireAuth, async (req, res) => {
