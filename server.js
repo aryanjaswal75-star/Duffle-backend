@@ -1736,7 +1736,7 @@ app.get(
 
       res.json({ success: true, users: result });
 
-    } catch (err: any) {
+    } catch (err) {
       console.error("❌ /admin/users error:", err.message || err);
       res.status(500).json({ success: false, error: err.message || "Internal server error" });
     }
