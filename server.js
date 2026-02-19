@@ -1399,7 +1399,10 @@ app.post('/api/admin/kyc/review', requireAuth,
     });
 
     if (reviewError) throw reviewError;
-
+    // DELETE FILES IF REJECTED
+    if (status === "rejected") {
+      await deleteUserKycFiles(user_id);
+    }
     // Optional: mark user as verified if approved
     if (status === 'approved') {
       await supabaseAdmin.from('users').update({ kyc_verified: true }).eq('id', user_id);
