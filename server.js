@@ -1673,53 +1673,61 @@ app.get(
 // GET USERS (FILTERED BY HIERARCHY)
 // ---------------------------
 app.get("/admin/users", requireAuth, requireAdminHierarchy(['admin','subadmin','manager','support']), async (req,res)=>{
-  try{
-    const { email='', name='' } = req.query;
+  try {
+    const { email = '', name = '' } = req.query;
     const requesterId = req.user.id;
     const highest_role = req.user.highest_role;
 
-    if(highest_role==='support') return res.json({ success:true, users:[] });
+    // Support level cannot see any users
+    if (highest_role === 'support') return res.json({ success:true, users: [] });
 
+    // Fetch users from Supabase
     const { data: users, error: usersError } = await supabase
       .from('users')
       .select('id,email,name')
       .ilike('email', `%${email}%`)
       .ilike('name', `%${name}%`);
 
-    if(usersError) throw new Error(usersError.message);
+    if (usersError) throw new Error(usersError.message);
 
+    // Fetch roles for each user via RPC
     const usersWithRoles = await Promise.all(
-      users.map(async u=>{
-        const { data: roles } = await supabase.rpc('get_user_roles_safe',{p_user_id:u.id});
+      users.map(async u => {
+        const { data: roles } = await supabase.rpc('get_user_roles_safe', { p_user_id: u.id });
         return {
           id: u.id,
           email: u.email,
           name: u.name,
-          roles: roles?.map(r=>r.role || r.role_name) || ['user']
+          roles: roles?.map(r => r.role || r.role_name) || ['user']
         };
       })
     );
 
-    const ROLE_HIERARCHY: Record<string,number> = { user:0, support:1, manager:2, subadmin:3, admin:4 };
+    // Role hierarchy mapping
+    const ROLE_HIERARCHY = { user: 0, support: 1, manager: 2, subadmin: 3, admin: 4 };
 
-    function getHighestRole(roles:string[]): string {
-      return roles.filter(r=>r in ROLE_HIERARCHY)
-                  .sort((a,b)=>ROLE_HIERARCHY[b]-ROLE_HIERARCHY[a])[0] || 'user';
+    // Determine highest role of a user
+    function getHighestRole(roles) {
+      return roles
+        .filter(r => r in ROLE_HIERARCHY)
+        .sort((a,b) => ROLE_HIERARCHY[b] - ROLE_HIERARCHY[a])[0] || 'user';
     }
 
-    const filteredUsers = usersWithRoles.filter(u=>{
-      if(u.id===requesterId) return false;
+    // Filter users by hierarchy (cannot see equal or higher roles, cannot see self)
+    const filteredUsers = usersWithRoles.filter(u => {
+      if (u.id === requesterId) return false;
       const targetRole = getHighestRole(u.roles);
       return ROLE_HIERARCHY[highest_role] > ROLE_HIERARCHY[targetRole];
     });
 
-    res.json({ success:true, users: filteredUsers });
+    res.json({ success: true, users: filteredUsers });
 
-  } catch(err:any){
-    console.error("❌ /admin/users error:", err.message||err);
-    res.status(500).json({ success:false, error: err.message||"Internal server error" });
+  } catch (err) {
+    console.error("❌ /admin/users error:", err.message || err);
+    res.status(500).json({ success: false, error: err.message || "Internal server error" });
   }
 });
+
 
 
 
