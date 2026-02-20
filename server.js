@@ -2754,6 +2754,7 @@ app.get('/api/products/physical', async (req, res) => {
     const { data, error } = await supabase
       .from('physical_products')
       .select(`
+        id,
         symbol,
         name,
         description,
