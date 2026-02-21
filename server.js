@@ -2599,48 +2599,7 @@ app.post(
     }
   }
 );
-app.post(
-  "/api/admin/product/manage",
-  requireAuth,
-  requireAdminHierarchy(["admin"]),
-  upload.array("images", 10),
-  async (req, res) => {
-    try {
-      const { action, product_type, symbol } = req.body;
-      let { images_to_delete } = req.body;
 
-      if (!action || !product_type || !symbol)
-        return res.status(400).json({ success: false, error: "Missing required fields" });
-
-      if (!["digital", "physical"].includes(product_type))
-        return res.status(400).json({ success: false, error: "Invalid product_type" });
-
-      const table = product_type === "digital" ? "products" : "physical_products";
-      const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
-      const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
-
-      /* ================= VIEW ================= */
-      if (action === "view") {
-        const { data: product, error } = await supabaseAdmin
-          .from(table)
-          .select("*")
-          .eq("symbol", symbol)
-          .maybeSingle();
-        if (error) throw error;
-
-        const { data: images } = await supabaseAdmin
-          .from(imageTable)
-          .select("image_url")
-          .eq("product_symbol", symbol);
-
-        return res.json({ success: true, product, images });
-      }
-
-      /* ================= DELETE PRODUCT ================= */
-      if (action === "delete_product") {
-        const { data: images } = await supabaseAdmin
-          .from(imageTable)
-          
 app.post(
   "/api/admin/product/manage",
   requireAuth,
