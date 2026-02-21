@@ -5659,50 +5659,6 @@ app.get("/admin/payouts", requireAuth, requireAdminHierarchy(["admin"]), async (
   }
 });
 
-// ===============================
-// GET /admin/audit
-// Params: ?page=1&limit=50
-// ===============================
-app.get("/admin/audit", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
-  try {
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 50;
-    const offset = (page - 1) * limit;
-
-    const { data: logsData, error } = await supabase
-      .from("admin_audit")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-
-    if (error) throw error;
-
-    // Fetch actor emails manually
-    const logs = await Promise.all(
-      logsData.map(async (l) => {
-        const { data: user } = await supabase
-          .from("users")
-          .select("email")
-          .eq("id", l.actor)
-          .maybeSingle();
-        return {
-          id: l.id,
-          admin_email: user?.email || l.actor,
-          action: l.action,
-          meta: l.meta,
-          created_at: l.created_at,
-        };
-      })
-    );
-
-    await logAdminAction(req.user.id, "view_audit", { page, limit });
-
-    res.json({ success: true, logs });
-  } catch (err) {
-    console.error("[Admin GET /audit] Error:", err.message);
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
 
 // ===============================
 // POST /admin/retry-payout
