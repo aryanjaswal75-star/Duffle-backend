@@ -2602,76 +2602,112 @@ app.post(
 
 
 
+app.post(
+  "/api/admin/product/manage",
+  requireAuth,
+  requireAdminHierarchy(["admin"]),
+  upload.array("images", 10), // 🔥 ADD THIS
+  async (req, res) => {
+    try {
+      const { action, product_type, symbol, update_data, images_to_delete } = req.body;
 
-app.post("/api/admin/product/manage", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
-  try {
-    const { action, product_type, symbol, update_data, images_to_delete } = req.body;
+      if (!action || !product_type || !symbol)
+        return res.status(400).json({ success: false, error: "Missing required fields" });
 
-    if (!action || !product_type || !symbol)
-      return res.status(400).json({ success: false, error: "Missing required fields" });
+      if (!["digital", "physical"].includes(product_type))
+        return res.status(400).json({ success: false, error: "Invalid product_type" });
 
-    if (!["digital", "physical"].includes(product_type))
-      return res.status(400).json({ success: false, error: "Invalid product_type" });
+      const table = product_type === "digital" ? "products" : "physical_products";
+      const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
+      const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
 
-    const table = product_type === "digital" ? "products" : "physical_products";
-    const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
-    const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
+      // ---------- VIEW ----------
+      if (action === "view") {
+        const { data: product, error } = await supabaseAdmin.from(table).select("*").eq("symbol", symbol).maybeSingle();
+        if (error) throw error;
 
-    // ---------- VIEW ----------
-    if (action === "view") {
-      const { data: product, error } = await supabaseAdmin.from(table).select("*").eq("symbol", symbol).maybeSingle();
-      if (error) throw error;
-      if (!product) return res.status(404).json({ success: false, error: "Product not found" });
+        const { data: images } = await supabaseAdmin.from(imageTable).select("image_url").eq("product_symbol", symbol);
+        return res.json({ success: true, product, images });
+      }
 
-      const { data: images } = await supabaseAdmin.from(imageTable).select("image_url").eq("product_symbol", symbol);
-      return res.json({ success: true, product, images });
-    }
+      const updatedFields = {};
 
-    // ---------- UPDATE ----------
-    const updatedFields = {};
+      // ---------- UPDATE FIELDS ----------
+      if (update_data && Object.keys(update_data).length) {
+        const parsed = typeof update_data === "string" ? JSON.parse(update_data) : update_data;
+        const { error } = await supabaseAdmin.from(table).update(parsed).eq("symbol", symbol);
+        if (error) throw error;
+        updatedFields.updated_data = parsed;
+      }
 
-    // Update product fields
-    if (update_data && Object.keys(update_data).length) {
-      const { error } = await supabaseAdmin.from(table).update(update_data).eq("symbol", symbol);
-      if (error) throw error;
-      updatedFields.updated_data = update_data;
-    }
+      // ---------- DELETE IMAGES ----------
+      if (images_to_delete) {
+        const deleteList = typeof images_to_delete === "string"
+          ? JSON.parse(images_to_delete)
+          : images_to_delete;
 
-    // ---------- DELETE IMAGES ----------
-    if (Array.isArray(images_to_delete)) {
-      if (images_to_delete.length === 0) {
-        updatedFields.deleted_images = [];
-        updatedFields.message = "No images provided to delete.";
-      } else {
-        // Check if images exist in database before attempting delete
-        const { data: existingImages } = await supabaseAdmin
-          .from(imageTable)
-          .select("image_url")
-          .in("image_url", images_to_delete);
+        if (Array.isArray(deleteList) && deleteList.length) {
+          const { data: existingImages } = await supabaseAdmin
+            .from(imageTable)
+            .select("image_url")
+            .in("image_url", deleteList);
 
-        if (!existingImages || existingImages.length === 0) {
-          updatedFields.deleted_images = [];
-          updatedFields.message = "No matching images found to delete.";
-        } else {
-          const deletePaths = existingImages.map(img => `products/${symbol}/${img.image_url.split("/").pop()}`);
-          const { error: storageError } = await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
-          if (storageError) console.warn("Storage delete warning:", storageError.message);
+          if (existingImages?.length) {
+            const deletePaths = existingImages.map(img =>
+              `products/${symbol}/${img.image_url.split("/").pop()}`
+            );
 
-          await supabaseAdmin.from(imageTable).delete().in("image_url", existingImages.map(img => img.image_url));
-          updatedFields.deleted_images = existingImages.map(img => img.image_url);
-          updatedFields.message = "Selected images deleted successfully.";
+            await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
+            await supabaseAdmin.from(imageTable).delete().in(
+              "image_url",
+              existingImages.map(i => i.image_url)
+            );
+
+            updatedFields.deleted_images = existingImages.map(i => i.image_url);
+          }
         }
       }
+
+      // ---------- UPLOAD NEW IMAGES ----------
+      if (req.files && req.files.length) {
+        const uploadedUrls = [];
+
+        for (const file of req.files) {
+          const path = `products/${symbol}/${Date.now()}_${file.originalname}`;
+
+          const { error: uploadError } = await supabaseAdmin.storage
+            .from(storageFolder)
+            .upload(path, file.buffer, { contentType: file.mimetype });
+
+          if (uploadError) throw uploadError;
+
+          const { data: url } = supabaseAdmin.storage
+            .from(storageFolder)
+            .getPublicUrl(path);
+
+          await supabaseAdmin.from(imageTable).insert({
+            product_symbol: symbol,
+            image_url: url.publicUrl
+          });
+
+          uploadedUrls.push(url.publicUrl);
+        }
+
+        updatedFields.uploaded_images = uploadedUrls;
+      }
+
+      return res.json({
+        success: true,
+        message: "Product updated successfully",
+        updatedFields
+      });
+
+    } catch (err) {
+      console.error("❌ Admin manage product error:", err);
+      res.status(500).json({ success: false, error: err.message });
     }
-
-    res.json({ success: true, message: "Product updated successfully", updatedFields });
-
-  } catch (err) {
-    console.error("❌ Admin manage product error:", err);
-    if (err.status) return res.status(err.status).json({ success: false, error: err.msg });
-    res.status(500).json({ success: false, error: err.message });
   }
-});
+);
 app.post(
   "/api/admin/purchase-products",
   requireAuth,
