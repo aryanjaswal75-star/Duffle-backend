@@ -5619,16 +5619,13 @@ app.get("/content/:content_id", async (req, res) => {
   }
 });
 
-// ============================
-// Admin Only: Payouts & Audit Management
-// ============================
 // ==========================
 // GET /admin/payouts
 // Params: ?status=initiated|processed|failed&page=1&limit=50
 // ==========================
 app.get("/admin/payouts", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
-    const status = req.query.status as string | undefined;
+    const status = req.query.status; // remove `as string | undefined`
     const pageNum = Number(req.query.page) || 1;
     const limitNum = Number(req.query.limit) || 50;
     const offset = (pageNum - 1) * limitNum;
@@ -5652,13 +5649,12 @@ app.get("/admin/payouts", requireAuth, requireAdminHierarchy(["admin"]), async (
     res.json({ success: true, payouts: data || [] });
   } catch (err) {
     console.error("[Admin GET /payouts] Error:", err);
-    res.status(500).json({ success: false, error: (err as Error).message });
+    res.status(500).json({ success: false, error: err.message });
   }
 });
 
 // ==========================
 // GET /admin/audit
-// Params: ?page=1&limit=50
 // ==========================
 app.get("/admin/audit", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
@@ -5681,10 +5677,9 @@ app.get("/admin/audit", requireAuth, requireAdminHierarchy(["admin"]), async (re
     res.json({ success: true, logs: data || [] });
   } catch (err) {
     console.error("[Admin GET /audit] Error:", err);
-    res.status(500).json({ success: false, error: (err as Error).message });
+    res.status(500).json({ success: false, error: err.message });
   }
 });
-
 // ==========================
 // POST /admin/retry-payout
 // Body: { payout_id: "<uuid>" }
