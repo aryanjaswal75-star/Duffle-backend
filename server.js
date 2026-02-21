@@ -2599,7 +2599,6 @@ app.post(
     }
   }
 );
-
 app.post(
   "/api/admin/product/manage",
   requireAuth,
@@ -2609,11 +2608,13 @@ app.post(
     try {
       const { action, product_type, symbol, images_to_delete } = req.body;
 
-      if (!action || !product_type || !symbol)
+      if (!action || !product_type || !symbol) {
         return res.status(400).json({ success: false, error: "Missing required fields" });
+      }
 
-      if (!["digital", "physical"].includes(product_type))
+      if (!["digital", "physical"].includes(product_type)) {
         return res.status(400).json({ success: false, error: "Invalid product_type" });
+      }
 
       const table = product_type === "digital" ? "products" : "physical_products";
       const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
@@ -2647,7 +2648,6 @@ app.post(
           const paths = images.map(img =>
             `products/${symbol}/${img.image_url.split("/").pop()}`
           );
-
           await supabaseAdmin.storage.from(storageFolder).remove(paths);
           await supabaseAdmin.from(imageTable).delete().eq("product_symbol", symbol);
         }
@@ -2658,8 +2658,7 @@ app.post(
       }
 
       /* ================= UPDATE FIELDS ================= */
-      const updateFields = {};
-
+      const updateFields: Record<string, any> = {};
       if (req.body.name) updateFields.name = req.body.name;
       if (req.body.price) updateFields.price = req.body.price;
       if (req.body.stock) updateFields.stock = req.body.stock;
@@ -2674,25 +2673,30 @@ app.post(
       }
 
       /* ================= DELETE IMAGES ================= */
+      let deleteList: string[] = [];
       if (images_to_delete) {
-        const deleteList = JSON.parse(images_to_delete);
+        if (typeof images_to_delete === "string") {
+          deleteList = JSON.parse(images_to_delete);
+        } else if (Array.isArray(images_to_delete)) {
+          deleteList = images_to_delete;
+        }
+      }
 
-        if (deleteList.length) {
-          const { data: existingImages } = await supabaseAdmin
-            .from(imageTable)
-            .select("image_url")
-            .in("image_url", deleteList);
+      if (deleteList.length) {
+        const { data: existingImages } = await supabaseAdmin
+          .from(imageTable)
+          .select("image_url")
+          .in("image_url", deleteList);
 
-          if (existingImages?.length) {
-            const deletePaths = existingImages.map(img =>
-              `products/${symbol}/${img.image_url.split("/").pop()}`
-            );
+        if (existingImages?.length) {
+          const deletePaths = existingImages.map(img =>
+            `products/${symbol}/${img.image_url.split("/").pop()}`
+          );
 
-            await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
-            await supabaseAdmin.from(imageTable)
-              .delete()
-              .in("image_url", existingImages.map(i => i.image_url));
-          }
+          await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
+          await supabaseAdmin.from(imageTable)
+            .delete()
+            .in("image_url", existingImages.map(i => i.image_url));
         }
       }
 
@@ -2720,7 +2724,7 @@ app.post(
 
       return res.json({ success: true, message: "Product updated successfully" });
 
-    } catch (err) {
+    } catch (err: any) {
       console.error("❌ Admin manage product error:", err);
       res.status(500).json({ success: false, error: err.message });
     }
