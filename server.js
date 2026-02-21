@@ -2599,7 +2599,6 @@ app.post(
     }
   }
 );
-
 app.post(
   "/api/admin/product/manage",
   requireAuth,
@@ -2607,7 +2606,8 @@ app.post(
   upload.array("images", 10),
   async (req, res) => {
     try {
-      const { action, product_type, symbol, images_to_delete } = req.body;
+      const { action, product_type, symbol } = req.body;
+      let { images_to_delete } = req.body;
 
       if (!action || !product_type || !symbol)
         return res.status(400).json({ success: false, error: "Missing required fields" });
@@ -2645,7 +2645,7 @@ app.post(
 
         if (images?.length) {
           const paths = images.map(img =>
-            `products/${symbol}/${img.image_url.split("/").pop()}`
+            img.image_url.split(`/${storageFolder}/`)[1]
           );
 
           await supabaseAdmin.storage.from(storageFolder).remove(paths);
@@ -2659,7 +2659,6 @@ app.post(
 
       /* ================= UPDATE FIELDS ================= */
       const updateFields = {};
-
       if (req.body.name) updateFields.name = req.body.name;
       if (req.body.price) updateFields.price = req.body.price;
       if (req.body.stock) updateFields.stock = req.body.stock;
@@ -2675,31 +2674,26 @@ app.post(
 
       /* ================= DELETE IMAGES ================= */
       if (images_to_delete) {
-        const deleteList = JSON.parse(images_to_delete);
+        const deleteList = typeof images_to_delete === "string"
+          ? JSON.parse(images_to_delete)
+          : images_to_delete;
 
         if (deleteList.length) {
-          const { data: existingImages } = await supabaseAdmin
-            .from(imageTable)
-            .select("image_url")
+          const deletePaths = deleteList.map(url =>
+            url.split(`/${storageFolder}/`)[1]
+          );
+
+          await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
+          await supabaseAdmin.from(imageTable)
+            .delete()
             .in("image_url", deleteList);
-
-          if (existingImages?.length) {
-            const deletePaths = existingImages.map(img =>
-              `products/${symbol}/${img.image_url.split("/").pop()}`
-            );
-
-            await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
-            await supabaseAdmin.from(imageTable)
-              .delete()
-              .in("image_url", existingImages.map(i => i.image_url));
-          }
         }
       }
 
       /* ================= UPLOAD NEW IMAGES ================= */
       if (req.files?.length) {
         for (const file of req.files) {
-          const path = `products/${symbol}/${Date.now()}_${file.originalname}`;
+          const path = `${symbol}/${Date.now()}_${file.originalname}`;
 
           const { error: uploadError } = await supabaseAdmin.storage
             .from(storageFolder)
