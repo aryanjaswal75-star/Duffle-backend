@@ -2644,7 +2644,7 @@ app.post(
           .select("image_url")
           .eq("product_symbol", symbol);
 
-        if (images?.length) {
+        if (images && images.length > 0) {
           const paths = images.map(img =>
             `products/${symbol}/${img.image_url.split("/").pop()}`
           );
@@ -2658,13 +2658,13 @@ app.post(
       }
 
       /* ================= UPDATE FIELDS ================= */
-      const updateFields: Record<string, any> = {};
+      const updateFields = {};
       if (req.body.name) updateFields.name = req.body.name;
       if (req.body.price) updateFields.price = req.body.price;
       if (req.body.stock) updateFields.stock = req.body.stock;
       if (req.body.description) updateFields.description = req.body.description;
 
-      if (Object.keys(updateFields).length) {
+      if (Object.keys(updateFields).length > 0) {
         const { error } = await supabaseAdmin
           .from(table)
           .update(updateFields)
@@ -2673,7 +2673,7 @@ app.post(
       }
 
       /* ================= DELETE IMAGES ================= */
-      let deleteList: string[] = [];
+      let deleteList = [];
       if (images_to_delete) {
         if (typeof images_to_delete === "string") {
           deleteList = JSON.parse(images_to_delete);
@@ -2682,13 +2682,13 @@ app.post(
         }
       }
 
-      if (deleteList.length) {
+      if (deleteList.length > 0) {
         const { data: existingImages } = await supabaseAdmin
           .from(imageTable)
           .select("image_url")
           .in("image_url", deleteList);
 
-        if (existingImages?.length) {
+        if (existingImages && existingImages.length > 0) {
           const deletePaths = existingImages.map(img =>
             `products/${symbol}/${img.image_url.split("/").pop()}`
           );
@@ -2701,14 +2701,13 @@ app.post(
       }
 
       /* ================= UPLOAD NEW IMAGES ================= */
-      if (req.files?.length) {
+      if (req.files && req.files.length > 0) {
         for (const file of req.files) {
           const path = `products/${symbol}/${Date.now()}_${file.originalname}`;
 
           const { error: uploadError } = await supabaseAdmin.storage
             .from(storageFolder)
             .upload(path, file.buffer, { contentType: file.mimetype });
-
           if (uploadError) throw uploadError;
 
           const { data: url } = supabaseAdmin.storage
@@ -2724,7 +2723,7 @@ app.post(
 
       return res.json({ success: true, message: "Product updated successfully" });
 
-    } catch (err: any) {
+    } catch (err) {
       console.error("❌ Admin manage product error:", err);
       res.status(500).json({ success: false, error: err.message });
     }
