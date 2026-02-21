@@ -5618,11 +5618,10 @@ app.get("/content/:content_id", async (req, res) => {
     res.status(500).json({ success: false, error: err.message });
   }
 });
-
-// server.js (plain JS)
-
+// ===============================
 // GET /admin/payouts
 // Params: ?status=initiated|processed|failed&page=1&limit=50
+// ===============================
 app.get("/admin/payouts", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const status = req.query.status;
@@ -5630,9 +5629,13 @@ app.get("/admin/payouts", requireAuth, requireAdminHierarchy(["admin"]), async (
     const limit = parseInt(req.query.limit) || 50;
     const offset = (page - 1) * limit;
 
+    // Fetch payouts
     let query = supabase
       .from("seller_payouts")
-      .select("*")
+      .select(`
+        *,
+        users!inner(email)
+      `) // join users table to get seller email
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
@@ -5641,50 +5644,79 @@ app.get("/admin/payouts", requireAuth, requireAdminHierarchy(["admin"]), async (
     const { data, error } = await query;
     if (error) throw error;
 
+    const payouts = data.map((p) => ({
+      ...p,
+      seller_email: p.users?.email ?? p.seller_id
+    }));
+
     await logAdminAction(req.user.id, "view_payouts", { status, page, limit });
 
-    res.json({ success: true, payouts: data });
+    res.json({ success: true, payouts });
   } catch (err) {
     console.error("[Admin GET /payouts] Error:", err.message);
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
+// ===============================
 // GET /admin/audit
 // Params: ?page=1&limit=50
+// ===============================
 app.get("/admin/audit", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 50;
     const offset = (page - 1) * limit;
 
+    // Join users to get email for actor
     const { data, error } = await supabase
       .from("admin_audit")
-      .select("*")
+      .select(`
+        id,
+        actor,
+        action,
+        meta,
+        created_at,
+        users!inner(email)
+      `)
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
     if (error) throw error;
 
+    const logs = data.map((l) => ({
+      id: l.id,
+      admin_email: l.users?.email ?? l.actor,
+      action: l.action,
+      meta: l.meta,
+      created_at: l.created_at
+    }));
+
     await logAdminAction(req.user.id, "view_audit", { page, limit });
 
-    res.json({ success: true, logs: data });
+    res.json({ success: true, logs });
   } catch (err) {
     console.error("[Admin GET /audit] Error:", err.message);
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
+// ===============================
 // POST /admin/retry-payout
 // Body: { payout_id: "<uuid>" }
+// ===============================
 app.post("/admin/retry-payout", requireAuth, requireAdminHierarchy(["admin"]), async (req, res) => {
   try {
     const payout_id = req.body.payout_id;
     if (!payout_id) return res.status(400).json({ success: false, error: "payout_id is required" });
 
+    // Fetch payout + user email
     const { data: payout, error: payoutErr } = await supabase
       .from("seller_payouts")
-      .select("*")
+      .select(`
+        *,
+        users!inner(email)
+      `)
       .eq("id", payout_id)
       .maybeSingle();
 
@@ -5692,6 +5724,7 @@ app.post("/admin/retry-payout", requireAuth, requireAdminHierarchy(["admin"]), a
     if (!payout) return res.status(404).json({ success: false, error: "Payout not found" });
     if (payout.status !== "failed") return res.status(400).json({ success: false, error: "Payout is not failed" });
 
+    // Fetch KYC
     const { data: kyc } = await supabase
       .from("kyc")
       .select("*")
@@ -5714,12 +5747,12 @@ app.post("/admin/retry-payout", requireAuth, requireAdminHierarchy(["admin"]), a
     const payoutRequest = {
       account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
       fund_account,
-      amount: parseFloat(payout.amount) * 100, // paise
+      amount: parseFloat(payout.amount) * 100,
       currency: "INR",
       mode: kyc.payout_mode,
       purpose: "payout",
       queue_if_low_balance: true,
-      narration: `Retry payout for user ${payout.seller_id}`,
+      narration: `Retry payout for user ${payout.seller_email ?? payout.seller_id}`,
       reference_id: `manual_retry_${payout.id}_${Date.now()}`
     };
 
@@ -5730,9 +5763,18 @@ app.post("/admin/retry-payout", requireAuth, requireAdminHierarchy(["admin"]), a
       .update({ razorpay_transfer_id: newPayout.id, status: "initiated" })
       .eq("id", payout.id);
 
-    await logAdminAction(req.user.id, "retry_payout", { payout_id: payout.id, new_razorpay_id: newPayout.id });
+    await logAdminAction(req.user.id, "retry_payout", {
+      payout_id: payout.id,
+      new_razorpay_id: newPayout.id,
+      seller_email: payout.seller_email ?? payout.seller_id
+    });
 
-    res.json({ success: true, message: "Payout retried", razorpay_transfer_id: newPayout.id });
+    res.json({
+      success: true,
+      message: "Payout retried",
+      razorpay_transfer_id: newPayout.id,
+      seller_email: payout.seller_email ?? payout.seller_id
+    });
   } catch (err) {
     console.error("[Admin POST /retry-payout] Error:", err.message);
     res.status(500).json({ success: false, error: err.message });
