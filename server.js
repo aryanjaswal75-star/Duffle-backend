@@ -2640,12 +2640,53 @@ app.post(
       if (action === "delete_product") {
         const { data: images } = await supabaseAdmin
           .from(imageTable)
+          
+app.post(
+  "/api/admin/product/manage",
+  requireAuth,
+  requireAdminHierarchy(["admin"]),
+  upload.array("images", 10),
+  async (req, res) => {
+    try {
+      const { action, product_type, symbol, images_to_delete } = req.body;
+
+      if (!action || !product_type || !symbol)
+        return res.status(400).json({ success: false, error: "Missing required fields" });
+
+      if (!["digital", "physical"].includes(product_type))
+        return res.status(400).json({ success: false, error: "Invalid product_type" });
+
+      const table = product_type === "digital" ? "products" : "physical_products";
+      const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
+      const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
+
+      /* ================= VIEW ================= */
+      if (action === "view") {
+        const { data: product, error } = await supabaseAdmin
+          .from(table)
+          .select("*")
+          .eq("symbol", symbol)
+          .maybeSingle();
+        if (error) throw error;
+
+        const { data: images } = await supabaseAdmin
+          .from(imageTable)
+          .select("image_url")
+          .eq("product_symbol", symbol);
+
+        return res.json({ success: true, product, images });
+      }
+
+      /* ================= DELETE PRODUCT ================= */
+      if (action === "delete_product") {
+        const { data: images } = await supabaseAdmin
+          .from(imageTable)
           .select("image_url")
           .eq("product_symbol", symbol);
 
         if (images?.length) {
           const paths = images.map(img =>
-            img.image_url.split(`/${storageFolder}/`)[1]
+            `products/${symbol}/${img.image_url.split("/").pop()}`
           );
 
           await supabaseAdmin.storage.from(storageFolder).remove(paths);
@@ -2659,6 +2700,7 @@ app.post(
 
       /* ================= UPDATE FIELDS ================= */
       const updateFields = {};
+
       if (req.body.name) updateFields.name = req.body.name;
       if (req.body.price) updateFields.price = req.body.price;
       if (req.body.stock) updateFields.stock = req.body.stock;
@@ -2674,26 +2716,31 @@ app.post(
 
       /* ================= DELETE IMAGES ================= */
       if (images_to_delete) {
-        const deleteList = typeof images_to_delete === "string"
-          ? JSON.parse(images_to_delete)
-          : images_to_delete;
+        const deleteList = JSON.parse(images_to_delete);
 
         if (deleteList.length) {
-          const deletePaths = deleteList.map(url =>
-            url.split(`/${storageFolder}/`)[1]
-          );
-
-          await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
-          await supabaseAdmin.from(imageTable)
-            .delete()
+          const { data: existingImages } = await supabaseAdmin
+            .from(imageTable)
+            .select("image_url")
             .in("image_url", deleteList);
+
+          if (existingImages?.length) {
+            const deletePaths = existingImages.map(img =>
+              `products/${symbol}/${img.image_url.split("/").pop()}`
+            );
+
+            await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
+            await supabaseAdmin.from(imageTable)
+              .delete()
+              .in("image_url", existingImages.map(i => i.image_url));
+          }
         }
       }
 
       /* ================= UPLOAD NEW IMAGES ================= */
       if (req.files?.length) {
         for (const file of req.files) {
-          const path = `${symbol}/${Date.now()}_${file.originalname}`;
+          const path = `products/${symbol}/${Date.now()}_${file.originalname}`;
 
           const { error: uploadError } = await supabaseAdmin.storage
             .from(storageFolder)
