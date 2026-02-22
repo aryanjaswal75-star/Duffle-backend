@@ -2498,7 +2498,7 @@ app.post(
         return res.status(400).json({ success: false, error: "Maximum 10 images per product allowed" });
 
       const MAX_IMAGE_SIZE = 300 * 1024; // 300 KB
-      const uploadedImages: { url: string; removeKey: string }[] = [];
+      const uploadedImages = [];
 
       for (const file of files) {
         let buffer = file.buffer;
@@ -2551,7 +2551,7 @@ app.post(
       }
 
       // Insert into DB
-      const insertData: any = {
+      const insertData = {
         symbol,
         name,
         description,
@@ -2623,7 +2623,7 @@ app.post(
 
       /* ===== UPDATE PRODUCT ===== */
       if (action === "update") {
-        const updateFields: any = {};
+        const updateFields = {};
         if (name !== undefined) updateFields.name = name;
         if (description !== undefined) updateFields.description = description;
         if (price !== undefined) updateFields.price = Number(price);
