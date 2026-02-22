@@ -2751,7 +2751,6 @@ app.post(
 
 
 
-
 // GET /api/products/physical
 app.get('/api/products/physical', async (req, res) => {
   try {
@@ -2777,15 +2776,15 @@ app.get('/api/products/physical', async (req, res) => {
 
     // Map each product to ensure frontend can access images array
     const products = (data || []).map(p => {
-      let images: string[] = [];
+      let images = [];
       if (p.all_images && Array.isArray(p.all_images)) images = p.all_images;
       if (p.image_url) images = [p.image_url, ...images];
-      return { ...p, images };
+      return Object.assign({}, p, { images });
     });
 
     res.json({ success: true, products });
 
-  } catch (err: any) {
+  } catch (err) {
     console.error('❌ Fetch physical products error:', err.message);
     res.status(500).json({ success: false, error: 'Failed to fetch products' });
   }
