@@ -2757,7 +2757,7 @@ app.post(
       }
 
       return res.status(400).json({ success: false, error: "Invalid action" });
-    } catch (err: any) {
+    } catch (err) {
       console.error("❌ Admin manage product error:", err);
       return res.status(500).json({ success: false, error: err.message || "Server error" });
     }
