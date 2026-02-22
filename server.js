@@ -2469,9 +2469,8 @@ app.post(
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
-      if (!req.headers["content-type"]?.includes("multipart/form-data")) {
+      if (!req.headers["content-type"]?.includes("multipart/form-data"))
         return res.status(400).json({ success: false, error: "Content-Type must be multipart/form-data" });
-      }
 
       // Multer handler
       const multerHandler = uploadPhysicalProduct.array("images", 10);
@@ -2481,13 +2480,12 @@ app.post(
 
       const { product_type, symbol, name, description, price, stock, max_resell_price, returnable } = req.body;
 
-      if (!["digital", "physical"].includes(product_type)) return res.status(400).json({ success: false, error: "Invalid product_type" });
+      if (!["digital", "physical"].includes(product_type))
+        return res.status(400).json({ success: false, error: "Invalid product_type" });
       if (!symbol) return res.status(400).json({ success: false, error: "Missing symbol" });
-      if (!name) return res.status(400).json({ success: false, error: "Missing product name" });
-      if (!price || isNaN(price)) return res.status(400).json({ success: false, error: "Invalid price" });
 
-      const files = req.files || [];
-      if (!files.length) return res.status(400).json({ success: false, error: "At least one image is required" });
+      const files = req.files;
+      if (!files?.length) return res.status(400).json({ success: false, error: "At least one image is required" });
 
       const bucket = product_type === "digital" ? "digital_products" : "physical_products";
       const table = product_type === "digital" ? "products" : "physical_products";
@@ -2496,14 +2494,12 @@ app.post(
       // Check existing images
       const { data: existingImages = [], error: listError } = await supabaseAdmin.storage.from(bucket).list(folder);
       if (listError) throw listError;
-      if ((existingImages.length || 0) + files.length > 10) {
+      if ((existingImages?.length || 0) + files.length > 10)
         return res.status(400).json({ success: false, error: "Maximum 10 images per product allowed" });
-      }
 
       const MAX_IMAGE_SIZE = 300 * 1024; // 300 KB
       const uploadedImages = [];
 
-      // Compress & upload images
       for (const file of files) {
         let buffer = file.buffer;
         let quality = 90;
@@ -2548,28 +2544,32 @@ app.post(
         uploadedImages.push({ url: publicUrl, removeKey: filePath });
       }
 
+      // Remove old images if exist
+      if (existingImages?.length) {
+        const oldPaths = existingImages.map(img => img.name);
+        await supabaseAdmin.storage.from(bucket).remove(oldPaths);
+      }
+
       // Insert into DB
       const insertData = {
         symbol,
         name,
-        description: description || "",
+        description,
         price: Number(price),
         stock: Number(stock) || 0,
         max_resell_price: max_resell_price ? Number(max_resell_price) : null,
         image_url: uploadedImages[0].url,
-        all_images: uploadedImages.map((img) => img.url),
+        all_images: uploadedImages.map(img => img.url),
       };
-
       if (product_type === "physical") insertData.returnable = returnable === "true";
 
       const { data, error: insertError } = await supabaseAdmin.from(table).insert([insertData]).select();
       if (insertError) throw insertError;
-      const insertedProduct = data[0];
 
       res.json({
         success: true,
         message: `${uploadedImages.length} images added for ${product_type} product`,
-        product: insertedProduct,
+        product: data[0], // <- return single object instead of array
         images: uploadedImages,
       });
     } catch (err) {
@@ -2592,25 +2592,26 @@ app.post(
     try {
       const { action, product_type, symbol, name, description, price, stock, max_resell_price, returnable, images_to_delete } = req.body;
 
-      if (!action || !product_type || !symbol) return res.status(400).json({ success: false, error: "Missing required fields" });
+      if (!action || !product_type || !symbol)
+        return res.status(400).json({ success: false, error: "Missing required fields" });
 
       const table = product_type === "digital" ? "products" : "physical_products";
       const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
 
-      // ===== VIEW =====
+      /* ===== VIEW ===== */
       if (action === "view") {
         const { data: product, error } = await supabaseAdmin.from(table).select("*").eq("symbol", symbol).maybeSingle();
         if (error) throw error;
         return res.json({ success: true, product });
       }
 
-      // ===== DELETE PRODUCT =====
+      /* ===== DELETE PRODUCT ===== */
       if (action === "delete_product") {
         const { data: product, error } = await supabaseAdmin.from(table).select("all_images").eq("symbol", symbol).single();
         if (error) throw error;
 
         if (product?.all_images?.length) {
-          const paths = product.all_images.map((url) => url.split(`/storage/v1/object/public/${storageFolder}/`)[1] || url);
+          const paths = product.all_images.map(url => url.split(`/storage/v1/object/public/${storageFolder}/`)[1] || url);
           if (paths.length) await supabaseAdmin.storage.from(storageFolder).remove(paths);
         }
 
@@ -2620,7 +2621,7 @@ app.post(
         return res.json({ success: true, message: "Product deleted" });
       }
 
-      // ===== UPDATE PRODUCT =====
+      /* ===== UPDATE PRODUCT ===== */
       if (action === "update") {
         const updateFields = {};
         if (name !== undefined) updateFields.name = name;
@@ -2640,9 +2641,9 @@ app.post(
         if (images_to_delete) {
           const deleteList = typeof images_to_delete === "string" ? JSON.parse(images_to_delete) : images_to_delete;
           if (deleteList.length) {
-            const deletePaths = deleteList.map((url) => url.split(`/storage/v1/object/public/${storageFolder}/`)[1] || url);
+            const deletePaths = deleteList.map(url => url.split(`/storage/v1/object/public/${storageFolder}/`)[1] || url);
             await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
-            currentImages = currentImages.filter((img) => !deleteList.includes(img));
+            currentImages = currentImages.filter(img => !deleteList.includes(img));
           }
         }
 
@@ -2665,9 +2666,8 @@ app.post(
 
         const { data: updatedData, error: updateErr } = await supabaseAdmin.from(table).update(updateFields).eq("symbol", symbol).select();
         if (updateErr) throw updateErr;
-        const updatedProduct = updatedData[0];
 
-        return res.json({ success: true, message: "Product updated successfully", product: updatedProduct });
+        return res.json({ success: true, message: "Product updated successfully", product: updatedData[0] });
       }
 
       return res.status(400).json({ success: false, error: "Invalid action" });
