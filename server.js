@@ -2460,14 +2460,7 @@ setInterval(async () => {
     console.error("[Cleanup] Failed to delete old complaints:", err.message);
   }
 }, CLEANUP_INTERVAL);
-// -----------------------------
 // POST /api/admin/product/add
-// -----------------------------
-// -----------------------------
-// POST /api/admin/product/add
-// -----------------------------
-// POST /api/admin/product/add
-// -----------------------------
 app.post(
   "/api/admin/product/add",
   requireAuth,
@@ -2497,7 +2490,7 @@ app.post(
         return res.status(400).json({ success: false, error: "At least one image is required" });
 
       const bucket = product_type === "digital" ? "digital_products" : "physical_products";
-      const table = product_type === "digital" ? "product_images" : "physical_products";
+      const table = product_type === "digital" ? "products" : "physical_products"; // ✅ FIX HERE
       const folder = `products/${symbol}`;
 
       // Check existing images
@@ -2512,22 +2505,17 @@ app.post(
       for (const file of files) {
         let buffer = file.buffer;
         let quality = 90;
-
-        // 1️⃣ Try compressing first (no resize)
         let compressedBuffer = await sharp(buffer).jpeg({ quality }).toBuffer();
         while (compressedBuffer.length > MAX_IMAGE_SIZE && quality > 30) {
           quality -= 5;
           compressedBuffer = await sharp(buffer).jpeg({ quality }).toBuffer();
         }
-
-        // 2️⃣ Resize if still too big
         if (compressedBuffer.length > MAX_IMAGE_SIZE) {
           quality = 80;
           compressedBuffer = await sharp(buffer)
             .resize(512, 512, { fit: "cover", position: "center" })
             .jpeg({ quality })
             .toBuffer();
-
           while (compressedBuffer.length > MAX_IMAGE_SIZE && quality > 30) {
             quality -= 5;
             compressedBuffer = await sharp(buffer)
@@ -2536,8 +2524,6 @@ app.post(
               .toBuffer();
           }
         }
-
-        // 3️⃣ Fail if still too big
         if (compressedBuffer.length > MAX_IMAGE_SIZE) {
           return res.status(400).json({
             success: false,
@@ -2545,7 +2531,6 @@ app.post(
           });
         }
 
-        // 4️⃣ Upload to Supabase storage
         const filePath = `${folder}/${Date.now()}_${file.originalname.replace(/\s+/g, "_")}.jpeg`;
         const { error: uploadError } = await supabaseAdmin.storage.from(bucket).upload(filePath, compressedBuffer, {
           upsert: true,
@@ -2557,17 +2542,27 @@ app.post(
         uploadedImages.push({ url: publicUrl, removeKey: filePath });
       }
 
-      // 5️⃣ Delete old product images if needed (optional)
       if (existingImages?.length) {
         const oldPaths = existingImages.map(img => img.name);
         await supabaseAdmin.storage.from(bucket).remove(oldPaths);
       }
 
-      // 6️⃣ Insert into database
+      // Insert into database
       let data, insertError;
       if (product_type === "digital") {
-        const records = uploadedImages.map((img) => ({ symbol, image_url: img.url }));
-        ({ data, error: insertError } = await supabaseAdmin.from(table).insert(records));
+        // ✅ Insert into `products` table
+        ({ data, error: insertError } = await supabaseAdmin.from(table).insert([
+          {
+            symbol,
+            name,
+            description,
+            price,
+            stock: stock || 0,
+            max_resell_price: max_resell_price || null, // include MRP for digital
+            image_url: uploadedImages[0].url,
+            all_images: uploadedImages.map(img => img.url),
+          },
+        ]));
       } else {
         ({ data, error: insertError } = await supabaseAdmin.from(table).insert([
           {
