@@ -2624,7 +2624,6 @@ app.post(
       }
 
       const table = product_type === "digital" ? "products" : "physical_products";
-      const imageTable = product_type === "digital" ? "product_images" : "physical_product_images";
       const storageFolder = product_type === "digital" ? "digital_products" : "physical_products";
 
       /* ================= VIEW ================= */
@@ -2636,114 +2635,116 @@ app.post(
           .maybeSingle();
         if (error) throw error;
 
-        const { data: images } = await supabaseAdmin
-          .from(imageTable)
-          .select("image_url")
-          .eq("product_symbol", symbol);
-
-        return res.json({ success: true, product, images });
+        return res.json({ success: true, product });
       }
 
       /* ================= DELETE PRODUCT ================= */
       if (action === "delete_product") {
-        const { data: images } = await supabaseAdmin
-          .from(imageTable)
-          .select("image_url")
-          .eq("product_symbol", symbol);
+        const { data: product } = await supabaseAdmin
+          .from(table)
+          .select("all_images")
+          .eq("symbol", symbol)
+          .single();
 
-        if (images?.length) {
-          const paths = images.map(img =>
-            `${symbol}/${img.image_url.split("/").pop()}`
+        if (product?.all_images?.length) {
+          const paths = product.all_images.map(url =>
+            `products/${symbol}/${url.split("/").pop()}`
           );
-
           await supabaseAdmin.storage.from(storageFolder).remove(paths);
-          await supabaseAdmin.from(imageTable).delete().eq("product_symbol", symbol);
         }
 
         await supabaseAdmin.from(table).delete().eq("symbol", symbol);
-
         return res.json({ success: true, message: "Product deleted" });
       }
 
       /* ================= UPDATE PRODUCT ================= */
-if (action === "update") {
-  const updateFields = {};
+      if (action === "update") {
+        const updateFields = {};
 
-  if (name !== undefined) updateFields.name = name;
-  if (description !== undefined) updateFields.description = description;
-  if (price !== undefined) updateFields.price = Number(price);
-  if (stock !== undefined) updateFields.stock = Number(stock);
-  if (max_resell_price !== undefined) updateFields.max_resell_price = Number(max_resell_price);
-  if (returnable !== undefined) updateFields.returnable = returnable === "true" || returnable === true;
+        if (name !== undefined) updateFields.name = name;
+        if (description !== undefined) updateFields.description = description;
+        if (price !== undefined) updateFields.price = Number(price);
+        if (stock !== undefined) updateFields.stock = Number(stock);
+        if (max_resell_price !== undefined) updateFields.max_resell_price = Number(max_resell_price);
+        if (returnable !== undefined) updateFields.returnable = returnable === "true" || returnable === true;
 
-  /* ===== GET EXISTING IMAGES ===== */
-  const { data: product, error: fetchErr } = await supabaseAdmin
-    .from(table)
-    .select("all_images")
-    .eq("symbol", symbol)
-    .single();
+        /* ===== GET EXISTING IMAGES ===== */
+        const { data: product, error: fetchErr } = await supabaseAdmin
+          .from(table)
+          .select("all_images")
+          .eq("symbol", symbol)
+          .single();
 
-  if (fetchErr) throw fetchErr;
+        if (fetchErr) throw fetchErr;
 
-  let currentImages = product.all_images || [];
+        let currentImages = product.all_images || [];
 
-  /* ===== DELETE IMAGES ===== */
-  let deleteList = [];
-  if (images_to_delete) {
-    deleteList = typeof images_to_delete === "string"
-      ? JSON.parse(images_to_delete)
-      : images_to_delete;
-  }
+        /* ===== DELETE IMAGES ===== */
+        let deleteList = [];
+        if (images_to_delete) {
+          deleteList = typeof images_to_delete === "string"
+            ? JSON.parse(images_to_delete)
+            : images_to_delete;
+        }
 
-  if (deleteList.length) {
-    const deletePaths = deleteList.map(url =>
-      `products/${symbol}/${url.split("/").pop()}`
-    );
+        if (deleteList.length) {
+          const deletePaths = deleteList.map(url =>
+            `products/${symbol}/${url.split("/").pop()}`
+          );
 
-    await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
-    currentImages = currentImages.filter(img => !deleteList.includes(img));
-  }
+          await supabaseAdmin.storage.from(storageFolder).remove(deletePaths);
+          currentImages = currentImages.filter(img => !deleteList.includes(img));
+        }
 
-  /* ===== UPLOAD NEW IMAGES ===== */
-  if (req.files?.length) {
-    for (const file of req.files) {
-      const path = `products/${symbol}/${Date.now()}_${file.originalname}`;
+        /* ===== UPLOAD NEW IMAGES ===== */
+        if (req.files?.length) {
+          for (const file of req.files) {
+            const path = `products/${symbol}/${Date.now()}_${file.originalname}`;
 
-      const { error: uploadError } = await supabaseAdmin.storage
-        .from(storageFolder)
-        .upload(path, file.buffer, { contentType: file.mimetype });
+            const { error: uploadError } = await supabaseAdmin.storage
+              .from(storageFolder)
+              .upload(path, file.buffer, { contentType: file.mimetype });
 
-      if (uploadError) throw uploadError;
+            if (uploadError) throw uploadError;
 
-      const { data } = supabaseAdmin.storage
-        .from(storageFolder)
-        .getPublicUrl(path);
+            const { data } = supabaseAdmin.storage
+              .from(storageFolder)
+              .getPublicUrl(path);
 
-      currentImages.push(data.publicUrl);
+            currentImages.push(data.publicUrl);
+          }
+        }
+
+        /* ===== MAX 10 CHECK ===== */
+        if (currentImages.length > 10) {
+          return res.status(400).json({
+            success: false,
+            error: "Maximum 10 images allowed"
+          });
+        }
+
+        /* ===== UPDATE DB ===== */
+        updateFields.all_images = currentImages;
+        updateFields.image_url = currentImages[0] || null;
+
+        const { error: updateErr } = await supabaseAdmin
+          .from(table)
+          .update(updateFields)
+          .eq("symbol", symbol);
+
+        if (updateErr) throw updateErr;
+
+        return res.json({ success: true, message: "Product updated successfully" });
+      }
+
+      return res.status(400).json({ success: false, error: "Invalid action" });
+
+    } catch (err) {
+      console.error("❌ Admin manage product error:", err);
+      res.status(500).json({ success: false, error: err.message });
     }
   }
-
-  /* ===== MAX 10 CHECK ===== */
-  if (currentImages.length > 10) {
-    return res.status(400).json({
-      success: false,
-      error: "Maximum 10 images allowed"
-    });
-  }
-
-  /* ===== UPDATE DB ===== */
-  updateFields.all_images = currentImages;
-  updateFields.image_url = currentImages[0] || null;
-
-  const { error: updateErr } = await supabaseAdmin
-    .from(table)
-    .update(updateFields)
-    .eq("symbol", symbol);
-
-  if (updateErr) throw updateErr;
-
-  return res.json({ success: true, message: "Product updated successfully" });
-}
+);
 app.post(
   "/api/admin/purchase-products",
   requireAuth,
