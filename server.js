@@ -1519,10 +1519,12 @@ app.get("/products", async (req, res) => {
   if (error) return res.status(400).json({ success: false, error: error.message });
   res.json({ success: true, products: data });
 });
+// GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
 app.get("/product/:product_id", async (req, res) => {
   try {
     const { product_id } = req.params;
 
+    // Validate UUID format
     if (!/^[0-9a-fA-F-]{36}$/.test(product_id)) {
       return res.status(400).json({ success: false, error: "Invalid product id" });
     }
@@ -1530,7 +1532,9 @@ app.get("/product/:product_id", async (req, res) => {
     let product = null;
     let productType = null;
 
-    // 1️⃣ Try digital product
+    // =======================
+    // 1️⃣ Try fetching digital product
+    // =======================
     const { data: digitalProduct, error: digitalErr } = await supabase
       .from("products")
       .select(`id,name,description,image_url,all_images,price,stock,max_resell_price`)
@@ -1544,7 +1548,9 @@ app.get("/product/:product_id", async (req, res) => {
       product = digitalProduct;
       productType = "digital";
     } else {
-      // 2️⃣ Try physical product
+      // =======================
+      // 2️⃣ Try fetching physical product
+      // =======================
       const { data: physicalProduct, error: physicalErr } = await supabase
         .from("physical_products")
         .select(`id,name,description,image_url,all_images,price,stock,max_resell_price,returnable`)
@@ -1560,12 +1566,18 @@ app.get("/product/:product_id", async (req, res) => {
       }
     }
 
-    if (!product) return res.status(404).json({ success: false, error: "Product not found" });
+    if (!product) {
+      return res.status(404).json({ success: false, error: "Product not found" });
+    }
 
-    // 3️⃣ Merge main + JSONB images
+    // =======================
+    // Merge main + JSONB images
+    // =======================
     const allImages = [product.image_url, ...(product.all_images || [])].filter(Boolean);
 
-    // 4️⃣ Seller listing
+    // =======================
+    // 3️⃣ Fetch seller listing if any
+    // =======================
     const { data: sellerListing, error: sellerErr } = await supabase
       .from("user_sell_products")
       .select(`
@@ -1585,39 +1597,45 @@ app.get("/product/:product_id", async (req, res) => {
 
     if (sellerErr) throw sellerErr;
 
-    // 5️⃣ Build response
-    const baseProduct: any = {
+    // =======================
+    // 4️⃣ Build response
+    // =======================
+    const baseProduct = {
       id: product.id,
       name: product.name,
       description: product.description,
       images: allImages,
       quantity: product.stock,
-      // Always include returnable (default false for digital)
-      returnable: productType === "physical" ? product.returnable : false
+      returnable: productType === "physical" ? product.returnable : false,
+      mrp: product.max_resell_price || product.price
     };
 
-    // Always include max_resell_price
     if (sellerListing) {
-      baseProduct.price = sellerListing.sell_price;
-      baseProduct.max_resell_price = Number(sellerListing.sell_price) * 1.5;
       baseProduct.seller = {
         name: sellerListing.users?.name || "Unknown",
         profile_image: sellerListing.users?.profile_image_url || null,
-        quantity_left: sellerListing.quantity
+        price: sellerListing.sell_price,
+        quantity_left: sellerListing.quantity,
+        max_resell_price: Number(sellerListing.sell_price) * 1.5
       };
     } else {
-      baseProduct.price = product.price;
-      baseProduct.max_resell_price = product.max_resell_price || product.price;
-      baseProduct.platform = true; // mark as platform listing
+      baseProduct.platform = {
+        price: product.price,
+        quantity: product.stock,
+        max_resell_price: product.max_resell_price
+      };
     }
 
+    // =======================
+    // 5️⃣ Send response
+    // =======================
     res.json({ success: true, product: baseProduct });
 
   } catch (err) {
     console.error("❌ get single product error:", err);
     res.status(500).json({ success: false, error: err.message });
   }
-});;
+});
 // ---------------------------
 // GET MY ROLE
 // ---------------------------
