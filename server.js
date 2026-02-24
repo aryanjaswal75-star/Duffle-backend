@@ -835,31 +835,28 @@ app.get("/users/profile", requireAuth, async (req, res) => {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-    // Use the user from requireAuth
-    const supabaseUser = req.user; // Already has id, email, etc.
-
-    // Fetch profile from your users table
-    const { data: profile, error: profileError } = await supabase
+    // Fetch user profile from Supabase
+    const { data: profile, error } = await supabase
       .from("users")
       .select("name, is_premium, profile_image_url, referral_code")
-      .eq("id", supabaseUser.id)
-      .maybeSingle();
+      .eq("id", userId)
+      .single(); // use single() instead of maybeSingle() for RLS safety
 
-    if (profileError) throw profileError;
+    if (error) throw error;
 
-    // Respond with only profile info
     res.json({
       success: true,
       user: {
-        email: supabaseUser.email,
-        name: profile?.name || "",
-        is_premium: profile?.is_premium || false,
-        profile_image_url: profile?.profile_image_url || null,
-        referral_code: profile?.referral_code || null,
+        email: req.user.email,
+        name: profile.name,
+        is_premium: profile.is_premium,
+        profile_image_url: profile.profile_image_url || null,
+        referral_code: profile.referral_code || null,
       },
     });
   } catch (err) {
-    res.status(401).json({ success: false, error: err.message });
+    console.error("GET /users/profile error:", err);
+    res.status(500).json({ success: false, error: err.message || "Internal server error" });
   }
 });
 // GET /terms/latest (auth required)
@@ -998,64 +995,47 @@ app.get('/referral-code', requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Server error" });
   }
 });
-
-
-// POST /users/profile-image
-// POST /users/profile-image
-// POST /users/profile-image
 app.post(
   "/users/profile-image",
-  requireAuth,              // attaches req.user.id
-  uploadProfile.single("image"), // multer middleware
+  requireAuth,
+  uploadProfile.single("image"),
   async (req, res) => {
     try {
       const userId = req.user.id;
       const bucket = "profile";
 
-      // 1️⃣ Check uploaded file exists
+      // 1️⃣ Check file exists
       if (!req.file) {
-        return res.status(400).json({
-          success: false,
-          error: "No file uploaded"
-        });
+        return res.status(400).json({ success: false, error: "No file uploaded" });
       }
 
-      // 2️⃣ Resize & compress image
+      // 2️⃣ Resize & compress
       const resizedImage = await sharp(req.file.buffer)
-        .resize(512, 512, { fit: "cover", position: "center" })
-        .jpeg({ quality: 80 }) // adjust quality to reduce size
+        .resize(512, 512, { fit: "cover" })
+        .jpeg({ quality: 80 })
         .toBuffer();
 
-      // 3️⃣ Check compressed size <= 500 KB
-      const maxSize = 500 * 1024; // 500 KB
-      if (resizedImage.length > maxSize) {
-        return res.status(400).json({
-          success: false,
-          error: "image exceeds 500 KB. Please upload a smaller size image."
-        });
+      // 3️⃣ Check size <= 500 KB
+      if (resizedImage.length > 500 * 1024) {
+        return res.status(400).json({ success: false, error: "Image exceeds 500 KB" });
       }
 
-      // 4️⃣ Get old profile image path
+      // 4️⃣ Fetch old image URL
       const { data: userRow, error: fetchError } = await supabaseAdmin
         .from("users")
         .select("profile_image_url")
         .eq("id", userId)
         .single();
-
       if (fetchError) throw fetchError;
 
       const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
       // 5️⃣ Upload new image
-      const fileName = `${userId}/resize.jpg`;
+      const fileName = `${userId}/profile.jpg`;
       const { error: uploadError } = await supabaseAdmin
         .storage
         .from(bucket)
-        .upload(fileName, resizedImage, {
-          contentType: "image/jpeg",
-          upsert: true
-        });
-
+        .upload(fileName, resizedImage, { contentType: "image/jpeg", upsert: true });
       if (uploadError) throw uploadError;
 
       // 6️⃣ Get public URL
@@ -1063,7 +1043,6 @@ app.post(
         .storage
         .from(bucket)
         .getPublicUrl(fileName);
-
       const publicUrl = publicData.publicUrl;
 
       // 7️⃣ Update user table
@@ -1071,27 +1050,19 @@ app.post(
         .from("users")
         .update({ profile_image_url: publicUrl })
         .eq("id", userId);
-
       if (updateError) throw updateError;
 
-      // 8️⃣ Delete old image
+      // 8️⃣ Delete old image if different
       if (oldImagePath && oldImagePath !== fileName) {
         await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
       }
 
-      // 9️⃣ Respond
-      res.json({
-        success: true,
-        message: "Profile image updated successfully",
-        profile_image_url: publicUrl
-      });
+      // 9️⃣ Response
+      res.json({ success: true, profile_image_url: publicUrl, message: "Profile image updated" });
 
     } catch (err) {
-      console.error("Profile upload error:", err.stack || err);
-      res.status(500).json({
-        success: false,
-        error: err.message || "Internal server error"
-      });
+      console.error("POST /users/profile-image error:", err);
+      res.status(500).json({ success: false, error: err.message || "Internal server error" });
     }
   }
 );
