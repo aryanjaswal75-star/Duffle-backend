@@ -827,40 +827,35 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
-// routes/users.js or server.js
 app.get("/users/profile", requireAuth, async (req, res) => {
   try {
     const userId = req.user && req.user.id;
     if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-    // 1️⃣ Fetch user profile from your SQL (Supabase)
+    // Fetch profile from SQL
     const { data: profile, error: profileError } = await supabase
       .from("users")
       .select("name, is_premium, profile_image_url, referral_code")
       .eq("id", userId)
       .single();
-
     if (profileError) throw profileError;
 
     let profileImageUrl = null;
 
-    // 2️⃣ Generate signed URL if file exists
+    // Generate signed URL if file exists
     if (profile.profile_image_url) {
-      const bucketName = "profile";               // your bucket name
-      const filePath = profile.profile_image_url; // exact path stored in SQL
-
+      const bucket = "profile"; // bucket name
       const { data: signedData, error: signedError } = await supabase.storage
-        .from(bucketName)
-        .createSignedUrl(filePath, 60 * 60); // 1 hour
+        .from(bucket)
+        .createSignedUrl(profile.profile_image_url, 60 * 60); // 1 hour
 
       if (signedError) {
-        console.warn("Avatar not found in bucket, returning null:", signedError.message);
+        console.warn("Avatar not found in bucket:", signedError.message);
       } else {
         profileImageUrl = signedData.signedUrl;
       }
     }
 
-    // 3️⃣ Return user profile
     res.json({
       success: true,
       user: {
@@ -873,7 +868,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    console.error("GET /users/profile error:", err.message || err);
+    console.error("GET /users/profile error:", err);
     res.status(500).json({ success: false, error: err.message || "Internal server error" });
   }
 });
@@ -1013,12 +1008,14 @@ app.get('/referral-code', requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Server error" });
   }
 });
+
 app.post("/users/profile-image", requireAuth, uploadProfile.single("image"), async (req, res) => {
   try {
     const userId = req.user.id;
     const bucket = "profile";
 
-    if (!req.file) return res.status(400).json({ success: false, error: "No file uploaded" });
+    if (!req.file)
+      return res.status(400).json({ success: false, error: "No file uploaded" });
 
     // Resize & compress
     const resizedImage = await sharp(req.file.buffer)
@@ -1037,14 +1034,13 @@ app.post("/users/profile-image", requireAuth, uploadProfile.single("image"), asy
       .single();
     if (fetchError) throw fetchError;
 
-    const oldImagePath = userRow.profile_image_url
-      ? userRow.profile_image_url.split(`${bucket}/`)[1]
-      : null;
+    const oldImagePath = userRow.profile_image_url || null;
 
-    // Upload new image
+    // Use unique filename for new upload
     const timestamp = Date.now();
     const fileName = `${userId}/profile-${timestamp}.jpg`;
 
+    // Upload new image
     const { error: uploadError } = await supabaseAdmin
       .storage
       .from(bucket)
@@ -1054,29 +1050,24 @@ app.post("/users/profile-image", requireAuth, uploadProfile.single("image"), asy
     // Delete old image if exists
     if (oldImagePath) await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
 
-    // Generate signed URL for private bucket
-    const { data: signedData, error: signedError } = await supabaseAdmin
-      .storage.from(bucket)
-      .createSignedUrl(fileName, 60 * 60);
-    if (signedError) throw signedError;
-
-    const publicUrl = signedData.signedUrl;
-
-    // Update user table
+    // **Store only relative path in SQL**
     const { error: updateError } = await supabaseAdmin
       .from("users")
-      .update({ profile_image_url: publicUrl })
+      .update({ profile_image_url: fileName })
       .eq("id", userId);
     if (updateError) throw updateError;
 
-    res.json({ success: true, profile_image_url: publicUrl, message: "Profile image updated" });
+    res.json({
+      success: true,
+      profile_image_path: fileName,
+      message: "Profile image updated",
+    });
 
   } catch (err) {
     console.error("Profile image upload error:", err);
     res.status(500).json({ success: false, error: err.message || "Internal server error" });
   }
 });
-
 // Forgot / Reset Password
 app.post("/forgot-password", async (req, res) => {
   try {
