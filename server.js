@@ -832,17 +832,34 @@ app.post("/login", async (req, res) => {
 ======================= */
 app.get("/users/profile", requireAuth, async (req, res) => {
   try {
-    const userId = req.user?.id;
-    if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
+    const userId = req.user && req.user.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, error: "Unauthorized" });
+    }
 
     // Fetch user profile from Supabase
     const { data: profile, error } = await supabase
       .from("users")
       .select("name, is_premium, profile_image_url, referral_code")
       .eq("id", userId)
-      .single(); // use single() instead of maybeSingle() for RLS safety
+      .single(); // fetch single row safely
 
     if (error) throw error;
+
+    let profileImageUrl = null;
+
+    if (profile.profile_image_url) {
+      // Generate signed URL for private bucket "profile"
+      const { data: signedData, error: urlError } = await supabase.storage
+        .from("profile")                       // ⚠️ your bucket name
+        .createSignedUrl(profile.profile_image_url, 60 * 60); // valid 1 hour
+
+      if (urlError) {
+        console.error("Error generating signed URL:", urlError);
+      } else {
+        profileImageUrl = signedData && signedData.signedUrl ? signedData.signedUrl : null;
+      }
+    }
 
     res.json({
       success: true,
@@ -850,7 +867,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
         email: req.user.email,
         name: profile.name,
         is_premium: profile.is_premium,
-        profile_image_url: profile.profile_image_url || null,
+        profile_image_url: profileImageUrl,
         referral_code: profile.referral_code || null,
       },
     });
