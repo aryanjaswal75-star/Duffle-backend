@@ -817,7 +817,7 @@ app.post("/login", async (req, res) => {
       user: {
         email,
         name: profile?.name || "",
-        is_premium: profile?.is_premium || false
+        is_premium: profile?.is_premium || false,
         profile_image_url: profile?.profile_image_url || null   // ✅ ADDED
       },
       terms_required: termsRequired,
