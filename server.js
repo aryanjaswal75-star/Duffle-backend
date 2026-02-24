@@ -827,13 +827,13 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
-// server.js or routes/users.js
+// routes/users.js or server.js
 app.get("/users/profile", requireAuth, async (req, res) => {
   try {
     const userId = req.user && req.user.id;
     if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-    // 1️⃣ Fetch user profile from Supabase
+    // 1️⃣ Fetch user profile from your SQL (Supabase)
     const { data: profile, error: profileError } = await supabase
       .from("users")
       .select("name, is_premium, profile_image_url, referral_code")
@@ -844,17 +844,17 @@ app.get("/users/profile", requireAuth, async (req, res) => {
 
     let profileImageUrl = null;
 
-    // 2️⃣ If there is an avatar, generate signed URL (private bucket)
+    // 2️⃣ Generate signed URL if file exists
     if (profile.profile_image_url) {
-      const bucketName = "profile"; // <-- your actual bucket name
-      const filePath = profile.profile_image_url; // path stored in table, e.g., "avatars/123abc.png"
+      const bucketName = "profile";               // your bucket name
+      const filePath = profile.profile_image_url; // exact path stored in SQL
 
       const { data: signedData, error: signedError } = await supabase.storage
         .from(bucketName)
-        .createSignedUrl(filePath, 60 * 60); // URL valid for 1 hour
+        .createSignedUrl(filePath, 60 * 60); // 1 hour
 
       if (signedError) {
-        console.error("Error generating signed URL:", signedError.message);
+        console.warn("Avatar not found in bucket, returning null:", signedError.message);
       } else {
         profileImageUrl = signedData.signedUrl;
       }
@@ -871,6 +871,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
         referral_code: profile.referral_code || null,
       },
     });
+
   } catch (err) {
     console.error("GET /users/profile error:", err.message || err);
     res.status(500).json({ success: false, error: err.message || "Internal server error" });
