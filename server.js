@@ -827,40 +827,40 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
-/* =======================
-   GET PROFILE
-======================= */
+// server.js or routes/users.js
 app.get("/users/profile", requireAuth, async (req, res) => {
   try {
     const userId = req.user && req.user.id;
-    if (!userId) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
-    }
+    if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-    // Fetch user profile from Supabase
-    const { data: profile, error } = await supabase
+    // 1️⃣ Fetch user profile from Supabase
+    const { data: profile, error: profileError } = await supabase
       .from("users")
       .select("name, is_premium, profile_image_url, referral_code")
       .eq("id", userId)
-      .single(); // fetch single row safely
+      .single();
 
-    if (error) throw error;
+    if (profileError) throw profileError;
 
     let profileImageUrl = null;
 
+    // 2️⃣ If there is an avatar, generate signed URL (private bucket)
     if (profile.profile_image_url) {
-      // Generate signed URL for private bucket "profile"
-      const { data: signedData, error: urlError } = await supabase.storage
-        .from("profile")                       // ⚠️ your bucket name
-        .createSignedUrl(profile.profile_image_url, 60 * 60); // valid 1 hour
+      const bucketName = "profile"; // <-- your actual bucket name
+      const filePath = profile.profile_image_url; // path stored in table, e.g., "avatars/123abc.png"
 
-      if (urlError) {
-        console.error("Error generating signed URL:", urlError);
+      const { data: signedData, error: signedError } = await supabase.storage
+        .from(bucketName)
+        .createSignedUrl(filePath, 60 * 60); // URL valid for 1 hour
+
+      if (signedError) {
+        console.error("Error generating signed URL:", signedError.message);
       } else {
-        profileImageUrl = signedData && signedData.signedUrl ? signedData.signedUrl : null;
+        profileImageUrl = signedData.signedUrl;
       }
     }
 
+    // 3️⃣ Return user profile
     res.json({
       success: true,
       user: {
@@ -872,7 +872,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("GET /users/profile error:", err);
+    console.error("GET /users/profile error:", err.message || err);
     res.status(500).json({ success: false, error: err.message || "Internal server error" });
   }
 });
