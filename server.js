@@ -754,7 +754,6 @@ app.post("/users", async (req, res) => {
   }
 });
 
-
 /* =======================
    LOGIN
 ======================= */
@@ -774,10 +773,10 @@ app.post("/login", async (req, res) => {
 
     // Fetch user profile
     const { data: profile } = await supabase
-    .from("users")
-    .select("name, is_premium, profile_image_url")
-    .eq("id", data.user.id)
-    .maybeSingle();
+      .from("users")
+      .select("name, is_premium")
+      .eq("id", data.user.id)
+      .maybeSingle();
 
     // Fetch latest active terms
     const { data: activeTerms } = await supabase
@@ -808,7 +807,7 @@ app.post("/login", async (req, res) => {
       }
     }
 
-    // Respond without exposing user_id
+    // Respond without profile_image_url
     res.json({
       success: true,
       message: "Login successful",
@@ -817,8 +816,8 @@ app.post("/login", async (req, res) => {
       user: {
         email,
         name: profile?.name || "",
-        is_premium: profile?.is_premium || false,
-        profile_image_url: profile?.profile_image_url || null   // ✅ ADDED
+        is_premium: profile?.is_premium || false
+        // profile_image_url removed
       },
       terms_required: termsRequired,
       terms_version: termsVersion,
@@ -829,7 +828,42 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
+/* =======================
+   GET PROFILE
+======================= */
+app.get("/users/profile", async (req, res) => {
+  try {
+    // Authenticate user from access_token
+    const token = req.headers.authorization?.split(" ")[1];
+    if (!token) throw new Error("Unauthorized");
 
+    const { data: user, error } = await supabase.auth.getUser(token);
+    if (error || !user) throw new Error("Unauthorized");
+
+    // Fetch user profile data from your table
+    const { data: profile, error: profileError } = await supabase
+      .from("users")
+      .select("name, is_premium, profile_image_url, kyc_status, referral_code")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (profileError) throw profileError;
+
+    res.json({
+      success: true,
+      user: {
+        email: user.email,
+        name: profile?.name || "",
+        is_premium: profile?.is_premium || false,
+        profile_image_url: profile?.profile_image_url || null,
+        kyc_status: profile?.kyc_status || null,
+        referral_code: profile?.referral_code || null
+      }
+    });
+  } catch (err: any) {
+    res.status(401).json({ success: false, error: err.message });
+  }
+});
 // GET /terms/latest (auth required)
 app.get("/terms/latest", requireAuth, async (req, res) => {
   const userId = req.user?.id;
