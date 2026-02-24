@@ -4542,29 +4542,43 @@ app.get('/transactions', requireAuth, async (req, res) => {
 // =======================
 
 
-app.post('/premium/review', requireAuth, async (req, res) => {
+// POST /premium/claim-review
+app.post("/premium/claim-review", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user from access token
+    const user_id = req.user.id;
 
-    if (!(await userExists(user_id))) {
-      return res.status(404).json({ success: false, error: "User not found" });
+    const { data: user, error } = await supabase
+      .from("users")
+      .select("review_premium_claimed, is_premium")
+      .eq("id", user_id)
+      .single();
+
+    if (error || !user) throw new Error("User not found");
+
+    if (user.review_premium_claimed) {
+      return res.status(400).json({ success: false, error: "Review premium already used" });
     }
 
-    const { rating, comment } = req.body;
-    if (!rating || rating < 5 || !comment || comment.trim().length < 5) {
-      return res.status(400).json({ success: false, error: "Review does not qualify for premium" });
-    }
+    const expiry = new Date();
+    expiry.setDate(expiry.getDate() + 30);
 
-    const { error } = await supabase.rpc("apply_review_premium", { p_user_id: user_id });
-    if (error) throw error;
+    const { error: updateErr } = await supabase
+      .from("users")
+      .update({
+        is_premium: true,
+        premium_expiry: expiry.toISOString(),
+        review_premium_claimed: true
+      })
+      .eq("id", user_id);
 
-    res.json({ success: true, message: "Premium reward applied for your review", user_id });
+    if (updateErr) throw updateErr;
+
+    res.json({ success: true, message: "Premium activated by review" });
   } catch (err) {
-    console.error("❌ /premium/review error:", err);
+    console.error("❌ claim-review:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 // =======================
 // PREMIUM PURCHASE WITH RAZORPAY
