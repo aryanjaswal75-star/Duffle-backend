@@ -774,10 +774,10 @@ app.post("/login", async (req, res) => {
 
     // Fetch user profile
     const { data: profile } = await supabase
-      .from("users")
-      .select("name, is_premium")
-      .eq("id", data.user.id)
-      .maybeSingle();
+    .from("users")
+    .select("name, is_premium, profile_image_url")
+    .eq("id", data.user.id)
+    .maybeSingle();
 
     // Fetch latest active terms
     const { data: activeTerms } = await supabase
@@ -818,6 +818,7 @@ app.post("/login", async (req, res) => {
         email,
         name: profile?.name || "",
         is_premium: profile?.is_premium || false
+        profile_image_url: profile?.profile_image_url || null   // ✅ ADDED
       },
       terms_required: termsRequired,
       terms_version: termsVersion,
