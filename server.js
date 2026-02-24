@@ -753,7 +753,6 @@ app.post("/users", async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 /* =======================
    LOGIN
 ======================= */
@@ -774,14 +773,14 @@ app.post("/login", async (req, res) => {
     // Fetch user profile
     const { data: profile } = await supabase
       .from("users")
-      .select("name, is_premium")
+      .select("id, name, is_premium, profile_image_url") // include id + profile_image_url
       .eq("id", data.user.id)
       .maybeSingle();
 
     // Fetch latest active terms
     const { data: activeTerms } = await supabase
       .from("terms_conditions")
-      .select("version, content")
+      .select("id, version, content")
       .eq("is_active", true)
       .order("created_at", { ascending: false })
       .limit(1)
@@ -807,23 +806,23 @@ app.post("/login", async (req, res) => {
       }
     }
 
-    // Respond without profile_image_url
+    // Respond with user ID and profile_image_url
     res.json({
       success: true,
       message: "Login successful",
       access_token: data.session.access_token,
       refresh_token: data.session.refresh_token,
       user: {
+        id: profile?.id || data.user.id,         // ✅ return user ID
         email,
         name: profile?.name || "",
-        is_premium: profile?.is_premium || false
-        // profile_image_url removed
+        is_premium: profile?.is_premium || false,
+        profile_image_url: profile?.profile_image_url || null, // ✅ optional
       },
       terms_required: termsRequired,
       terms_version: termsVersion,
-      terms_content: termsContent
+      terms_content: termsContent,
     });
-
   } catch (err) {
     res.status(401).json({ success: false, error: err.message });
   }
