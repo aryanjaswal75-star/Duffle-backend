@@ -831,18 +831,15 @@ app.post("/login", async (req, res) => {
 /* =======================
    GET PROFILE
 ======================= */
-app.get("/users/profile",requireAuth, async (req, res) => {
-  const userId = req.user?.id;
-  if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
-    
+app.get("/users/profile", requireAuth, async (req, res) => {
   try {
-    // 2️⃣ Get user info from Supabase
-    const { data, error } = await supabase.auth.getUser(token);
-    if (error || !data.user) throw new Error("Unauthorized: Invalid token");
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-    const supabaseUser = data.user; // ✅ This has id, email, etc.
+    // Use the user from requireAuth
+    const supabaseUser = req.user; // Already has id, email, etc.
 
-    // 3️⃣ Fetch profile from your users table
+    // Fetch profile from your users table
     const { data: profile, error: profileError } = await supabase
       .from("users")
       .select("name, is_premium, profile_image_url, referral_code")
@@ -851,7 +848,7 @@ app.get("/users/profile",requireAuth, async (req, res) => {
 
     if (profileError) throw profileError;
 
-    // 4️⃣ Respond with only profile info
+    // Respond with only profile info
     res.json({
       success: true,
       user: {
@@ -865,7 +862,7 @@ app.get("/users/profile",requireAuth, async (req, res) => {
   } catch (err) {
     res.status(401).json({ success: false, error: err.message });
   }
-});;
+});
 // GET /terms/latest (auth required)
 app.get("/terms/latest", requireAuth, async (req, res) => {
   const userId = req.user?.id;
