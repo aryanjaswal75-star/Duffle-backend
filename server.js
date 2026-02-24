@@ -4543,7 +4543,7 @@ app.get('/transactions', requireAuth, async (req, res) => {
 
 
 // POST /premium/claim-review
-app.post("/premium/claim-review", requireAuth, async (req, res) => {
+app.post("/premium/review", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
 
