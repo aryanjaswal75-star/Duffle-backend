@@ -843,7 +843,7 @@ app.get("/users/profile", async (req, res) => {
     // Fetch user profile data from your table
     const { data: profile, error: profileError } = await supabase
       .from("users")
-      .select("name, is_premium, profile_image_url, kyc_status, referral_code")
+      .select("name, is_premium, profile_image_url, referral_code")
       .eq("id", user.id)
       .maybeSingle();
 
@@ -856,7 +856,6 @@ app.get("/users/profile", async (req, res) => {
         name: profile?.name || "",
         is_premium: profile?.is_premium || false,
         profile_image_url: profile?.profile_image_url || null,
-        kyc_status: profile?.kyc_status || null,
         referral_code: profile?.referral_code || null
       }
     });
