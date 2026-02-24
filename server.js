@@ -1004,23 +1004,19 @@ app.post(
       const userId = req.user.id;
       const bucket = "profile";
 
-      // 1️⃣ Check file exists
-      if (!req.file) {
+      if (!req.file)
         return res.status(400).json({ success: false, error: "No file uploaded" });
-      }
 
-      // 2️⃣ Resize & compress
+      // Resize & compress
       const resizedImage = await sharp(req.file.buffer)
         .resize(512, 512, { fit: "cover" })
         .jpeg({ quality: 80 })
         .toBuffer();
 
-      // 3️⃣ Check size <= 500 KB
-      if (resizedImage.length > 500 * 1024) {
+      if (resizedImage.length > 500 * 1024)
         return res.status(400).json({ success: false, error: "Image exceeds 500 KB" });
-      }
 
-      // 4️⃣ Fetch old image URL
+      // Fetch old image path
       const { data: userRow, error: fetchError } = await supabaseAdmin
         .from("users")
         .select("profile_image_url")
@@ -1030,43 +1026,40 @@ app.post(
 
       const oldImagePath = extractFilePath(userRow.profile_image_url, bucket);
 
-      // 5️⃣ Upload new image
-      const fileName = `${userId}/profile.jpg`;
+      // Use unique filename for new upload
+      const timestamp = Date.now();
+      const fileName = `${userId}/profile-${timestamp}.jpg`;
+
+      // Upload new image
       const { error: uploadError } = await supabaseAdmin
         .storage
         .from(bucket)
         .upload(fileName, resizedImage, { contentType: "image/jpeg", upsert: true });
       if (uploadError) throw uploadError;
 
-      // 6️⃣ Get public URL
-      const { data: publicData } = supabaseAdmin
-        .storage
-        .from(bucket)
-        .getPublicUrl(fileName);
+      // Delete old image if exists
+      if (oldImagePath) {
+        await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
+      }
+
+      // Get public URL
+      const { data: publicData } = supabaseAdmin.storage.from(bucket).getPublicUrl(fileName);
       const publicUrl = publicData.publicUrl;
 
-      // 7️⃣ Update user table
+      // Update user table
       const { error: updateError } = await supabaseAdmin
         .from("users")
         .update({ profile_image_url: publicUrl })
         .eq("id", userId);
       if (updateError) throw updateError;
 
-      // 8️⃣ Delete old image if different
-      if (oldImagePath && oldImagePath !== fileName) {
-        await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
-      }
-
-      // 9️⃣ Response
       res.json({ success: true, profile_image_url: publicUrl, message: "Profile image updated" });
-
     } catch (err) {
-      console.error("POST /users/profile-image error:", err);
+      console.error("Profile image upload error:", err);
       res.status(500).json({ success: false, error: err.message || "Internal server error" });
     }
   }
 );
-
 
 // Forgot / Reset Password
 app.post("/forgot-password", async (req, res) => {
