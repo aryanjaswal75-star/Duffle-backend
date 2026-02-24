@@ -1607,7 +1607,8 @@ app.get("/product/:product_id", async (req, res) => {
       images: allImages,
       quantity: product.stock,
       returnable: productType === "physical" ? product.returnable : false,
-      mrp: product.max_resell_price || product.price
+      mrp: product.max_resell_price || product.price,
+      type: productType // ✅ IMPORTANT
     };
 
     if (sellerListing) {
