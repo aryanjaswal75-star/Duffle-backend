@@ -860,7 +860,7 @@ app.get("/users/profile", async (req, res) => {
         referral_code: profile?.referral_code || null
       }
     });
-  } catch (err: any) {
+  } catch (err) {
     res.status(401).json({ success: false, error: err.message });
   }
 });
