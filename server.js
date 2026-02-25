@@ -987,19 +987,24 @@ app.get("/users/profile", requireAuth, async (req, res) => {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
+    const BUCKET = "profile";
+
+    // Fetch user profile from database
     const { data: profile, error: profileError } = await supabaseAdmin
       .from("users")
       .select("name, is_premium, profile_image_url, referral_code, email")
       .eq("id", userId)
       .single();
+
     if (profileError) throw profileError;
 
-    let profileImageUrl = null; // <-- removed TypeScript annotation
+    let profileImageUrl = null;
 
     if (profile.profile_image_url) {
+      // Generate signed URL for private bucket
       const { data: signedData, error: signedError } = await supabaseAdmin.storage
         .from(BUCKET)
-        .createSignedUrl(profile.profile_image_url, 60 * 60);
+        .createSignedUrl(profile.profile_image_url, 60 * 60); // 1 hour
 
       if (!signedError && signedData) {
         profileImageUrl = signedData.signedUrl;
@@ -1014,10 +1019,11 @@ app.get("/users/profile", requireAuth, async (req, res) => {
         email: profile.email,
         name: profile.name,
         is_premium: profile.is_premium,
-        profile_image_url: profileImageUrl,
+        profile_image_url: profileImageUrl, // signed URL or null
         referral_code: profile.referral_code || null,
       },
     });
+
   } catch (err) {
     console.error("GET /users/profile error:", err);
     res.status(500).json({ success: false, error: err.message || "Internal server error" });
