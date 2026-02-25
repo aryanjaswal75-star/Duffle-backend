@@ -827,73 +827,7 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
-app.get("/users/profile", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user && req.user.id;
-    if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
-    // Fetch profile from SQL
-    const { data: profile, error: profileError } = await supabase
-      .from("users")
-      .select("name, is_premium, profile_image_url, referral_code")
-      .eq("id", userId)
-      .single();
-    if (profileError) throw profileError;
-
-    let profileImageUrl = null;
-
-    // Generate signed URL if file exists
-    if (profile.profile_image_url) {
-      const bucket = "profile"; // bucket name
-      const { data: signedData, error: signedError } = await supabase.storage
-        .from(bucket)
-        .createSignedUrl(profile.profile_image_url, 60 * 60); // 1 hour
-
-      
-
-// GET /terms/latest (auth required)
-app.get("/terms/latest", requireAuth, async (req, res) => {
-  const userId = req.user?.id;
-  if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
-
-  try {
-    // 1️⃣ Fetch latest active terms
-    const { data: terms, error } = await supabase
-      .from("terms_conditions")
-      .select("id, version, content")
-      .eq("is_active", true)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (!terms || error) {
-      return res.json({ success: true, terms: null, message: "No active terms" });
-    }
-
-    // 2️⃣ Check if user already accepted terms
-    const { data: accepted } = await supabase
-      .from("user_terms_acceptance")
-      .select("id")
-      .eq("user_id", userId)
-      .eq("terms_id", terms.id)
-      .maybeSingle();
-
-    // 3️⃣ Respond WITHOUT sending the internal id
-    res.json({
-      success: true,
-      terms: {
-        version: terms.version,
-        content: terms.content
-      },
-      accepted: !!accepted,
-      terms_required: !accepted
-    });
-
-  } catch (err) {
-    console.error("Terms fetch error:", err.stack || err);
-    res.status(500).json({ success: false, error: "Server error" });
-  }
-});
 
 // POST /terms/accept
 app.post("/terms/accept", requireAuth, async (req, res) => {
@@ -987,7 +921,6 @@ app.get('/referral-code', requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Server error" });
   }
 });
-
 app.post("/users/profile-image", requireAuth, uploadProfile.single("image"), async (req, res) => {
   try {
     const userId = req.user.id;
@@ -1005,31 +938,33 @@ app.post("/users/profile-image", requireAuth, uploadProfile.single("image"), asy
     if (resizedImage.length > 500 * 1024)
       return res.status(400).json({ success: false, error: "Image exceeds 500 KB" });
 
-    // Fetch old image path
-    const { data: userRow, error: fetchError } = await supabaseAdmin
-      .from("users")
-      .select("profile_image_url")
-      .eq("id", userId)
-      .single();
-    if (fetchError) throw fetchError;
-
-    const oldImagePath = userRow.profile_image_url || null;
-
-    // Use unique filename for new upload
+    // Generate unique filename for new upload
     const timestamp = Date.now();
     const fileName = `${userId}/profile-${timestamp}.jpg`;
 
-    // Upload new image
-    const { error: uploadError } = await supabaseAdmin
-      .storage
+    // 1️⃣ List all existing files in user's folder
+    const { data: existingFiles, error: listError } = await supabaseAdmin.storage
+      .from(bucket)
+      .list(`${userId}/`);
+
+    if (listError) console.warn("Failed to list old avatars:", listError.message);
+
+    // 2️⃣ Delete all old files
+    if (existingFiles && existingFiles.length > 0) {
+      const oldFilePaths = existingFiles.map(f => `${userId}/${f.name}`);
+      const { error: removeError } = await supabaseAdmin.storage
+        .from(bucket)
+        .remove(oldFilePaths);
+      if (removeError) console.warn("Failed to delete old avatars:", removeError.message);
+    }
+
+    // 3️⃣ Upload new image
+    const { error: uploadError } = await supabaseAdmin.storage
       .from(bucket)
       .upload(fileName, resizedImage, { contentType: "image/jpeg", upsert: true });
     if (uploadError) throw uploadError;
 
-    // Delete old image if exists
-    if (oldImagePath) await supabaseAdmin.storage.from(bucket).remove([oldImagePath]);
-
-    // **Store only relative path in SQL**
+    // 4️⃣ Update database
     const { error: updateError } = await supabaseAdmin
       .from("users")
       .update({ profile_image_url: fileName })
@@ -1047,7 +982,6 @@ app.post("/users/profile-image", requireAuth, uploadProfile.single("image"), asy
     res.status(500).json({ success: false, error: err.message || "Internal server error" });
   }
 });
-      // -------------------- GET USER PROFILE --------------------
 app.get("/users/profile", requireAuth, async (req, res) => {
   try {
     const userId = req.user?.id;
@@ -1060,13 +994,12 @@ app.get("/users/profile", requireAuth, async (req, res) => {
       .single();
     if (profileError) throw profileError;
 
-    let profileImageUrl: string | null = null;
+    let profileImageUrl = null; // <-- removed TypeScript annotation
 
     if (profile.profile_image_url) {
-      // Generate signed URL from private bucket
       const { data: signedData, error: signedError } = await supabaseAdmin.storage
         .from(BUCKET)
-        .createSignedUrl(profile.profile_image_url, 60 * 60); // 1 hour
+        .createSignedUrl(profile.profile_image_url, 60 * 60);
 
       if (!signedError && signedData) {
         profileImageUrl = signedData.signedUrl;
