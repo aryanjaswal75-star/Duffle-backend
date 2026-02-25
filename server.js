@@ -849,29 +849,8 @@ app.get("/users/profile", requireAuth, async (req, res) => {
         .from(bucket)
         .createSignedUrl(profile.profile_image_url, 60 * 60); // 1 hour
 
-      if (signedError) {
-        console.warn("Avatar not found in bucket:", signedError.message);
-      } else {
-        profileImageUrl = signedData.signedUrl;
-      }
-    }
+      
 
-    res.json({
-      success: true,
-      user: {
-        email: req.user.email,
-        name: profile.name,
-        is_premium: profile.is_premium,
-        profile_image_url: profileImageUrl,
-        referral_code: profile.referral_code || null,
-      },
-    });
-
-  } catch (err) {
-    console.error("GET /users/profile error:", err);
-    res.status(500).json({ success: false, error: err.message || "Internal server error" });
-  }
-});
 // GET /terms/latest (auth required)
 app.get("/terms/latest", requireAuth, async (req, res) => {
   const userId = req.user?.id;
@@ -1065,6 +1044,49 @@ app.post("/users/profile-image", requireAuth, uploadProfile.single("image"), asy
 
   } catch (err) {
     console.error("Profile image upload error:", err);
+    res.status(500).json({ success: false, error: err.message || "Internal server error" });
+  }
+});
+      // -------------------- GET USER PROFILE --------------------
+app.get("/users/profile", requireAuth, async (req, res) => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
+
+    const { data: profile, error: profileError } = await supabaseAdmin
+      .from("users")
+      .select("name, is_premium, profile_image_url, referral_code, email")
+      .eq("id", userId)
+      .single();
+    if (profileError) throw profileError;
+
+    let profileImageUrl: string | null = null;
+
+    if (profile.profile_image_url) {
+      // Generate signed URL from private bucket
+      const { data: signedData, error: signedError } = await supabaseAdmin.storage
+        .from(BUCKET)
+        .createSignedUrl(profile.profile_image_url, 60 * 60); // 1 hour
+
+      if (!signedError && signedData) {
+        profileImageUrl = signedData.signedUrl;
+      } else {
+        console.warn("Failed to generate signed URL:", signedError?.message);
+      }
+    }
+
+    res.json({
+      success: true,
+      user: {
+        email: profile.email,
+        name: profile.name,
+        is_premium: profile.is_premium,
+        profile_image_url: profileImageUrl,
+        referral_code: profile.referral_code || null,
+      },
+    });
+  } catch (err) {
+    console.error("GET /users/profile error:", err);
     res.status(500).json({ success: false, error: err.message || "Internal server error" });
   }
 });
