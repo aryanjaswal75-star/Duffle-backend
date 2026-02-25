@@ -2354,7 +2354,7 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
 // =======================
 // 8️⃣ Admin: Get all complaints
 // =======================
-app.get("/api/complaints/all", requireAuth, requireAdminHierarchy(["admin", "subadmin"]), async (req, res) => {
+app.get("/api/complaints/all", requireAuth, requireAdminHierarchy(["admin", "subadmin", "manager"]), async (req, res) => {
   try {
     const { data, error } = await supabaseAdmin
       .from("complaints")
