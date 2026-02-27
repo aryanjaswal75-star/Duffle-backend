@@ -827,7 +827,49 @@ app.post("/login", async (req, res) => {
     res.status(401).json({ success: false, error: err.message });
   }
 });
+// GET /terms/latest (auth required)
+app.get("/terms/latest", requireAuth, async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: "Unauthorized" });
 
+  try {
+    // 1️⃣ Fetch latest active terms
+    const { data: terms, error } = await supabase
+      .from("terms_conditions")
+      .select("id, version, content")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!terms || error) {
+      return res.json({ success: true, terms: null, message: "No active terms" });
+    }
+
+    // 2️⃣ Check if user already accepted terms
+    const { data: accepted } = await supabase
+      .from("user_terms_acceptance")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("terms_id", terms.id)
+      .maybeSingle();
+
+    // 3️⃣ Respond WITHOUT sending the internal id
+    res.json({
+      success: true,
+      terms: {
+        version: terms.version,
+        content: terms.content
+      },
+      accepted: !!accepted,
+      terms_required: !accepted
+    });
+
+  } catch (err) {
+    console.error("Terms fetch error:", err.stack || err);
+    res.status(500).json({ success: false, error: "Server error" });
+  }
+});
 
 // POST /terms/accept
 app.post("/terms/accept", requireAuth, async (req, res) => {
