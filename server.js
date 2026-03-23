@@ -3279,7 +3279,63 @@ app.post("/physical/update-addresses", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+// GET /physical/get-addresses?sell_id=123
+app.get("/physical/get-addresses", requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id;
+    const sell_id = req.query.sell_id;
 
+    if (!sell_id) {
+      return res.status(400).json({ success: false, error: "sell_id is required" });
+    }
+
+    // 1️⃣ Fetch the resale listing
+    const { data: listing, error: listingError } = await supabase
+      .from("user_sell_products")
+      .select("id, product_type, seller_id, seller_pickup_address")
+      .eq("id", sell_id)
+      .maybeSingle();
+
+    if (listingError) throw listingError;
+    if (!listing) return res.status(404).json({ success: false, error: "Listing not found" });
+
+    if (listing.product_type !== "physical") {
+      return res.status(400).json({ success: false, error: "Only physical products have addresses" });
+    }
+
+    // 2️⃣ Determine if user is seller or buyer
+    if (listing.seller_id === user_id) {
+      // Seller: return seller pickup address
+      return res.json({
+        success: true,
+        role: "seller",
+        seller_pickup_address: listing.seller_pickup_address || null
+      });
+    } else {
+      // Buyer: fetch buyer delivery address from physical_orders
+      const { data: order, error: orderError } = await supabase
+        .from("physical_orders")
+        .select("id, buyer_id, buyer_delivery_address, status")
+        .eq("seller_listing_id", sell_id)
+        .eq("buyer_id", user_id)
+        .maybeSingle();
+
+      if (orderError) throw orderError;
+      if (!order) return res.status(404).json({ success: false, error: "Order not found for this user" });
+
+      return res.json({
+        success: true,
+        role: "buyer",
+        buyer_delivery_address: order.buyer_delivery_address || null,
+        order_status: order.status
+      });
+    }
+
+  } catch (err) {
+    console.error("❌ /physical/get-addresses error:", err);
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
 // GET /resell/my - logged-in user's resale listings
 app.get("/resell/my", requireAuth, async (req, res) => {
   try {
