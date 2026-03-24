@@ -3006,6 +3006,8 @@ app.post("/buy", requireAuth, async (req, res) => {
   const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
 
   try {
+    console.log("🚀 /buy called", { user_id, symbol, product_type, quantity, sell_id, buyer_address });
+
     // ----------------------------
     // 0️⃣ Validate required fields
     // ----------------------------
@@ -3016,7 +3018,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       throw new Error("Invalid product type");
     }
 
-    if (!razorpay) throw new Error("Razorpay not initialized");
+    if (!razorpay) throw new Error("Razorpay not initialized. Check your keys!");
 
     // ----------------------------
     // 1️⃣ Resolve product by symbol
@@ -3030,9 +3032,10 @@ app.post("/buy", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (prodError) throw prodError;
-    if (!productData) throw new Error("Product not found");
+    if (!productData) throw new Error("Product not found or inactive");
 
     const product_id = productData.id;
+    console.log("✅ Product found:", { product_id, price: productData.price });
 
     // ----------------------------
     // 2️⃣ Determine buyer address for physical products
@@ -3048,8 +3051,10 @@ app.post("/buy", requireAuth, async (req, res) => {
         .maybeSingle();
 
       if (lastOrderErr) console.error("❌ Failed fetching last order:", lastOrderErr.message);
+
       if (lastOrder?.buyer_delivery_address) {
         finalBuyerAddress = lastOrder.buyer_delivery_address;
+        console.log("ℹ️ Using last order address:", finalBuyerAddress);
       } else {
         throw new Error("Buyer address is required for physical products");
       }
@@ -3069,8 +3074,10 @@ app.post("/buy", requireAuth, async (req, res) => {
       if (listingErr) throw listingErr;
       if (!listingData) throw new Error("Seller listing not found");
       pricePerUnit = Number(listingData.sell_price);
+      console.log("ℹ️ Using seller price:", pricePerUnit);
     } else {
       pricePerUnit = Number(productData.price);
+      console.log("ℹ️ Using product base price:", pricePerUnit);
     }
 
     // ----------------------------
@@ -3078,8 +3085,11 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     const totalAmount = pricePerUnit * quantity;
     const amountInPaise = Math.round(totalAmount * 100);
+    console.log(`[Buy] Total amount: ₹${totalAmount}, in paise: ${amountInPaise}`);
 
-    console.log(`[Buy] User ${user_id} buying ${quantity}x ${symbol} for ₹${totalAmount}`);
+    if (amountInPaise < 100) {
+      throw new Error("Amount too low for Razorpay (minimum ₹1)");
+    }
 
     // ----------------------------
     // 5️⃣ Create Razorpay order safely
@@ -3092,10 +3102,14 @@ app.post("/buy", requireAuth, async (req, res) => {
         receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
         payment_capture: 1
       });
-      console.log(`[Buy] Razorpay order created: ${order.id} for ₹${amountInPaise}`);
+      console.log("✅ Razorpay order created:", order);
     } catch (rpErr) {
       console.error("❌ Razorpay order creation failed:", rpErr);
-      return res.status(500).json({ success: false, error: "Failed to create Razorpay order" });
+      return res.status(500).json({
+        success: false,
+        error: "Failed to create Razorpay order",
+        details: rpErr.message
+      });
     }
 
     // ----------------------------
@@ -3112,9 +3126,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
 
       if (rpcError) throw rpcError;
+      console.log("✅ buy_product RPC executed");
     } catch (rpcErr) {
       console.error("❌ RPC failed after Razorpay order:", rpcErr);
-      // Return user a friendly message
       return res.status(500).json({
         success: false,
         error: "Purchase could not complete. Please contact support."
