@@ -3000,7 +3000,6 @@ app.get("/purchases", requireAuth, async (req, res) => {
   }
 });
 // POST /buy - purchase digital or physical product
-// POST /buy - purchase digital or physical product
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
   const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
@@ -3055,7 +3054,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       if (lastOrder?.buyer_delivery_address) {
         finalBuyerAddress = lastOrder.buyer_delivery_address;
         console.log("ℹ️ Using last order address:", finalBuyerAddress);
-      } else {
+      } else if (product_type === "physical") {
         throw new Error("Buyer address is required for physical products");
       }
     }
@@ -3096,10 +3095,13 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     let order;
     try {
+      const shortId = Date.now().toString(36); // short unique string
+      const receipt = `buy_${symbol}_${shortId}`; // always < 40 chars
+
       order = await razorpay.orders.create({
         amount: amountInPaise,
         currency: "INR",
-        receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
+        receipt: receipt,
         payment_capture: 1
       });
       console.log("✅ Razorpay order created:", order);
