@@ -3285,51 +3285,86 @@ app.get("/physical/get-addresses", requireAuth, async (req, res) => {
     const user_id = req.user.id;
     const sell_id = req.query.sell_id;
 
-    if (!sell_id) {
-      return res.status(400).json({ success: false, error: "sell_id is required" });
+    // 1️⃣ If sell_id is provided, fetch that listing
+    if (sell_id) {
+      const { data: listing, error: listingError } = await supabase
+        .from("user_sell_products")
+        .select("id, product_type, seller_id, seller_pickup_address")
+        .eq("id", sell_id)
+        .maybeSingle();
+
+      if (listingError) throw listingError;
+      if (!listing) return res.status(404).json({ success: false, error: "Listing not found" });
+
+      if (listing.product_type !== "physical") {
+        return res.status(400).json({ success: false, error: "Only physical products have addresses" });
+      }
+
+      if (listing.seller_id === user_id) {
+        return res.json({
+          success: true,
+          role: "seller",
+          seller_pickup_address: listing.seller_pickup_address || null
+        });
+      } else {
+        const { data: order, error: orderError } = await supabase
+          .from("physical_orders")
+          .select("buyer_delivery_address, status")
+          .eq("seller_listing_id", sell_id)
+          .eq("buyer_id", user_id)
+          .maybeSingle();
+
+        if (orderError) throw orderError;
+        if (!order) return res.status(404).json({ success: false, error: "Order not found for this user" });
+
+        return res.json({
+          success: true,
+          role: "buyer",
+          buyer_delivery_address: order.buyer_delivery_address || null,
+          order_status: order.status
+        });
+      }
     }
 
-    // 1️⃣ Fetch the resale listing
-    const { data: listing, error: listingError } = await supabase
+    // 2️⃣ If no sell_id, auto-fetch for this user
+    const { data: sellerListing, error: sellerError } = await supabase
       .from("user_sell_products")
-      .select("id, product_type, seller_id, seller_pickup_address")
-      .eq("id", sell_id)
+      .select("product_type, seller_pickup_address")
+      .eq("seller_id", user_id)
+      .eq("product_type", "physical")
+      .limit(1)
       .maybeSingle();
 
-    if (listingError) throw listingError;
-    if (!listing) return res.status(404).json({ success: false, error: "Listing not found" });
-
-    if (listing.product_type !== "physical") {
-      return res.status(400).json({ success: false, error: "Only physical products have addresses" });
-    }
-
-    // 2️⃣ Determine if user is seller or buyer
-    if (listing.seller_id === user_id) {
-      // Seller: return seller pickup address
+    if (sellerError) throw sellerError;
+    if (sellerListing) {
       return res.json({
         success: true,
         role: "seller",
-        seller_pickup_address: listing.seller_pickup_address || null
+        seller_pickup_address: sellerListing.seller_pickup_address || null
       });
-    } else {
-      // Buyer: fetch buyer delivery address from physical_orders
-      const { data: order, error: orderError } = await supabase
-        .from("physical_orders")
-        .select("id, buyer_id, buyer_delivery_address, status")
-        .eq("seller_listing_id", sell_id)
-        .eq("buyer_id", user_id)
-        .maybeSingle();
+    }
 
-      if (orderError) throw orderError;
-      if (!order) return res.status(404).json({ success: false, error: "Order not found for this user" });
+    const { data: buyerOrder, error: buyerError } = await supabase
+      .from("physical_orders")
+      .select("buyer_delivery_address, status")
+      .eq("buyer_id", user_id)
+      .limit(1)
+      .maybeSingle();
 
+    if (buyerError) throw buyerError;
+    if (buyerOrder) {
       return res.json({
         success: true,
         role: "buyer",
-        buyer_delivery_address: order.buyer_delivery_address || null,
-        order_status: order.status
+        buyer_delivery_address: buyerOrder.buyer_delivery_address || null,
+        order_status: buyerOrder.status
       });
     }
+
+    return res.status(404).json({
+      success: false,
+      error: "No physical listings or orders found for this user"
+    });
 
   } catch (err) {
     console.error("❌ /physical/get-addresses error:", err);
