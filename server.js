@@ -748,7 +748,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           .eq("order_id", order_id);
       }
     }
-
+  console.log("✅ WEBHOOK HIT:", event.event);
     res.json({ success: true });
 
   } catch (err) {
