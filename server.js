@@ -638,7 +638,10 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     }
 
     const body = req.body.toString("utf8");
-    const expected = crypto.createHmac("sha256", secret).update(body).digest("hex");
+    const expected = crypto
+      .createHmac("sha256", secret)
+      .update(body)
+      .digest("hex");
 
     if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
       return res.status(400).json({ success: false });
@@ -646,7 +649,9 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
     const event = JSON.parse(body);
 
-    // ================= PAYOUT =================
+    // =====================================================
+    // 💰 PAYOUT HANDLING
+    // =====================================================
     if (event.event?.startsWith("payout.")) {
       const payout = event.payload?.payout?.entity;
       if (!payout) return res.json({ success: true });
@@ -661,26 +666,40 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (!existing) return res.json({ success: true });
 
-      // ----------------------------
-      // SUCCESS
-      // ----------------------------
-      if (rpStatus === "processed") {
-        await supabase.from("seller_payouts")
-          .update({ status: "completed" }) // ✅ real success
-          .eq("razorpay_transfer_id", id);
+      // 🔒 prevent duplicate webhook execution
+      if (existing.status === "completed") {
+        return res.json({ success: true });
       }
 
-      // ----------------------------
-      // FAILED → restore money
-      // ----------------------------
+      // ✅ SUCCESS
+      if (rpStatus === "processed") {
+        await supabase.from("seller_payouts")
+          .update({ status: "completed" })
+          .eq("razorpay_transfer_id", id);
+
+        await supabase.from("transactions")
+          .update({ status: "completed" })
+          .eq("provider_tx_id", id);
+      }
+
+      // ❌ FAILED → restore balance
       if (rpStatus === "failed") {
         await supabase.from("seller_payouts")
-          .update({ status: "initiated" }) // 💰 money back
+          .update({
+            status: "initiated",
+            razorpay_transfer_id: null
+          })
           .eq("razorpay_transfer_id", id);
+
+        await supabase.from("transactions")
+          .update({ status: "failed" })
+          .eq("provider_tx_id", id);
       }
     }
 
-    // ================= PAYMENT =================
+    // =====================================================
+    // 💳 PAYMENT HANDLING
+    // =====================================================
     if (event.event === "payment.captured") {
       const entity = event.payload?.payment?.entity;
       if (!entity) return res.json({ success: true });
@@ -721,7 +740,9 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           })
           .eq("order_id", order_id);
 
-      } catch {
+      } catch (err) {
+        console.error("Payment webhook error:", err.message);
+
         await supabase.from("razorpay_payments")
           .update({ status: "failed" })
           .eq("order_id", order_id);
@@ -730,7 +751,8 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
     res.json({ success: true });
 
-  } catch {
+  } catch (err) {
+    console.error("Webhook error:", err.message);
     res.status(500).json({ success: false });
   }
 });
@@ -4594,37 +4616,37 @@ app.get("/earnings", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// POST /earnings/withdraw - user requests withdrawal
 app.post("/earnings/withdraw", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
+    const { amount } = req.body;
 
     // ----------------------------
-    // 1️⃣ Prevent duplicate withdraw
+    // 1️⃣ HARD LOCK
     // ----------------------------
-    const { data: active } = await supabase
+    const { data: lock } = await supabase
       .from("seller_payouts")
       .select("id")
       .eq("seller_id", user_id)
-      .in("status", ["processing", "processed"]); // treat processed as locked
+      .eq("status", "processing");
 
-    if (active && active.length > 0) {
+    if (lock?.length) {
       return res.json({
         success: false,
-        message: "A withdrawal is already in progress"
+        message: "Withdrawal already in progress"
       });
     }
 
     // ----------------------------
-    // 2️⃣ Fetch earnings
+    // 2️⃣ FETCH BALANCE
     // ----------------------------
     const { data: payouts } = await supabase
       .from("seller_payouts")
-      .select("*")
+      .select("id, amount")
       .eq("seller_id", user_id)
       .eq("status", "initiated");
 
-    if (!payouts || payouts.length === 0) {
+    if (!payouts?.length) {
       return res.json({
         success: false,
         message: "No earnings available"
@@ -4634,19 +4656,33 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
     const totalAmount = payouts.reduce((a, b) => a + Number(b.amount), 0);
 
     // ----------------------------
-    // 3️⃣ Safety checks
+    // 3️⃣ VALIDATION (UPDATED)
     // ----------------------------
-    if (totalAmount < 50) {
+    if (!amount || amount <= 0) {
       return res.json({
         success: false,
-        message: "Minimum withdrawal is ₹50"
+        message: "Enter valid amount"
       });
     }
 
-    if (totalAmount > 100000) {
+    if (amount > totalAmount) {
       return res.json({
         success: false,
-        message: "Withdrawal limit exceeded"
+        message: "Insufficient balance"
+      });
+    }
+
+    if (amount < 100) {
+      return res.json({
+        success: false,
+        message: "Minimum withdrawal is ₹100"
+      });
+    }
+
+    if (amount > 100000) {
+      return res.json({
+        success: false,
+        message: "Maximum withdrawal is ₹1,00,000"
       });
     }
 
@@ -4666,9 +4702,6 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
       });
     }
 
-    // ----------------------------
-    // 5️⃣ Fund account
-    // ----------------------------
     const fund_account =
       kyc.payout_mode === "upi"
         ? { account_type: "vpa", vpa: { address: kyc.upi_id } }
@@ -4682,45 +4715,62 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
           };
 
     // ----------------------------
-    // 6️⃣ Create payout
+    // 5️⃣ CREATE PAYOUT (SAFE)
     // ----------------------------
-    const payout = await razorpay.payouts.create({
-      account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
-      fund_account,
-      amount: Math.round(totalAmount * 100),
-      currency: "INR",
-      mode: kyc.payout_mode,
-      purpose: "payout",
-      queue_if_low_balance: true,
-      narration: "Withdrawal",
-      reference_id: `wd_${Date.now()}`
-    });
+    let payout;
+
+    try {
+      payout = await razorpay.payouts.create({
+        account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
+        fund_account,
+        amount: Math.round(amount * 100),
+        currency: "INR",
+        mode: kyc.payout_mode,
+        purpose: "payout",
+        queue_if_low_balance: true,
+        narration: "Withdrawal",
+        reference_id: `wd_${user_id}_${Date.now()}`
+      });
+    } catch {
+      return res.json({
+        success: false,
+        message: "Payment service unavailable"
+      });
+    }
 
     // ----------------------------
-    // 7️⃣ Call your SQL (unchanged)
+    // 6️⃣ SQL CALL (UPDATED)
     // ----------------------------
-    await supabase.rpc("withdraw_earnings", {
+    const { error } = await supabase.rpc("withdraw_earnings", {
       p_user_id: user_id,
+      p_amount: amount, // ✅ IMPORTANT
       p_razorpay_transfer_id: payout.id
     });
 
+    if (error) {
+      return res.json({
+        success: false,
+        message: "Withdrawal started but sync failed. Contact support."
+      });
+    }
+
     // ----------------------------
-    // 8️⃣ Response
+    // 7️⃣ SUCCESS
     // ----------------------------
     res.json({
       success: true,
-      message: "Withdrawal started. Funds will be credited shortly.",
-      amount: totalAmount
+      message: "Withdrawal started",
+      amount,
+      remaining_balance: totalAmount - amount // ✅ nice UX
     });
 
   } catch {
     res.status(400).json({
       success: false,
-      message: "Unable to process withdrawal"
+      message: "Withdraw failed"
     });
   }
 });
-
 // REFERRALS
 // =======================
 app.post('/apply-referral', requireAuth, async (req, res) => {
