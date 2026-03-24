@@ -3040,22 +3040,24 @@ app.post("/buy", requireAuth, async (req, res) => {
     // 2️⃣ Determine buyer address for physical products
     // ----------------------------
     let finalBuyerAddress = buyer_address;
-    if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
-      const { data: lastOrder, error: lastOrderErr } = await supabase
-        .from("physical_orders")
-        .select("buyer_delivery_address")
-        .eq("buyer_id", user_id)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+    if (product_type === "physical") {
+      if (!finalBuyerAddress || finalBuyerAddress.trim() === "") {
+        // Try to fetch last address from previous order
+        const { data: lastOrder, error: lastOrderErr } = await supabase
+          .from("physical_orders")
+          .select("buyer_delivery_address")
+          .eq("buyer_id", user_id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-      if (lastOrderErr) console.error("❌ Failed fetching last order:", lastOrderErr.message);
-
-      if (lastOrder?.buyer_delivery_address) {
-        finalBuyerAddress = lastOrder.buyer_delivery_address;
-        console.log("ℹ️ Using last order address:", finalBuyerAddress);
-      } else if (product_type === "physical") {
-        throw new Error("Buyer address is required for physical products");
+        if (lastOrderErr) console.error("❌ Failed fetching last order:", lastOrderErr.message);
+        if (lastOrder?.buyer_delivery_address) {
+          finalBuyerAddress = lastOrder.buyer_delivery_address;
+          console.log("ℹ️ Using last order address:", finalBuyerAddress);
+        } else {
+          throw new Error("Buyer address is required for physical products");
+        }
       }
     }
 
@@ -3095,13 +3097,10 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     let order;
     try {
-      const shortId = Date.now().toString(36); // short unique string
-      const receipt = `buy_${symbol}_${shortId}`; // always < 40 chars
-
       order = await razorpay.orders.create({
         amount: amountInPaise,
         currency: "INR",
-        receipt: receipt,
+        receipt: `buy_${symbol}_${user_id}_${Date.now()}`.slice(0, 40), // 🔹 razorpay max 40 chars
         payment_capture: 1
       });
       console.log("✅ Razorpay order created:", order);
@@ -3110,7 +3109,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       return res.status(500).json({
         success: false,
         error: "Failed to create Razorpay order",
-        details: rpErr.message
+        details: rpErr?.message || rpErr
       });
     }
 
@@ -3127,13 +3126,17 @@ app.post("/buy", requireAuth, async (req, res) => {
         p_buyer_address: finalBuyerAddress
       });
 
-      if (rpcError) throw rpcError;
-      console.log("✅ buy_product RPC executed");
+      if (rpcError) {
+        console.error("❌ RPC Error:", rpcError);
+        throw rpcError;
+      }
+      console.log("✅ buy_product RPC executed", rpcData);
     } catch (rpcErr) {
       console.error("❌ RPC failed after Razorpay order:", rpcErr);
       return res.status(500).json({
         success: false,
-        error: "Purchase could not complete. Please contact support."
+        error: "Purchase could not complete. Please contact support.",
+        details: rpcErr?.message || rpcErr
       });
     }
 
@@ -3168,7 +3171,6 @@ app.post("/buy", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 // POST /resell/list
 app.post("/resell/list", requireAuth, async (req, res) => {
   try {
