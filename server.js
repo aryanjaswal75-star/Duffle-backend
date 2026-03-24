@@ -628,78 +628,97 @@ cron.schedule("0 0 * * *", async () => {
 ======================= */
 app.get("/", (req, res) => res.send("🚀 Server is running!"));
 // Razorpay Webhook (Anonymized / Production-Ready)
-// =======================
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   try {
     const signature = req.headers["x-razorpay-signature"];
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
-    if (!signature || !secret) return res.status(400).send("Missing signature/secret");
 
-    const bodyString = req.body.toString("utf8");
-    const expectedSignature = crypto.createHmac("sha256", secret).update(bodyString).digest("hex");
-
-    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expectedSignature))) {
-      return res.status(400).send("Invalid signature");
+    if (!signature || !secret) {
+      return res.status(400).json({ success: false });
     }
 
-    const event = JSON.parse(bodyString);
+    const body = req.body.toString("utf8");
+    const expected = crypto.createHmac("sha256", secret).update(body).digest("hex");
 
-    // ---------------- Payment captured (product / premium plan)
+    if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
+      return res.status(400).json({ success: false });
+    }
+
+    const event = JSON.parse(body);
+
+    // ================= PAYMENT SUCCESS =================
     if (event.event === "payment.captured") {
-      const paymentEntity = event.payload?.payment?.entity;
-      if (paymentEntity) {
-        const { id: paymentId, order_id } = paymentEntity;
+      const entity = event.payload?.payment?.entity;
+      if (!entity) return res.json({ success: true });
 
-        const { data: paymentData } = await supabase
-          .from("razorpay_payments")
-          .select("*")
-          .eq("order_id", order_id)
-          .maybeSingle();
+      const { id: paymentId, order_id } = entity;
 
-        if (paymentData && paymentData.status !== "paid") {
-          await supabase.from("razorpay_payments")
-            .update({ status: "paid", razorpay_payment_id: paymentId })
-            .eq("order_id", order_id);
+      const { data: payment } = await supabase
+        .from("razorpay_payments")
+        .select("*")
+        .eq("order_id", order_id)
+        .maybeSingle();
 
-          if (paymentData.product_symbol === "premium_plan") {
-            await supabase.rpc("purchase_paid_plan", { 
-              p_user_id: paymentData.user_id, 
-              p_amount: paymentData.amount 
-            });
-          } else {
-            await supabase.rpc("buy_product", {
-              p_buyer_id: paymentData.user_id,
-              p_symbol: paymentData.product_symbol,
-              p_quantity: paymentData.quantity,
-              p_sell_id: paymentData.sell_id || null
-            });
-          }
+      // 🔒 prevent duplicate execution
+      if (!payment || payment.status === "paid") {
+        return res.json({ success: true });
+      }
+
+      try {
+        // ================= PREMIUM =================
+        if (payment.product_symbol === "premium_plan") {
+          await supabase.rpc("purchase_paid_plan", {
+            p_user_id: payment.user_id,
+            p_amount: payment.amount
+          });
         }
+
+        // ================= PRODUCT =================
+        else {
+          await supabase.rpc("buy_product", {
+            p_buyer_id: payment.user_id,
+            p_product_type: payment.product_type,
+            p_product_id: payment.product_id,
+            p_quantity: payment.quantity,
+            p_sell_id: payment.sell_id,
+            p_buyer_address: payment.buyer_address
+          });
+        }
+
+        // ✅ mark paid AFTER success
+        await supabase.from("razorpay_payments")
+          .update({
+            status: "paid",
+            razorpay_payment_id: paymentId
+          })
+          .eq("order_id", order_id);
+
+      } catch (e) {
+        // ❌ DO NOT mark paid if RPC fails
+        return res.json({ success: true });
       }
     }
 
-    // ---------------- Payout events (seller withdrawals)
+    // ================= PAYOUT =================
     if (event.event?.startsWith("payout.")) {
-      const payoutEntity = event.payload?.payout?.entity;
-      if (payoutEntity) {
-        const { id: payout_id, status } = payoutEntity || {};
-        const updateData = {};
-        if (status === "processed") updateData.status = "processed";
-        if (status === "failed") updateData.status = "failed";
+      const payout = event.payload?.payout?.entity;
+      if (!payout) return res.json({ success: true });
 
-        if (payout_id && Object.keys(updateData).length > 0) {
-          await supabase.from("seller_payouts")
-            .update(updateData)
-            .eq("razorpay_transfer_id", payout_id);
-        }
+      let status = null;
+      if (payout.status === "processed") status = "processed";
+      if (payout.status === "failed") status = "failed";
+
+      if (status) {
+        await supabase.from("seller_payouts")
+          .update({ status })
+          .eq("razorpay_transfer_id", payout.id);
       }
     }
 
-    // Respond to Razorpay
     res.json({ success: true });
-  } catch (err) {
-    console.error("❌ Razorpay webhook error:", err.message); // ✅ only message
-    res.status(500).json({ success: false, error: err.message });
+
+  } catch {
+    res.status(500).json({ success: false });
   }
 });
 // POST /api/verify-admin-key
