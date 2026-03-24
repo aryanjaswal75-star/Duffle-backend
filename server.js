@@ -4726,34 +4726,51 @@ app.post("/premium/review", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 // =======================
 // PREMIUM PURCHASE WITH RAZORPAY
 // =======================
-// POST /premium/purchase - user buys ₹99 30-day premium
-app.post('/premium/purchase', requireAuth, async (req, res) => {
+app.post("/premium/purchase", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user from token
-    const amount = 99; // fixed ₹99 plan
+    const user_id = req.user.id;
+    const amount = 99; // ₹99 plan
 
-    // 1️⃣ Ensure user exists
-    const { data: userExists, error: userErr } = await supabase.from('users')
-      .select('id')
-      .eq('id', user_id)
+    // ----------------------------
+    // 1️⃣ Validate user
+    // ----------------------------
+    const { data: user } = await supabase
+      .from("users")
+      .select("id")
+      .eq("id", user_id)
       .maybeSingle();
-    if (userErr) throw userErr;
-    if (!userExists) throw new Error("User not found");
 
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found"
+      });
+    }
+
+    if (!razorpay) {
+      return res.status(500).json({
+        success: false,
+        message: "Payment service unavailable"
+      });
+    }
+
+    // ----------------------------
     // 2️⃣ Create Razorpay order
+    // ----------------------------
     const order = await razorpay.orders.create({
-      amount: amount * 100, // in paise
+      amount: amount * 100, // paise
       currency: "INR",
-      receipt: `premium_${user_id}_${Date.now()}`,
+      receipt: `p_${user_id}_${Date.now()}`.slice(0, 40),
       payment_capture: 1
     });
 
-    // 3️⃣ Save order in DB
-    const { error: dbErr } = await supabase.from('razorpay_payments').insert({
+    // ----------------------------
+    // 3️⃣ Save payment (PENDING)
+    // ----------------------------
+    await supabase.from("razorpay_payments").insert({
       user_id,
       order_id: order.id,
       amount,
@@ -4761,38 +4778,29 @@ app.post('/premium/purchase', requireAuth, async (req, res) => {
       status: "created",
       product_symbol: "premium_plan"
     });
-    if (dbErr) throw dbErr;
 
-    // 4️⃣ Return order to client
+    // ----------------------------
+    // 4️⃣ Response
+    // ----------------------------
     res.json({
       success: true,
-      message: "Razorpay order created",
+      message: "Complete payment to activate premium",
       order: {
         id: order.id,
         amount: order.amount,
-        currency: order.currency,
-        receipt: order.receipt
+        currency: order.currency
       },
       key_id: process.env.RAZORPAY_KEY_ID
     });
 
   } catch (err) {
-    console.error("❌ /premium/purchase error:", err);
-    res.status(400).json({ success: false, error: err.message });
+    res.status(400).json({
+      success: false,
+      message: "Unable to start premium purchase"
+    });
   }
 });
-// =======================
-// GET TRENDING CONTENT
-// =======================
-// Trending content endpoint based on total_watch_time
-// =======================
-// Trending content endpoint (PUBLIC SAFE)
-// =======================
-// =======================
-// Trending content endpoint (PUBLIC SAFE)
-// =======================
-// =======================
-// Trending content endpoint (PUBLIC SAFE with likes)
+
 // =======================
 app.get("/content/trending", async (req, res) => {
   try {
