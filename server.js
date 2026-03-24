@@ -633,9 +633,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     const signature = req.headers["x-razorpay-signature"];
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
 
-    if (!signature || !secret) {
-      return res.status(400).json({ success: false });
-    }
+    if (!signature || !secret) return res.status(400).json({ success: false });
 
     const body = req.body.toString("utf8");
     const expected = crypto.createHmac("sha256", secret).update(body).digest("hex");
@@ -646,7 +644,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
     const event = JSON.parse(body);
 
-    // ================= PAYMENT SUCCESS =================
     if (event.event === "payment.captured") {
       const entity = event.payload?.payment?.entity;
       if (!entity) return res.json({ success: true });
@@ -659,33 +656,27 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         .eq("order_id", order_id)
         .maybeSingle();
 
-      // 🔒 prevent duplicate execution
       if (!payment || payment.status === "paid") {
         return res.json({ success: true });
       }
 
       try {
-        // ================= PREMIUM =================
-        if (payment.product_symbol === "premium_plan") {
+        if (payment.product_symbol === "premium_plan" && payment.amount === 99) {
           await supabase.rpc("purchase_paid_plan", {
             p_user_id: payment.user_id,
             p_amount: payment.amount
           });
-        }
-
-        // ================= PRODUCT =================
-        else {
+        } else {
           await supabase.rpc("buy_product", {
             p_buyer_id: payment.user_id,
             p_product_type: payment.product_type,
             p_product_id: payment.product_id,
             p_quantity: payment.quantity,
-            p_sell_id: payment.sell_id,
-            p_buyer_address: payment.buyer_address
+            p_sell_id: payment.sell_id || null,
+            p_buyer_address: payment.buyer_address || null
           });
         }
 
-        // ✅ mark paid AFTER success
         await supabase.from("razorpay_payments")
           .update({
             status: "paid",
@@ -693,13 +684,15 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           })
           .eq("order_id", order_id);
 
-      } catch (e) {
-        // ❌ DO NOT mark paid if RPC fails
+      } catch {
+        await supabase.from("razorpay_payments")
+          .update({ status: "failed" })
+          .eq("order_id", order_id);
+
         return res.json({ success: true });
       }
     }
 
-    // ================= PAYOUT =================
     if (event.event?.startsWith("payout.")) {
       const payout = event.payload?.payout?.entity;
       if (!payout) return res.json({ success: true });
