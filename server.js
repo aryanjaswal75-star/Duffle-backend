@@ -2999,8 +2999,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
-// POST /buy - buy a product (digital or physical) by symbol
+// POST /buy - purchase digital or physical product
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
   const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
@@ -3016,8 +3015,10 @@ app.post("/buy", requireAuth, async (req, res) => {
       throw new Error("Invalid product type");
     }
 
+    if (!razorpay) throw new Error("Razorpay not initialized");
+
     // ----------------------------
-    // 1️⃣ Resolve product ID by symbol & type
+    // 1️⃣ Resolve product by symbol
     // ----------------------------
     const table = product_type === "digital" ? "products" : "physical_products";
     const { data: productData, error: prodError } = await supabase
@@ -3033,7 +3034,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     const product_id = productData.id;
 
     // ----------------------------
-    // 2️⃣ Handle buyer address for physical products
+    // 2️⃣ Determine buyer address for physical products
     // ----------------------------
     let finalBuyerAddress = buyer_address;
     if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
@@ -3044,7 +3045,8 @@ app.post("/buy", requireAuth, async (req, res) => {
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (lastOrder && lastOrder.buyer_delivery_address) {
+
+      if (lastOrder?.buyer_delivery_address) {
         finalBuyerAddress = lastOrder.buyer_delivery_address;
       } else {
         throw new Error("Buyer address is required for physical products");
@@ -3052,7 +3054,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     // ----------------------------
-    // 3️⃣ Determine total amount for Razorpay BEFORE updating stock
+    // 3️⃣ Determine price per unit
     // ----------------------------
     let pricePerUnit;
     if (sell_id) {
@@ -3061,28 +3063,38 @@ app.post("/buy", requireAuth, async (req, res) => {
         .select("sell_price")
         .eq("id", sell_id)
         .maybeSingle();
+
       if (!listingData) throw new Error("Seller listing not found");
       pricePerUnit = Number(listingData.sell_price);
     } else {
       pricePerUnit = Number(productData.price);
     }
-    const totalAmount = pricePerUnit * quantity;
 
     // ----------------------------
-    // 4️⃣ Create Razorpay order FIRST
+    // 4️⃣ Total amount in paise
+    // ----------------------------
+    const totalAmount = pricePerUnit * quantity;
+    const amountInPaise = Math.round(totalAmount * 100);
+
+    console.log(`[Buy] User ${user_id} buying ${quantity}x ${symbol} for ₹${totalAmount}`);
+
+    // ----------------------------
+    // 5️⃣ Create Razorpay order
     // ----------------------------
     const order = await razorpay.orders.create({
-      amount: totalAmount * 100, // paise
+      amount: amountInPaise,
       currency: "INR",
       receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
       payment_capture: 1
     });
 
+    console.log(`[Buy] Razorpay order created: ${order.id} for ₹${amountInPaise}`);
+
     // ----------------------------
-    // 5️⃣ Call buy_product RPC AFTER Razorpay order
+    // 6️⃣ Call buy_product RPC safely
     // ----------------------------
     try {
-      const { data, error: rpcError } = await supabase.rpc("buy_product", {
+      const { data: rpcData, error: rpcError } = await supabase.rpc("buy_product", {
         p_buyer_id: user_id,
         p_product_type: product_type,
         p_product_id: product_id,
@@ -3090,23 +3102,20 @@ app.post("/buy", requireAuth, async (req, res) => {
         p_sell_id: sell_id,
         p_buyer_address: finalBuyerAddress
       });
+
       if (rpcError) throw rpcError;
     } catch (rpcErr) {
       console.error("❌ RPC failed after Razorpay order:", rpcErr);
 
-      // ⚠️ Refund automatically if RPC fails
-      try {
-        await razorpay.payments.refund(order.id);
-        console.log(`✅ Razorpay payment refunded for order ${order.id}`);
-      } catch (refundErr) {
-        console.error("❌ Refund failed:", refundErr.message);
-      }
-
-      throw new Error("Purchase failed after payment, refunded automatically");
+      // ⚠️ Cannot refund yet: we need payment_id from webhook
+      return res.status(500).json({
+        success: false,
+        error: "Purchase failed after order creation. Please contact support."
+      });
     }
 
     // ----------------------------
-    // 6️⃣ Fetch top-selling platform products
+    // 7️⃣ Fetch top-selling products
     // ----------------------------
     const { data: topProducts } = await supabase
       .from("product_total_buys")
@@ -3115,7 +3124,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       .limit(10);
 
     // ----------------------------
-    // 7️⃣ Respond
+    // 8️⃣ Respond to frontend
     // ----------------------------
     res.json({
       success: true,
@@ -3130,7 +3139,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    console.error("❌ /buy error:", err);
+    console.error("❌ /buy error:", err.message);
     res.status(400).json({ success: false, error: err.message });
   }
 });
