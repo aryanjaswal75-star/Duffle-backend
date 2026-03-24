@@ -636,7 +636,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     if (!signature || !secret) {
       return res.status(400).json({ success: false });
     }
-    console.log("✅ WEBHOOK HIT:", event.event);
+    
     const body = req.body.toString("utf8");
     const expected = crypto
       .createHmac("sha256", secret)
