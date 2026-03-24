@@ -3295,18 +3295,21 @@ app.get("/physical/get-addresses", requireAuth, async (req, res) => {
 
       if (listingError) throw listingError;
       if (!listing) return res.status(404).json({ success: false, error: "Listing not found" });
-
-      if (listing.product_type !== "physical") {
+      if (listing.product_type !== "physical")
         return res.status(400).json({ success: false, error: "Only physical products have addresses" });
-      }
 
       if (listing.seller_id === user_id) {
+        // ✅ Seller
+        if (!listing.seller_pickup_address)
+          return res.status(400).json({ success: false, error: "Seller address not set. Please enter a new address" });
+
         return res.json({
           success: true,
           role: "seller",
-          seller_pickup_address: listing.seller_pickup_address || null
+          seller_pickup_address: listing.seller_pickup_address
         });
       } else {
+        // ✅ Buyer
         const { data: order, error: orderError } = await supabase
           .from("physical_orders")
           .select("buyer_delivery_address, status")
@@ -3316,18 +3319,20 @@ app.get("/physical/get-addresses", requireAuth, async (req, res) => {
 
         if (orderError) throw orderError;
         if (!order) return res.status(404).json({ success: false, error: "Order not found for this user" });
+        if (!order.buyer_delivery_address)
+          return res.status(400).json({ success: false, error: "Buyer address not set. Please enter a new address" });
 
         return res.json({
           success: true,
           role: "buyer",
-          buyer_delivery_address: order.buyer_delivery_address || null,
+          buyer_delivery_address: order.buyer_delivery_address,
           order_status: order.status
         });
       }
     }
 
-    // 2️⃣ If no sell_id, auto-fetch for this user
-    const { data: sellerListing, error: sellerError } = await supabase
+    // 2️⃣ If no sell_id, auto-fetch for user
+    const { data: sellerListing } = await supabase
       .from("user_sell_products")
       .select("product_type, seller_pickup_address")
       .eq("seller_id", user_id)
@@ -3335,28 +3340,32 @@ app.get("/physical/get-addresses", requireAuth, async (req, res) => {
       .limit(1)
       .maybeSingle();
 
-    if (sellerError) throw sellerError;
     if (sellerListing) {
+      if (!sellerListing.seller_pickup_address)
+        return res.status(400).json({ success: false, error: "Seller address not set. Please enter a new address" });
+
       return res.json({
         success: true,
         role: "seller",
-        seller_pickup_address: sellerListing.seller_pickup_address || null
+        seller_pickup_address: sellerListing.seller_pickup_address
       });
     }
 
-    const { data: buyerOrder, error: buyerError } = await supabase
+    const { data: buyerOrder } = await supabase
       .from("physical_orders")
       .select("buyer_delivery_address, status")
       .eq("buyer_id", user_id)
       .limit(1)
       .maybeSingle();
 
-    if (buyerError) throw buyerError;
     if (buyerOrder) {
+      if (!buyerOrder.buyer_delivery_address)
+        return res.status(400).json({ success: false, error: "Buyer address not set. Please enter a new address" });
+
       return res.json({
         success: true,
         role: "buyer",
-        buyer_delivery_address: buyerOrder.buyer_delivery_address || null,
+        buyer_delivery_address: buyerOrder.buyer_delivery_address,
         order_status: buyerOrder.status
       });
     }
