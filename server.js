@@ -4797,9 +4797,10 @@ app.post("/premium/purchase", requireAuth, async (req, res) => {
     res.json({
       success: true,
       message: "Complete payment to activate premium",
-      order: {
+       order: {
         id: order.id,
-        amount: order.amount,
+        amount: order.amount / 100,        // ✅ ₹ for frontend
+        amount_paise: order.amount,        // ✅ for Razorpay
         currency: order.currency
       },
       key_id: process.env.RAZORPAY_KEY_ID
