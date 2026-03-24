@@ -3000,6 +3000,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
   }
 });
 // POST /buy - purchase digital or physical product
+// POST /buy - purchase digital or physical product
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
   const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
@@ -3038,7 +3039,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     let finalBuyerAddress = buyer_address;
     if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
-      const { data: lastOrder } = await supabase
+      const { data: lastOrder, error: lastOrderErr } = await supabase
         .from("physical_orders")
         .select("buyer_delivery_address")
         .eq("buyer_id", user_id)
@@ -3046,6 +3047,7 @@ app.post("/buy", requireAuth, async (req, res) => {
         .limit(1)
         .maybeSingle();
 
+      if (lastOrderErr) console.error("❌ Failed fetching last order:", lastOrderErr.message);
       if (lastOrder?.buyer_delivery_address) {
         finalBuyerAddress = lastOrder.buyer_delivery_address;
       } else {
@@ -3058,12 +3060,13 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     let pricePerUnit;
     if (sell_id) {
-      const { data: listingData } = await supabase
+      const { data: listingData, error: listingErr } = await supabase
         .from("user_sell_products")
         .select("sell_price")
         .eq("id", sell_id)
         .maybeSingle();
 
+      if (listingErr) throw listingErr;
       if (!listingData) throw new Error("Seller listing not found");
       pricePerUnit = Number(listingData.sell_price);
     } else {
@@ -3079,16 +3082,21 @@ app.post("/buy", requireAuth, async (req, res) => {
     console.log(`[Buy] User ${user_id} buying ${quantity}x ${symbol} for ₹${totalAmount}`);
 
     // ----------------------------
-    // 5️⃣ Create Razorpay order
+    // 5️⃣ Create Razorpay order safely
     // ----------------------------
-    const order = await razorpay.orders.create({
-      amount: amountInPaise,
-      currency: "INR",
-      receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
-      payment_capture: 1
-    });
-
-    console.log(`[Buy] Razorpay order created: ${order.id} for ₹${amountInPaise}`);
+    let order;
+    try {
+      order = await razorpay.orders.create({
+        amount: amountInPaise,
+        currency: "INR",
+        receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
+        payment_capture: 1
+      });
+      console.log(`[Buy] Razorpay order created: ${order.id} for ₹${amountInPaise}`);
+    } catch (rpErr) {
+      console.error("❌ Razorpay order creation failed:", rpErr);
+      return res.status(500).json({ success: false, error: "Failed to create Razorpay order" });
+    }
 
     // ----------------------------
     // 6️⃣ Call buy_product RPC safely
@@ -3106,22 +3114,23 @@ app.post("/buy", requireAuth, async (req, res) => {
       if (rpcError) throw rpcError;
     } catch (rpcErr) {
       console.error("❌ RPC failed after Razorpay order:", rpcErr);
-
-      // ⚠️ Cannot refund yet: we need payment_id from webhook
+      // Return user a friendly message
       return res.status(500).json({
         success: false,
-        error: "Purchase failed after order creation. Please contact support."
+        error: "Purchase could not complete. Please contact support."
       });
     }
 
     // ----------------------------
     // 7️⃣ Fetch top-selling products
     // ----------------------------
-    const { data: topProducts } = await supabase
+    const { data: topProducts, error: topError } = await supabase
       .from("product_total_buys")
       .select("product_symbol, total_buy")
       .order("total_buy", { ascending: false })
       .limit(10);
+
+    if (topError) console.error("❌ Failed fetching top products:", topError.message);
 
     // ----------------------------
     // 8️⃣ Respond to frontend
@@ -3135,11 +3144,11 @@ app.post("/buy", requireAuth, async (req, res) => {
       },
       buyer_address: finalBuyerAddress,
       key_id: process.env.RAZORPAY_KEY_ID,
-      top_products: topProducts
+      top_products: topProducts || []
     });
 
   } catch (err) {
-    console.error("❌ /buy error:", err.message);
+    console.error("❌ /buy error:", err.message, err.stack);
     res.status(400).json({ success: false, error: err.message });
   }
 });
