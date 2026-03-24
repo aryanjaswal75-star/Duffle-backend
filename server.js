@@ -3007,20 +3007,34 @@ app.post("/buy", requireAuth, async (req, res) => {
 
   try {
     // ----------------------------
-    // 0️⃣ Validate required fields
+    // 0️⃣ Validate input
     // ----------------------------
     if (!symbol || !product_type || !quantity || quantity <= 0) {
-      return res.status(400).json({ success: false, message: "Invalid product or quantity." });
+      return res.status(400).json({
+        success: false,
+        message: "Invalid product or quantity."
+      });
     }
+
     if (!["digital", "physical"].includes(product_type)) {
-      return res.status(400).json({ success: false, message: "Invalid product type." });
+      return res.status(400).json({
+        success: false,
+        message: "Invalid product type."
+      });
     }
-    if (!razorpay) return res.status(500).json({ success: false, message: "Payment service unavailable." });
+
+    if (!razorpay) {
+      return res.status(500).json({
+        success: false,
+        message: "Payment service unavailable."
+      });
+    }
 
     // ----------------------------
-    // 1️⃣ Resolve product
+    // 1️⃣ Get product
     // ----------------------------
     const table = product_type === "digital" ? "products" : "physical_products";
+
     const { data: productData, error: prodError } = await supabase
       .from(table)
       .select("id, price")
@@ -3029,15 +3043,19 @@ app.post("/buy", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (prodError || !productData) {
-      return res.status(404).json({ success: false, message: "Product not found or inactive." });
+      return res.status(404).json({
+        success: false,
+        message: "Product not available."
+      });
     }
 
     const product_id = productData.id;
 
     // ----------------------------
-    // 2️⃣ Determine buyer address for physical products
+    // 2️⃣ Address handling (physical)
     // ----------------------------
     let finalBuyerAddress = buyer_address;
+
     if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
       const { data: lastOrder } = await supabase
         .from("physical_orders")
@@ -3050,14 +3068,18 @@ app.post("/buy", requireAuth, async (req, res) => {
       if (lastOrder?.buyer_delivery_address) {
         finalBuyerAddress = lastOrder.buyer_delivery_address;
       } else {
-        return res.status(400).json({ success: false, message: "Delivery address is required for physical products." });
+        return res.status(400).json({
+          success: false,
+          message: "Delivery address required."
+        });
       }
     }
 
     // ----------------------------
-    // 3️⃣ Determine price
+    // 3️⃣ Price calculation
     // ----------------------------
-    let pricePerUnit = productData.price;
+    let pricePerUnit = Number(productData.price);
+
     if (sell_id) {
       const { data: listingData } = await supabase
         .from("user_sell_products")
@@ -3066,40 +3088,68 @@ app.post("/buy", requireAuth, async (req, res) => {
         .maybeSingle();
 
       if (!listingData) {
-        return res.status(404).json({ success: false, message: "Seller listing not found." });
+        return res.status(404).json({
+          success: false,
+          message: "Listing unavailable."
+        });
       }
+
       pricePerUnit = Number(listingData.sell_price);
     }
 
-    // ----------------------------
-    // 4️⃣ Calculate total amount
-    // ----------------------------
     const totalAmount = pricePerUnit * quantity;
     const amountInPaise = Math.round(totalAmount * 100);
+
     if (amountInPaise < 100) {
-      return res.status(400).json({ success: false, message: "Minimum order amount is ₹1." });
+      return res.status(400).json({
+        success: false,
+        message: "Minimum order amount is ₹1."
+      });
     }
 
     // ----------------------------
-    // 5️⃣ Create Razorpay order
+    // 4️⃣ Create Razorpay order
     // ----------------------------
-    const order = await razorpay.orders.create({
-      amount: amountInPaise,
-      currency: "INR",
-      receipt: `buy_${symbol}_${user_id}_${Date.now()}`.slice(0, 40),
-      payment_capture: 1,
-      notes: {
-        user_id,
-        product_type,
-        product_id,
-        quantity,
-        sell_id: sell_id || "",
-        buyer_address: finalBuyerAddress || ""
-      }
+    let order;
+
+    try {
+      order = await razorpay.orders.create({
+        amount: amountInPaise,
+        currency: "INR",
+        receipt: `ord_${Date.now()}`.slice(0, 40),
+
+        notes: {
+          user_id,
+          product_type,
+          product_id,
+          quantity,
+          sell_id: sell_id || "",
+          buyer_address: finalBuyerAddress || "",
+          symbol
+        }
+      });
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        message: "Unable to initiate payment."
+      });
+    }
+
+    // ----------------------------
+    // 5️⃣ Save pending payment (IMPORTANT)
+    // ----------------------------
+    await supabase.from("razorpay_payments").insert({
+      user_id,
+      order_id: order.id,
+      product_symbol: symbol,
+      quantity,
+      sell_id,
+      amount: totalAmount,
+      status: "created"
     });
 
     // ----------------------------
-    // 6️⃣ Respond to frontend
+    // 6️⃣ Fetch top products (optional)
     // ----------------------------
     const { data: topProducts } = await supabase
       .from("product_total_buys")
@@ -3107,12 +3157,16 @@ app.post("/buy", requireAuth, async (req, res) => {
       .order("total_buy", { ascending: false })
       .limit(10);
 
-    res.json({
+    // ----------------------------
+    // 7️⃣ Final response
+    // ----------------------------
+    return res.json({
       success: true,
-      message: "Order created. Complete payment to finalize your purchase.",
+      message: "Order created. Complete payment to confirm.",
       order: {
         id: order.id,
-        amount: order.amount,
+        amount: order.amount, // paise (for Razorpay)
+        display_amount: order.amount / 100, // rupees (for UI)
         currency: order.currency
       },
       buyer_address: finalBuyerAddress,
@@ -3121,7 +3175,29 @@ app.post("/buy", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    res.status(500).json({ success: false, message: "Failed to create order. Please try again." });
+    return res.status(500).json({
+      success: false,
+      message: "Something went wrong. Please try again."
+    });
+  }
+});
+// ⏱ Runs every day at 3 AM
+cron.schedule("0 3 * * *", async () => {
+  try {
+    const sevenDaysAgo = new Date();
+    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+
+    const { error } = await supabase
+      .from("razorpay_payments")
+      .delete()
+      .in("status", ["created", "failed"])
+      .lt("created_at", sevenDaysAgo.toISOString());
+
+    if (error) {
+      // optional: log internally
+    }
+  } catch (err) {
+    // silent fail (production safe)
   }
 });
 // POST /resell/list
