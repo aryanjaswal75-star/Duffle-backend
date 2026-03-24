@@ -3279,101 +3279,73 @@ app.post("/physical/update-addresses", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// GET /physical/get-addresses?sell_id=123
+// GET /physical/get-addresses?type=sell&id=123
 app.get("/physical/get-addresses", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
-    const sell_id = req.query.sell_id;
+    const { type, id } = req.query; // type = "buy" or "sell", id = optional listing id
 
-    // 1️⃣ If sell_id is provided, fetch that listing
-    if (sell_id) {
-      const { data: listing, error: listingError } = await supabase
-        .from("user_sell_products")
-        .select("id, product_type, seller_id, seller_pickup_address")
-        .eq("id", sell_id)
-        .maybeSingle();
+    if (!type || !["buy", "sell"].includes(type)) {
+      return res.status(400).json({ success: false, error: "Invalid type. Use type=buy or type=sell" });
+    }
 
-      if (listingError) throw listingError;
-      if (!listing) return res.status(404).json({ success: false, error: "Listing not found" });
-      if (listing.product_type !== "physical")
-        return res.status(400).json({ success: false, error: "Only physical products have addresses" });
-
-      if (listing.seller_id === user_id) {
-        // ✅ Seller
-        if (!listing.seller_pickup_address)
-          return res.status(400).json({ success: false, error: "Seller address not set. Please enter a new address" });
-
-        return res.json({
-          success: true,
-          role: "seller",
-          seller_pickup_address: listing.seller_pickup_address
-        });
-      } else {
-        // ✅ Buyer
-        const { data: order, error: orderError } = await supabase
-          .from("physical_orders")
-          .select("buyer_delivery_address, status")
-          .eq("seller_listing_id", sell_id)
-          .eq("buyer_id", user_id)
+    if (type === "sell") {
+      // Sell address
+      if (id) {
+        // Fetch seller address for a specific listing
+        const { data: listing, error } = await supabase
+          .from("user_sell_products")
+          .select("seller_pickup_address")
+          .eq("id", id)
           .maybeSingle();
 
-        if (orderError) throw orderError;
-        if (!order) return res.status(404).json({ success: false, error: "Order not found for this user" });
-        if (!order.buyer_delivery_address)
-          return res.status(400).json({ success: false, error: "Buyer address not set. Please enter a new address" });
+        if (error) throw error;
+        if (!listing || !listing.seller_pickup_address)
+          return res.status(400).json({ success: false, error: "Seller address not set" });
 
         return res.json({
           success: true,
-          role: "buyer",
-          buyer_delivery_address: order.buyer_delivery_address,
-          order_status: order.status
+          type: "sell",
+          address: listing.seller_pickup_address
+        });
+      } else {
+        // Fetch logged-in user's own seller address
+        const { data: seller, error } = await supabase
+          .from("user_sell_products")
+          .select("seller_pickup_address")
+          .eq("seller_id", user_id)
+          .limit(1)
+          .maybeSingle();
+
+        if (error) throw error;
+        if (!seller || !seller.seller_pickup_address)
+          return res.status(400).json({ success: false, error: "Seller address not set" });
+
+        return res.json({
+          success: true,
+          type: "sell",
+          address: seller.seller_pickup_address
         });
       }
-    }
+    } else if (type === "buy") {
+      // Buy address
+      const { data: order, error } = await supabase
+        .from("physical_orders")
+        .select("buyer_delivery_address")
+        .eq("buyer_id", user_id)
+        .limit(1)
+        .maybeSingle();
 
-    // 2️⃣ If no sell_id, auto-fetch for user
-    const { data: sellerListing } = await supabase
-      .from("user_sell_products")
-      .select("product_type, seller_pickup_address")
-      .eq("seller_id", user_id)
-      .eq("product_type", "physical")
-      .limit(1)
-      .maybeSingle();
-
-    if (sellerListing) {
-      if (!sellerListing.seller_pickup_address)
-        return res.status(400).json({ success: false, error: "Seller address not set. Please enter a new address" });
+      if (error) throw error;
+      if (!order || !order.buyer_delivery_address)
+        return res.status(400).json({ success: false, error: "Buyer address not set" });
 
       return res.json({
         success: true,
-        role: "seller",
-        seller_pickup_address: sellerListing.seller_pickup_address
+        type: "buy",
+        address: order.buyer_delivery_address
       });
     }
-
-    const { data: buyerOrder } = await supabase
-      .from("physical_orders")
-      .select("buyer_delivery_address, status")
-      .eq("buyer_id", user_id)
-      .limit(1)
-      .maybeSingle();
-
-    if (buyerOrder) {
-      if (!buyerOrder.buyer_delivery_address)
-        return res.status(400).json({ success: false, error: "Buyer address not set. Please enter a new address" });
-
-      return res.json({
-        success: true,
-        role: "buyer",
-        buyer_delivery_address: buyerOrder.buyer_delivery_address,
-        order_status: buyerOrder.status
-      });
-    }
-
-    return res.status(404).json({
-      success: false,
-      error: "No physical listings or orders found for this user"
-    });
 
   } catch (err) {
     console.error("❌ /physical/get-addresses error:", err);
