@@ -3002,17 +3002,16 @@ app.get("/purchases", requireAuth, async (req, res) => {
 
 // POST /buy - buy a product (digital or physical) by symbol
 app.post("/buy", requireAuth, async (req, res) => {
-  try {
-    const user_id = req.user.id;
-    const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
+  const user_id = req.user.id;
+  const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
 
+  try {
     // ----------------------------
     // 0️⃣ Validate required fields
     // ----------------------------
     if (!symbol || !product_type || !quantity || quantity <= 0) {
       throw new Error("Missing or invalid required fields");
     }
-
     if (!["digital", "physical"].includes(product_type)) {
       throw new Error("Invalid product type");
     }
@@ -3037,42 +3036,23 @@ app.post("/buy", requireAuth, async (req, res) => {
     // 2️⃣ Handle buyer address for physical products
     // ----------------------------
     let finalBuyerAddress = buyer_address;
-
-    if (product_type === "physical") {
-      if (!finalBuyerAddress || finalBuyerAddress.trim() === "") {
-        // Fetch the most recent address used by this user
-        const { data: lastOrder } = await supabase
-          .from("physical_orders")
-          .select("buyer_delivery_address")
-          .eq("buyer_id", user_id)
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (lastOrder && lastOrder.buyer_delivery_address) {
-          finalBuyerAddress = lastOrder.buyer_delivery_address;
-        } else {
-          throw new Error("Buyer address is required for physical products");
-        }
+    if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
+      const { data: lastOrder } = await supabase
+        .from("physical_orders")
+        .select("buyer_delivery_address")
+        .eq("buyer_id", user_id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (lastOrder && lastOrder.buyer_delivery_address) {
+        finalBuyerAddress = lastOrder.buyer_delivery_address;
+      } else {
+        throw new Error("Buyer address is required for physical products");
       }
     }
 
     // ----------------------------
-    // 3️⃣ Call SQL function to handle purchase
-    // ----------------------------
-    const { data, error: rpcError } = await supabase.rpc("buy_product", {
-      p_buyer_id: user_id,
-      p_product_type: product_type,
-      p_product_id: product_id,
-      p_quantity: quantity,
-      p_sell_id: sell_id,
-      p_buyer_address: finalBuyerAddress
-    });
-
-    if (rpcError) throw rpcError;
-
-    // ----------------------------
-    // 4️⃣ Determine price for Razorpay
+    // 3️⃣ Determine total amount for Razorpay BEFORE updating stock
     // ----------------------------
     let pricePerUnit;
     if (sell_id) {
@@ -3081,17 +3061,15 @@ app.post("/buy", requireAuth, async (req, res) => {
         .select("sell_price")
         .eq("id", sell_id)
         .maybeSingle();
-
       if (!listingData) throw new Error("Seller listing not found");
       pricePerUnit = Number(listingData.sell_price);
     } else {
       pricePerUnit = Number(productData.price);
     }
-
     const totalAmount = pricePerUnit * quantity;
 
     // ----------------------------
-    // 5️⃣ Create Razorpay order
+    // 4️⃣ Create Razorpay order FIRST
     // ----------------------------
     const order = await razorpay.orders.create({
       amount: totalAmount * 100, // paise
@@ -3099,6 +3077,33 @@ app.post("/buy", requireAuth, async (req, res) => {
       receipt: `buy_${symbol}_${user_id}_${Date.now()}`,
       payment_capture: 1
     });
+
+    // ----------------------------
+    // 5️⃣ Call buy_product RPC AFTER Razorpay order
+    // ----------------------------
+    try {
+      const { data, error: rpcError } = await supabase.rpc("buy_product", {
+        p_buyer_id: user_id,
+        p_product_type: product_type,
+        p_product_id: product_id,
+        p_quantity: quantity,
+        p_sell_id: sell_id,
+        p_buyer_address: finalBuyerAddress
+      });
+      if (rpcError) throw rpcError;
+    } catch (rpcErr) {
+      console.error("❌ RPC failed after Razorpay order:", rpcErr);
+
+      // ⚠️ Refund automatically if RPC fails
+      try {
+        await razorpay.payments.refund(order.id);
+        console.log(`✅ Razorpay payment refunded for order ${order.id}`);
+      } catch (refundErr) {
+        console.error("❌ Refund failed:", refundErr.message);
+      }
+
+      throw new Error("Purchase failed after payment, refunded automatically");
+    }
 
     // ----------------------------
     // 6️⃣ Fetch top-selling platform products
@@ -3119,7 +3124,7 @@ app.post("/buy", requireAuth, async (req, res) => {
         amount: order.amount,
         currency: order.currency
       },
-      buyer_address: finalBuyerAddress, // return the resolved address
+      buyer_address: finalBuyerAddress,
       key_id: process.env.RAZORPAY_KEY_ID,
       top_products: topProducts
     });
@@ -3129,7 +3134,6 @@ app.post("/buy", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 
 // POST /resell/list
 app.post("/resell/list", requireAuth, async (req, res) => {
