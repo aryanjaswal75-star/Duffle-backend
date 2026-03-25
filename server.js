@@ -4569,9 +4569,8 @@ app.post("/content/watch", async (req, res) => {
 // GET /earnings - fetch logged-in user's earnings
 app.get("/earnings", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user ID from token
+    const user_id = req.user.id;
 
-    // Fetch all payouts for this user
     const { data: payouts, error } = await supabase
       .from("seller_payouts")
       .select("*")
@@ -4580,34 +4579,32 @@ app.get("/earnings", requireAuth, async (req, res) => {
 
     if (error) throw error;
 
-    // Categorize by status
     const earnings = {
-      pending_request: 0,
-      initiated: 0,
-      processed: 0,
+      total: 0,
+      withdrawable: 0,
+      processing: 0,
+      paid: 0,
       failed: 0,
-      total: 0
     };
 
     payouts.forEach(p => {
       const amount = parseFloat(p.amount || 0);
-      switch (p.payout_status || p.status) {
-        case "pending_request":
-          earnings.pending_request += amount;
+      earnings.total += amount;
+
+      switch (p.status) {
+        case "initiated":       // money ready to withdraw
+          earnings.withdrawable += amount;
           break;
-        case "initiated":
-          earnings.initiated += amount;
+        case "processing":      // withdrawal requested
+          earnings.processing += amount;
           break;
-        case "processed":
-          earnings.processed += amount;
+        case "processed":       // already transferred
+          earnings.paid += amount;
           break;
         case "failed":
           earnings.failed += amount;
           break;
-        default:
-          break;
       }
-      earnings.total += amount;
     });
 
     res.json({ success: true, earnings, payouts });
