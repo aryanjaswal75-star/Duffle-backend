@@ -636,7 +636,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     if (!signature || !secret) {
       return res.status(400).json({ success: false });
     }
-    
+
     const body = req.body.toString("utf8");
     const expected = crypto
       .createHmac("sha256", secret)
@@ -650,7 +650,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     const event = JSON.parse(body);
 
     // =====================================================
-    // 💰 PAYOUT HANDLING
+    // 💰 PAYOUT HANDLING (SAFE)
     // =====================================================
     if (event.event?.startsWith("payout.")) {
       const payout = event.payload?.payout?.entity;
@@ -658,21 +658,26 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       const { id, status: rpStatus } = payout;
 
-      const { data: existing } = await supabase
-        .from("seller_payouts")
-        .select("*")
-        .eq("razorpay_transfer_id", id)
-        .maybeSingle();
-
-      if (!existing) return res.json({ success: true });
-
-      // 🔒 prevent duplicate webhook execution
-      if (existing.status === "completed") {
-        return res.json({ success: true });
-      }
-
-      // ✅ SUCCESS
       if (rpStatus === "processed") {
+        // 🔥 LOCK ROW (prevents double execution)
+        const { data: locked } = await supabase
+          .from("seller_payouts")
+          .update({ status: "processing" })
+          .eq("razorpay_transfer_id", id)
+          .eq("status", "initiated")
+          .select()
+          .maybeSingle();
+
+        if (!locked) return res.json({ success: true });
+
+        // ✅ EXECUTE WITHDRAW LOGIC
+        await supabase.rpc("execute_withdraw_earnings", {
+          p_user_id: locked.seller_id,
+          p_amount: locked.amount,
+          p_razorpay_transfer_id: id
+        });
+
+        // ✅ FINALIZE
         await supabase.from("seller_payouts")
           .update({ status: "completed" })
           .eq("razorpay_transfer_id", id);
@@ -682,7 +687,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           .eq("provider_tx_id", id);
       }
 
-      // ❌ FAILED → restore balance
+      // ❌ FAILED → revert
       if (rpStatus === "failed") {
         await supabase.from("seller_payouts")
           .update({
@@ -698,7 +703,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     }
 
     // =====================================================
-    // 💳 PAYMENT HANDLING
+    // 💳 PAYMENT HANDLING (SAFE)
     // =====================================================
     if (event.event === "payment.captured") {
       const entity = event.payload?.payment?.entity;
@@ -712,27 +717,48 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         .eq("order_id", order_id)
         .maybeSingle();
 
-      if (!payment || payment.status === "paid") {
+      if (!payment) return res.json({ success: true });
+
+      // 🔒 ALREADY DONE
+      if (payment.status === "paid") {
+        return res.json({ success: true });
+      }
+
+      // 🔥 LOCK PAYMENT (CRITICAL)
+      const { data: lockedPayment } = await supabase
+        .from("razorpay_payments")
+        .update({ status: "processing" })
+        .eq("order_id", order_id)
+        .eq("status", "created")
+        .select()
+        .maybeSingle();
+
+      if (!lockedPayment) {
         return res.json({ success: true });
       }
 
       try {
-        if (payment.product_symbol === "premium_plan" && payment.amount === 99) {
+        // 🎯 PREMIUM
+        if (lockedPayment.product_symbol === "premium_plan") {
           await supabase.rpc("purchase_paid_plan", {
-            p_user_id: payment.user_id,
-            p_amount: payment.amount
-          });
-        } else {
-          await supabase.rpc("buy_product", {
-            p_buyer_id: payment.user_id,
-            p_product_type: payment.product_type,
-            p_product_id: payment.product_id,
-            p_quantity: payment.quantity,
-            p_sell_id: payment.sell_id || null,
-            p_buyer_address: payment.buyer_address || null
+            p_user_id: lockedPayment.user_id,
+            p_amount: lockedPayment.amount
           });
         }
 
+        // 🛒 PRODUCT
+        else {
+          await supabase.rpc("finalize_purchase", {
+            p_buyer_id: lockedPayment.user_id,
+            p_product_type: lockedPayment.product_type,
+            p_product_id: lockedPayment.product_id,
+            p_quantity: lockedPayment.quantity,
+            p_sell_id: lockedPayment.sell_id || null,
+            p_buyer_address: lockedPayment.buyer_address || null
+          });
+        }
+
+        // ✅ MARK SUCCESS
         await supabase.from("razorpay_payments")
           .update({
             status: "paid",
@@ -741,19 +767,18 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           .eq("order_id", order_id);
 
       } catch (err) {
-        console.error("Payment webhook error:", err.message);
-
+        // ❌ FAIL SAFE
         await supabase.from("razorpay_payments")
           .update({ status: "failed" })
           .eq("order_id", order_id);
       }
     }
-  
-    res.json({ success: true });
+
+    return res.json({ success: true });
 
   } catch (err) {
     console.error("Webhook error:", err.message);
-    res.status(500).json({ success: false });
+    return res.status(500).json({ success: false });
   }
 });
 // POST /api/verify-admin-key
@@ -3132,34 +3157,43 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     // 3️⃣ Price calculation
     // ----------------------------
-    let pricePerUnit = Number(productData.price);
+    // ----------------------------
+// 3️⃣ Price + stock validation via RPC
+// ----------------------------
+let totalAmount = 0;
+let amountInPaise = 0;
 
-    if (sell_id) {
-      const { data: listingData } = await supabase
-        .from("user_sell_products")
-        .select("sell_price")
-        .eq("id", sell_id)
-        .maybeSingle();
+const { data: checkoutData, error: rpcError } = await supabase.rpc("pre_checkout_product", {
+  p_buyer_id: user_id,
+  p_product_type: product_type,
+  p_product_id: product_id,
+  p_quantity: quantity,
+  p_sell_id: sell_id
+});
 
-      if (!listingData) {
-        return res.status(404).json({
-          success: false,
-          message: "Listing unavailable."
-        });
-      }
+if (rpcError) {
+  return res.status(400).json({
+    success: false,
+    message: rpcError.message || "Checkout validation failed."
+  });
+}
 
-      pricePerUnit = Number(listingData.sell_price);
-    }
+if (!checkoutData || checkoutData.length === 0) {
+  return res.status(400).json({
+    success: false,
+    message: "Unable to process checkout."
+  });
+}
 
-    const totalAmount = pricePerUnit * quantity;
-    const amountInPaise = Math.round(totalAmount * 100);
+totalAmount = Number(checkoutData[0].total_amount);
+amountInPaise = Math.round(totalAmount * 100);
 
-    if (amountInPaise < 100) {
-      return res.status(400).json({
-        success: false,
-        message: "Minimum order amount is ₹1."
-      });
-    }
+if (amountInPaise < 100) {
+  return res.status(400).json({
+    success: false,
+    message: "Minimum order amount is ₹1."
+  });
+}
 
     // ----------------------------
     // 4️⃣ Create Razorpay order
@@ -4682,7 +4716,20 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
         message: "Maximum withdrawal is ₹1,00,000"
       });
     }
+    // ----------------------------
+    // 3.5️⃣ RPC VALIDATION (🔥 ADDED)
+    // ----------------------------
+    const { error: preError } = await supabase.rpc("pre_withdraw_earnings", {
+      p_user_id: user_id,
+      p_amount: amount
+    });
 
+    if (preError) {
+      return res.json({
+        success: false,
+        message: preError.message || "Withdrawal validation failed"
+      });
+    }
     // ----------------------------
     // 4️⃣ KYC
     // ----------------------------
