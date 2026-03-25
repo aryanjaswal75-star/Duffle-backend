@@ -638,6 +638,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     }
 
     const body = req.body.toString("utf8");
+
     const expected = crypto
       .createHmac("sha256", secret)
       .update(body)
@@ -650,7 +651,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     const event = JSON.parse(body);
 
     // =====================================================
-    // 💰 PAYOUT HANDLING (SAFE)
+    // 💰 PAYOUT HANDLING
     // =====================================================
     if (event.event?.startsWith("payout.")) {
       const payout = event.payload?.payout?.entity;
@@ -658,8 +659,8 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       const { id, status: rpStatus } = payout;
 
+      // ✅ SUCCESS
       if (rpStatus === "processed") {
-        // 🔥 LOCK ROW (prevents double execution)
         const { data: locked } = await supabase
           .from("seller_payouts")
           .update({ status: "processing" })
@@ -670,24 +671,27 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
         if (!locked) return res.json({ success: true });
 
-        // ✅ EXECUTE WITHDRAW LOGIC
-        await supabase.rpc("execute_withdraw_earnings", {
-          p_user_id: locked.seller_id,
-          p_amount: locked.amount,
-          p_razorpay_transfer_id: id
-        });
+        try {
+          await supabase.rpc("execute_withdraw_earnings", {
+            p_user_id: locked.seller_id,
+            p_amount: locked.amount,
+            p_razorpay_transfer_id: id
+          });
 
-        // ✅ FINALIZE
-        await supabase.from("seller_payouts")
-          .update({ status: "completed" })
-          .eq("razorpay_transfer_id", id);
+          await supabase.from("seller_payouts")
+            .update({ status: "completed" })
+            .eq("razorpay_transfer_id", id);
 
-        await supabase.from("transactions")
-          .update({ status: "completed" })
-          .eq("provider_tx_id", id);
+          await supabase.from("transactions")
+            .update({ status: "completed" })
+            .eq("provider_tx_id", id);
+
+        } catch (err) {
+          console.error("PAYOUT ERROR:", err);
+        }
       }
 
-      // ❌ FAILED → revert
+      // ❌ FAILED
       if (rpStatus === "failed") {
         await supabase.from("seller_payouts")
           .update({
@@ -703,13 +707,13 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     }
 
     // =====================================================
-    // 💳 PAYMENT HANDLING (SAFE)
+    // 💳 PAYMENT HANDLING
     // =====================================================
     if (event.event === "payment.captured") {
       const entity = event.payload?.payment?.entity;
       if (!entity) return res.json({ success: true });
 
-      const { id: paymentId, order_id } = entity;
+      const { id: paymentId, order_id, notes } = entity;
 
       const { data: payment } = await supabase
         .from("razorpay_payments")
@@ -719,12 +723,12 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (!payment) return res.json({ success: true });
 
-      // 🔒 ALREADY DONE
+      // 🔒 Already processed
       if (payment.status === "paid") {
         return res.json({ success: true });
       }
 
-      // 🔥 LOCK PAYMENT (CRITICAL)
+      // 🔥 LOCK (idempotency)
       const { data: lockedPayment } = await supabase
         .from("razorpay_payments")
         .update({ status: "processing" })
@@ -738,7 +742,30 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       }
 
       try {
-        // 🎯 PREMIUM
+        // 🔥 SAFE DATA EXTRACTION (DB → fallback → notes)
+        const product_type =
+          lockedPayment.product_type || notes?.product_type;
+
+        const product_id =
+          lockedPayment.product_id || notes?.product_id;
+
+        const quantity =
+          lockedPayment.quantity || Number(notes?.quantity);
+
+        const sell_id =
+          lockedPayment.sell_id || notes?.sell_id || null;
+
+        const buyer_address =
+          lockedPayment.buyer_address || notes?.buyer_address || null;
+
+        console.log("FINALIZE DATA:", {
+          product_type,
+          product_id,
+          quantity,
+          sell_id
+        });
+
+        // 🎯 PREMIUM PLAN
         if (lockedPayment.product_symbol === "premium_plan") {
           await supabase.rpc("purchase_paid_plan", {
             p_user_id: lockedPayment.user_id,
@@ -746,19 +773,23 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           });
         }
 
-        // 🛒 PRODUCT
+        // 🛒 PRODUCT PURCHASE
         else {
+          if (!product_id || !product_type || !quantity) {
+            throw new Error("Missing required purchase data");
+          }
+
           await supabase.rpc("finalize_purchase", {
             p_buyer_id: lockedPayment.user_id,
-            p_product_type: lockedPayment.product_type,
-            p_product_id: lockedPayment.product_id,
-            p_quantity: lockedPayment.quantity,
-            p_sell_id: lockedPayment.sell_id || null,
-            p_buyer_address: lockedPayment.buyer_address || null
+            p_product_type: product_type,
+            p_product_id: product_id,
+            p_quantity: quantity,
+            p_sell_id: sell_id,
+            p_buyer_address: buyer_address
           });
         }
 
-        // ✅ MARK SUCCESS
+        // ✅ SUCCESS UPDATE
         await supabase.from("razorpay_payments")
           .update({
             status: "paid",
@@ -767,7 +798,8 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           .eq("order_id", order_id);
 
       } catch (err) {
-        // ❌ FAIL SAFE
+        console.error("FINALIZE ERROR:", err);
+
         await supabase.from("razorpay_payments")
           .update({ status: "failed" })
           .eq("order_id", order_id);
@@ -777,7 +809,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     return res.json({ success: true });
 
   } catch (err) {
-    console.error("Webhook error:", err.message);
+    console.error("WEBHOOK ERROR:", err);
     return res.status(500).json({ success: false });
   }
 });
