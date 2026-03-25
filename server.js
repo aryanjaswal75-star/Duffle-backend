@@ -4945,12 +4945,21 @@ app.post("/premium/review", requireAuth, async (req, res) => {
   }
 });
 // =======================
-// PREMIUM PURCHASE WITH RAZORPAY
+// PREMIUM PURCHASE WITH RAZORPAY (MULTI-PLAN)
 // =======================
 app.post("/premium/purchase", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
-    const amount = 99; // ₹99 plan
+    const { amount } = req.body; // Receive plan amount from frontend
+
+    // Validate the plan amount
+    const validPlans = [99, 299, 999];
+    if (!validPlans.includes(amount)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid plan selected",
+      });
+    }
 
     // ----------------------------
     // 1️⃣ Validate user
@@ -4964,14 +4973,14 @@ app.post("/premium/purchase", requireAuth, async (req, res) => {
     if (!user) {
       return res.status(404).json({
         success: false,
-        message: "User not found"
+        message: "User not found",
       });
     }
 
     if (!razorpay) {
       return res.status(500).json({
         success: false,
-        message: "Payment service unavailable"
+        message: "Payment service unavailable",
       });
     }
 
@@ -4979,10 +4988,10 @@ app.post("/premium/purchase", requireAuth, async (req, res) => {
     // 2️⃣ Create Razorpay order
     // ----------------------------
     const order = await razorpay.orders.create({
-      amount: amount * 100, // paise
+      amount: amount * 100, // convert ₹ to paise
       currency: "INR",
-      receipt: `p_${user_id}_${Date.now()}`.slice(0, 40),
-      payment_capture: 1
+      receipt: `premium_${user_id}_${Date.now()}`.slice(0, 40),
+      payment_capture: 1,
     });
 
     // ----------------------------
@@ -4994,7 +5003,7 @@ app.post("/premium/purchase", requireAuth, async (req, res) => {
       amount,
       currency: "INR",
       status: "created",
-      product_symbol: "premium_plan"
+      product_symbol: `premium_${amount}`, // track which plan
     });
 
     // ----------------------------
@@ -5003,19 +5012,19 @@ app.post("/premium/purchase", requireAuth, async (req, res) => {
     res.json({
       success: true,
       message: "Complete payment to activate premium",
-       order: {
+      order: {
         id: order.id,
-        amount: order.amount / 100,        // ✅ ₹ for frontend
-        amount_paise: order.amount,        // ✅ for Razorpay
-        currency: order.currency
+        amount: order.amount / 100, // ₹ for frontend
+        amount_paise: order.amount,  // Razorpay
+        currency: order.currency,
       },
-      key_id: process.env.RAZORPAY_KEY_ID
+      key_id: process.env.RAZORPAY_KEY_ID,
     });
-
   } catch (err) {
+    console.error("Premium purchase error:", err);
     res.status(400).json({
       success: false,
-      message: "Unable to start premium purchase"
+      message: "Unable to start premium purchase",
     });
   }
 });
