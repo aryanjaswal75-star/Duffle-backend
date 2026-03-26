@@ -3139,11 +3139,9 @@ app.get("/purchases", requireAuth, async (req, res) => {
 // PRODUCT PURCHASE WITH RAZORPAY
 // =======================
 
-
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
 
-  // 🔹 Destructure with defaults
   const {
     symbol,
     product_type,
@@ -3198,7 +3196,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     const product_id = productData.id;
 
     // ----------------------------
-    // 2️⃣ Address handling for physical
+    // 2️⃣ Address handling for physical products
     // ----------------------------
     let finalBuyerAddress = buyer_address;
 
@@ -3224,14 +3222,14 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     // 3️⃣ Pre-checkout RPC
     // ----------------------------
-    const { data: checkoutData, error: rpcError } = await supabase.rpc(
+    const { data: checkoutData, error: rpcError } = await supabaseAdmin.rpc(
       "pre_checkout_product",
       {
         p_buyer_id: user_id,
         p_product_type: product_type,
         p_product_id: product_id,
         p_quantity: quantity,
-        p_sell_id: sell_id, // keep null if no resell
+        p_sell_id: sell_id,
       }
     );
 
@@ -3278,17 +3276,33 @@ app.post("/buy", requireAuth, async (req, res) => {
     });
 
     // ----------------------------
-    // 5️⃣ Save pending payment
+    // 5️⃣ Save pending payment with all fields including raw_event placeholder
     // ----------------------------
-    await supabaseAdmin.from("razorpay_payments").insert({
-      user_id,
-      razorpay_order_id: order.id,
-      product_symbol: symbol,
-      quantity,
-      sell_id,
-      amount: totalAmount,
-      status: "created",
-    });
+    const { data: insertedPayment, error: insertError } = await supabaseAdmin
+      .from("razorpay_payments")
+      .insert({
+        user_id,
+        razorpay_order_id: order.id,
+        product_symbol: symbol,
+        product_type,
+        product_id,
+        quantity,
+        sell_id,
+        buyer_address: finalBuyerAddress,
+        amount: totalAmount,
+        status: "created",
+        raw_event: {}, // empty for now, will be filled by webhook
+      })
+      .select()
+      .maybeSingle();
+
+    if (insertError || !insertedPayment) {
+      console.error("❌ Failed to insert razorpay payment:", insertError);
+      return res.status(500).json({
+        success: false,
+        message: "Failed to save payment record.",
+      });
+    }
 
     // ----------------------------
     // 6️⃣ Fetch top products (optional)
@@ -3307,8 +3321,8 @@ app.post("/buy", requireAuth, async (req, res) => {
       message: "Order created. Complete payment to confirm.",
       order: {
         id: order.id,
-        amount: order.amount, // paise
-        display_amount: order.amount / 100, // rupees
+        amount: order.amount,
+        display_amount: order.amount / 100,
         currency: order.currency,
       },
       buyer_address: finalBuyerAddress,
