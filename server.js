@@ -109,16 +109,6 @@ const supabaseUser = createClient(
   }
 );
 
-const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
-  "pre_checkout_product",
-  {
-    p_buyer_id: user_id,
-    p_product_type: product_type,
-    p_product_id: product_id,
-    p_quantity: quantity,
-    p_sell_id: sell_id,
-  }
-);
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const supabaseAnon = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
 /**
@@ -685,7 +675,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (rpStatus === "processed") {
         // Lock payout row to prevent double-processing
-        const { data: locked, error } = await supabase
+        const { data: locked, error } = await supabaseAdmin
           .from("seller_payouts")
           .update({ status: "processing" })
           .eq("razorpay_transfer_id", payoutId)
@@ -701,7 +691,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
         try {
           // Execute withdrawal RPC
-          await supabase.rpc("execute_withdraw_earnings", {
+          await supabaseAdmin.rpc("execute_withdraw_earnings", {
             p_user_id: user_id,
             p_amount: amount,
             p_razorpay_transfer_id: transfer_id
@@ -808,20 +798,20 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
           if (lockedPayment.product_symbol === "premium_plan") {
             // Purchase premium plan RPC
-            const { error } = await supabase.rpc("apply_paid_plan", {
-              p_user_id: lockedPayment.user_id,
-              p_days: lockedPayment.amount // assuming amount = days for plan
+            const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
+              p_user_id: user_id,
+              p_days: days,
             });
             if (error) throw error;
           } else {
             // Finalize platform or user purchase
-            const { error } = await supabase.rpc("finalize_purchase", {
-              p_buyer_id: lockedPayment.user_id,
-              p_product_type: lockedPayment.product_type,
-              p_product_id: lockedPayment.product_id,
-              p_quantity: lockedPayment.quantity,
-              p_sell_id: lockedPayment.sell_id || null,
-              p_buyer_address: lockedPayment.buyer_address || null
+            const { error } = await supabaseUser.rpc("finalize_purchase", {
+              p_buyer_id: user_id,
+              p_product_type: product_type,
+              p_product_id: product_id,
+              p_quantity: quantity,
+              p_sell_id: sell_id,
+              p_buyer_address: finalBuyerAddress,
             });
             if (error) throw error;
           }
