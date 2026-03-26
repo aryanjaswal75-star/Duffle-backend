@@ -627,6 +627,19 @@ cron.schedule("0 0 * * *", async () => {
    HEALTH CHECK
 ======================= */
 app.get("/", (req, res) => res.send("🚀 Server is running!"));
+import express from "express";
+import crypto from "crypto";
+import { createClient } from "@supabase/supabase-js";
+
+const app = express();
+
+// ==================== SUPABASE ADMIN ====================
+const supabaseAdmin = createClient(
+  process.env.SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY! // Admin key, bypass RLS
+);
+
+// ==================== RAZORPAY WEBHOOK ====================
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   try {
     const signature = req.headers["x-razorpay-signature"];
@@ -658,7 +671,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       console.log("💰 Payout:", id, rpStatus);
 
       if (rpStatus === "processed") {
-        const { data: locked, error } = await supabase
+        const { data: locked, error } = await supabaseAdmin
           .from("seller_payouts")
           .update({ status: "processing" })
           .eq("razorpay_transfer_id", id)
@@ -670,7 +683,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         if (!locked) return res.json({ success: true });
 
         try {
-          const { error: rpcError } = await supabase.rpc("execute_withdraw_earnings", {
+          const { error: rpcError } = await supabaseAdmin.rpc("execute_withdraw_earnings", {
             p_user_id: locked.seller_id,
             p_amount: locked.amount,
             p_razorpay_transfer_id: id
@@ -678,28 +691,28 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
           if (rpcError) throw rpcError;
 
-          await supabase.from("seller_payouts")
+          await supabaseAdmin.from("seller_payouts")
             .update({ status: "processed" })
             .eq("razorpay_transfer_id", id);
 
-          await supabase.from("transactions")
+          await supabaseAdmin.from("transactions")
             .update({ status: "completed" })
             .eq("provider_tx_id", id);
 
         } catch (err) {
           console.error("❌ Payout processing failed:", err);
-          await supabase.from("seller_payouts")
+          await supabaseAdmin.from("seller_payouts")
             .update({ status: "failed" })
             .eq("razorpay_transfer_id", id);
         }
       }
 
       if (rpStatus === "failed") {
-        await supabase.from("seller_payouts")
+        await supabaseAdmin.from("seller_payouts")
           .update({ status: "failed", razorpay_transfer_id: null })
           .eq("razorpay_transfer_id", id);
 
-        await supabase.from("transactions")
+        await supabaseAdmin.from("transactions")
           .update({ status: "failed" })
           .eq("provider_tx_id", id);
       }
@@ -713,18 +726,18 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       const { id: paymentId, order_id, status: rpStatus } = entity;
       console.log("💳 Payment:", paymentId, order_id, rpStatus);
 
-      // Try to fetch existing payment
-      let { data: payment } = await supabase
+      // Fetch existing payment
+      let { data: payment } = await supabaseAdmin
         .from("razorpay_payments")
         .select("*")
         .eq("razorpay_order_id", order_id)
         .maybeSingle();
 
-      // If no row exists (common in test mode), insert fallback
+      // Insert fallback if missing (common in test mode)
       if (!payment) {
-        console.warn("⚠️ Payment row missing, inserting fallback (test mode?)");
+        console.warn("⚠️ Payment row missing, inserting fallback");
 
-        const { data: newPayment, error } = await supabase
+        const { data: newPayment, error } = await supabaseAdmin
           .from("razorpay_payments")
           .insert({
             razorpay_order_id: order_id,
@@ -757,7 +770,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       }
 
       // Lock row for processing
-      const { data: lockedPayment } = await supabase
+      const { data: lockedPayment } = await supabaseAdmin
         .from("razorpay_payments")
         .update({ status: "processing" })
         .eq("razorpay_order_id", order_id)
@@ -774,14 +787,17 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         if (rpStatus === "captured") {
           console.log("🚀 Processing captured payment...");
 
+          // Handle premium plan
           if (lockedPayment.product_symbol === "premium_plan") {
-            const { error } = await supabase.rpc("purchase_paid_plan", {
+            const { error } = await supabaseAdmin.rpc("purchase_paid_plan", {
               p_user_id: lockedPayment.user_id,
               p_amount: lockedPayment.amount
             });
             if (error) throw error;
+
           } else {
-            const { error } = await supabase.rpc("finalize_purchase", {
+            // Handle normal purchase
+            const { error } = await supabaseAdmin.rpc("finalize_purchase", {
               p_buyer_id: lockedPayment.user_id,
               p_product_type: lockedPayment.product_type,
               p_product_id: lockedPayment.product_id,
@@ -792,22 +808,23 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             if (error) throw error;
           }
 
-          await supabase.from("razorpay_payments")
+          await supabaseAdmin.from("razorpay_payments")
             .update({ status: "paid", razorpay_payment_id: paymentId })
             .eq("razorpay_order_id", order_id);
 
           console.log("✅ Payment completed:", order_id);
+
         } else if (rpStatus === "failed") {
           console.log("❌ Payment failed:", order_id);
 
-          await supabase.from("razorpay_payments")
+          await supabaseAdmin.from("razorpay_payments")
             .update({ status: "failed", razorpay_payment_id: paymentId })
             .eq("razorpay_order_id", order_id);
         }
       } catch (err) {
         console.error("❌ Processing payment failed:", err);
 
-        await supabase.from("razorpay_payments")
+        await supabaseAdmin.from("razorpay_payments")
           .update({ status: "failed" })
           .eq("razorpay_order_id", order_id);
       }
@@ -819,7 +836,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     return res.status(500).json({ success: false });
   }
 });
-
 // POST /api/verify-admin-key
 app.post("/api/verify-admin-key", async (req, res) => {
   try {
