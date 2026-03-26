@@ -627,7 +627,9 @@ cron.schedule("0 0 * * *", async () => {
    HEALTH CHECK
 ======================= */
 app.get("/", (req, res) => res.send("🚀 Server is running!"));
-
+app.get("/razorpay/webhook", (req, res) => {
+  res.send("Webhook endpoint is live! Use POST to test.");
+});
 
 // Use raw body to verify Razorpay signature
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
