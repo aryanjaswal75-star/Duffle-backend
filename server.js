@@ -3220,7 +3220,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     // 3️⃣ Pre-checkout RPC
     // ----------------------------
-    const { data: checkoutData, error: rpcError } = await supabaseAdmin.rpc(
+    const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
       "pre_checkout_product",
       {
         p_buyer_id: user_id,
