@@ -4969,7 +4969,6 @@ app.post('/apply-referral', requireAuth, async (req, res) => {
     }
 
     const { error } = await supabase.rpc('apply_referral_code', {
-      p_referee: referee_id,
       p_referral_code: referral_code
     });
 
