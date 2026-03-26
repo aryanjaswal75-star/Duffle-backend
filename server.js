@@ -4719,78 +4719,84 @@ app.get("/earnings", requireAuth, async (req, res) => {
 // =======================
 // EARNINGS WITHDRAWAL
 // =======================
+// =======================
+// EARNINGS WITHDRAWAL
+// =======================
 app.post("/earnings/withdraw", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
     const { amount } = req.body;
 
     // ----------------------------
-    // 1️⃣ HARD LOCK: prevent concurrent withdrawals
-    // ----------------------------
-    const { data: lock } = await supabaseAdmin
-      .from("seller_payouts")
-      .select("id")
-      .eq("seller_id", user_id)
-      .eq("status", "processing");
-
-    if (lock?.length) {
-      return res.json({
-        success: false,
-        message: "Withdrawal already in progress",
-      });
-    }
-
-    // ----------------------------
-    // 2️⃣ FETCH AVAILABLE EARNINGS
-    // ----------------------------
-    const { data: payouts } = await supabaseAdmin
-      .from("seller_payouts")
-      .select("id, amount")
-      .eq("seller_id", user_id)
-      .eq("status", "initiated");
-
-    if (!payouts?.length) {
-      return res.json({
-        success: false,
-        message: "No earnings available",
-      });
-    }
-
-    const totalAmount = payouts.reduce((a, b) => a + Number(b.amount), 0);
-
-    // ----------------------------
-    // 3️⃣ VALIDATION
+    // 0️⃣ Input validation
     // ----------------------------
     if (!amount || amount <= 0) {
-      return res.json({
+      return res.status(400).json({
         success: false,
-        message: "Enter valid amount",
-      });
-    }
-
-    if (amount > totalAmount) {
-      return res.json({
-        success: false,
-        message: "Insufficient balance",
+        message: "Enter a valid withdrawal amount",
       });
     }
 
     if (amount < 100) {
-      return res.json({
+      return res.status(400).json({
         success: false,
         message: "Minimum withdrawal is ₹100",
       });
     }
 
     if (amount > 100000) {
-      return res.json({
+      return res.status(400).json({
         success: false,
         message: "Maximum withdrawal is ₹1,00,000",
       });
     }
 
     // ----------------------------
-    // 3.5️⃣ RPC VALIDATION
+    // 1️⃣ Prevent concurrent withdrawals
+    // ----------------------------
+    const { data: processingLock } = await supabaseAdmin
+      .from("seller_payouts")
+      .select("id")
+      .eq("seller_id", user_id)
+      .eq("status", "processing");
+
+    if (processingLock?.length) {
+      return res.status(400).json({
+        success: false,
+        message: "A withdrawal is already in progress",
+      });
+    }
+
+    // ----------------------------
+    // 2️⃣ Fetch available earnings
+    // ----------------------------
+    const { data: availablePayouts } = await supabaseAdmin
+      .from("seller_payouts")
+      .select("id, amount")
+      .eq("seller_id", user_id)
+      .eq("status", "initiated");
+
+    if (!availablePayouts?.length) {
+      return res.status(400).json({
+        success: false,
+        message: "No earnings available for withdrawal",
+      });
+    }
+
+    const totalAvailable = availablePayouts.reduce(
+      (acc, p) => acc + Number(p.amount),
+      0
+    );
+
+    if (amount > totalAvailable) {
+      return res.status(400).json({
+        success: false,
+        message: "Insufficient balance",
+      });
+    }
+
+    // ----------------------------
+    // 3️⃣ Pre-withdraw RPC validation
     // ----------------------------
     const { error: preError } = await supabaseAdmin.rpc("pre_withdraw_earnings", {
       p_user_id: user_id,
@@ -4798,14 +4804,14 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
     });
 
     if (preError) {
-      return res.json({
+      return res.status(400).json({
         success: false,
         message: preError.message || "Withdrawal validation failed",
       });
     }
 
     // ----------------------------
-    // 4️⃣ KYC / FUND ACCOUNT
+    // 4️⃣ Fetch user KYC / payout info
     // ----------------------------
     const { data: kyc } = await supabaseAdmin
       .from("kyc")
@@ -4814,7 +4820,7 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (!kyc || !kyc.payout_mode) {
-      return res.json({
+      return res.status(400).json({
         success: false,
         message: "Complete payout setup first",
       });
@@ -4833,41 +4839,42 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
           };
 
     // ----------------------------
-    // 5️⃣ CREATE PAYOUT
+    // 5️⃣ Create Razorpay payout
     // ----------------------------
     let payout;
     try {
       payout = await razorpay.payouts.create({
         account_number: process.env.RAZORPAY_ACCOUNT_NUMBER,
         fund_account,
-        amount: Math.round(amount * 100), // paise
+        amount: Math.round(amount * 100), // convert ₹ to paise
         currency: "INR",
         mode: kyc.payout_mode,
         purpose: "payout",
         queue_if_low_balance: true,
-        narration: "Withdrawal",
+        narration: "Seller withdrawal",
         reference_id: `wd_${user_id}_${Date.now()}`,
       });
-    } catch {
-      return res.json({
+    } catch (err) {
+      console.error("Razorpay payout error:", err);
+      return res.status(500).json({
         success: false,
         message: "Payment service unavailable",
       });
     }
 
     // ----------------------------
-    // 6️⃣ CALL RPC TO UPDATE DB
+    // 6️⃣ RPC: mark withdrawal as processing
     // ----------------------------
-    const { error } = await supabaseAdmin.rpc("withdraw_earnings", {
+    const { error: withdrawError } = await supabaseAdmin.rpc("withdraw_earnings", {
       p_user_id: user_id,
       p_amount: amount,
       p_razorpay_transfer_id: payout.id,
     });
 
-    if (error) {
-      return res.json({
+    if (withdrawError) {
+      return res.status(500).json({
         success: false,
-        message: "Withdrawal started but sync failed. Contact support.",
+        message: "Withdrawal started but DB sync failed. Contact support.",
       });
     }
 
@@ -4876,9 +4883,10 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
     // ----------------------------
     res.json({
       success: true,
-      message: "Withdrawal started",
+      message: "Withdrawal initiated successfully",
       amount,
-      remaining_balance: totalAmount - amount,
+      remaining_balance: totalAvailable - amount,
+      transfer_id: payout.id,
     });
   } catch (err) {
     console.error("Withdrawal error:", err);
@@ -4984,6 +4992,9 @@ app.post("/premium/review", requireAuth, async (req, res) => {
 // =======================
 // PREMIUM PURCHASE WITH RAZORPAY (MULTI-PLAN)
 // =======================
+// =======================
+// PREMIUM PURCHASE WITH RAZORPAY (MULTI-PLAN)
+// =======================
 app.post("/premium/purchase", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
@@ -5030,24 +5041,38 @@ app.post("/premium/purchase", requireAuth, async (req, res) => {
       amount: amount * 100, // convert ₹ to paise
       currency: "INR",
       receipt: `premium_${user_id}_${Date.now()}`.slice(0, 40),
-      payment_capture: 1,
+      payment_capture: 1, // auto-capture
       notes: {
         user_id,
-        plan_amount: amount
-      }
+        plan_amount: amount,
+      },
     });
 
     // ----------------------------
     // 3️⃣ Save payment (PENDING) admin-safe
     // ----------------------------
-    await supabaseAdmin.from("razorpay_payments").insert({
-      user_id,
-      razorpay_order_id: order.id,
-      amount,
-      currency: "INR",
-      status: "created",
-      product_symbol: `premium_${amount}`, // track which plan
-    });
+    const { data: insertedPayment, error: insertError } = await supabaseAdmin
+      .from("razorpay_payments")
+      .insert({
+        user_id,
+        razorpay_order_id: order.id,
+        amount,
+        currency: "INR",
+        status: "created",
+        product_symbol: `premium_${amount}`, // track which plan
+        product_type: "premium",
+        raw_event: {}, // empty initially, webhook will fill
+      })
+      .select()
+      .maybeSingle();
+
+    if (insertError || !insertedPayment) {
+      console.error("❌ Failed to insert premium payment:", insertError);
+      return res.status(500).json({
+        success: false,
+        message: "Failed to save payment record.",
+      });
+    }
 
     // ----------------------------
     // 4️⃣ Return order info to frontend
@@ -5057,12 +5082,13 @@ app.post("/premium/purchase", requireAuth, async (req, res) => {
       message: "Complete payment to activate premium",
       order: {
         id: order.id,
-        amount: order.amount / 100, // ₹ for frontend display
-        amount_paise: order.amount,  // paise (Razorpay)
+        amount: order.amount / 100, // ₹
+        amount_paise: order.amount,  // paise
         currency: order.currency,
       },
       key_id: process.env.RAZORPAY_KEY_ID,
     });
+
   } catch (err) {
     console.error("Premium purchase error:", err);
     res.status(500).json({
