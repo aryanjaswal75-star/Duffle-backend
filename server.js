@@ -663,7 +663,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (rpStatus === "processed") {
         // Lock payout row to prevent double-processing
-        const { data: locked, error } = await supabaseAdmin
+        const { data: locked, error } = await supabase
           .from("seller_payouts")
           .update({ status: "processing" })
           .eq("razorpay_transfer_id", payoutId)
@@ -679,7 +679,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
         try {
           // Execute withdrawal RPC
-          const { error: rpcError } = await supabaseAdmin.rpc("execute_withdraw_earnings", {
+          const { error: rpcError } = await supabase.rpc("execute_withdraw_earnings", {
             p_user_id: locked.seller_id,
             p_amount: locked.amount,
             p_razorpay_transfer_id: payoutId
@@ -786,14 +786,14 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
           if (lockedPayment.product_symbol === "premium_plan") {
             // Purchase premium plan RPC
-            const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
+            const { error } = await supabase.rpc("apply_paid_plan", {
               p_user_id: lockedPayment.user_id,
               p_days: lockedPayment.amount // assuming amount = days for plan
             });
             if (error) throw error;
           } else {
             // Finalize platform or user purchase
-            const { error } = await supabaseAdmin.rpc("finalize_purchase", {
+            const { error } = await supabase.rpc("finalize_purchase", {
               p_buyer_id: lockedPayment.user_id,
               p_product_type: lockedPayment.product_type,
               p_product_id: lockedPayment.product_id,
@@ -3220,7 +3220,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     // 3️⃣ Pre-checkout RPC
     // ----------------------------
-    const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
+    const { data: checkoutData, error: rpcError } = await supabaseAdmin.rpc(
       "pre_checkout_product",
       {
         p_buyer_id: user_id,
