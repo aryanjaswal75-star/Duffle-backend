@@ -97,17 +97,19 @@ const supabaseAdmin = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_KEY  // service role key
 );
-const supabaseUser = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_ANON_KEY,
-  {
-    global: {
-      headers: {
-        Authorization: req.headers.authorization,
+function getUserClient(token) {
+  return createClient(
+    process.env.SUPABASE_URL,
+    process.env.SUPABASE_ANON_KEY,
+    {
+      global: {
+        headers: {
+          Authorization: token, // ✅ no req here
+        },
       },
-    },
-  }
-);
+    }
+  );
+}
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const supabaseAnon = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
@@ -648,20 +650,20 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
   try {
     const signature = req.headers["x-razorpay-signature"];
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
-
+    const supabaseUser = getUserClient(req.headers.authorization);
     if (!signature || !secret) {
       console.error("❌ Missing signature or secret");
       return res.status(400).json({ success: false });
     }
-
+    
     const body = req.body.toString("utf8");
     const expected = crypto.createHmac("sha256", secret).update(body).digest("hex");
-
+    
     if (!crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expected, "utf8"))) {
       console.error("❌ Invalid signature");
       return res.status(400).json({ success: false });
     }
-
+   
     const event = JSON.parse(body);
     console.log("📩 Razorpay Webhook Event:", event.event);
 
@@ -3151,7 +3153,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
 
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
-
+   const supabaseUser = getUserClient(req.headers.authorization);
   const {
     symbol,
     product_type,
