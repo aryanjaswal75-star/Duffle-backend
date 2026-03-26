@@ -4968,7 +4968,7 @@ app.post('/apply-referral', requireAuth, async (req, res) => {
       return res.status(400).json({ success: false, error: "Referral code is required" });
     }
 
-    const { error } = await supabase.rpc('apply_referral_code', {
+    const { error } = await supabaseClient.rpc('apply_referral_code', {
       p_referral_code: referral_code
     });
 
