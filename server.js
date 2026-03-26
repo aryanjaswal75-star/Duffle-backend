@@ -97,6 +97,28 @@ const supabaseAdmin = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_KEY  // service role key
 );
+const supabaseUser = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_ANON_KEY,
+  {
+    global: {
+      headers: {
+        Authorization: req.headers.authorization,
+      },
+    },
+  }
+);
+
+const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
+  "pre_checkout_product",
+  {
+    p_buyer_id: user_id,
+    p_product_type: product_type,
+    p_product_id: product_id,
+    p_quantity: quantity,
+    p_sell_id: sell_id,
+  }
+);
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 const supabaseAnon = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
 /**
@@ -679,10 +701,10 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
         try {
           // Execute withdrawal RPC
-          const { error: rpcError } = await supabase.rpc("execute_withdraw_earnings", {
-            p_user_id: locked.seller_id,
-            p_amount: locked.amount,
-            p_razorpay_transfer_id: payoutId
+          await supabase.rpc("execute_withdraw_earnings", {
+            p_user_id: user_id,
+            p_amount: amount,
+            p_razorpay_transfer_id: transfer_id
           });
           if (rpcError) throw rpcError;
 
@@ -3220,7 +3242,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     // 3️⃣ Pre-checkout RPC
     // ----------------------------
-    const { data: checkoutData, error: rpcError } = await supabaseAdmin.rpc(
+    const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
       "pre_checkout_product",
       {
         p_buyer_id: user_id,
