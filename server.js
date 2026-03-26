@@ -3127,9 +3127,19 @@ app.get("/purchases", requireAuth, async (req, res) => {
 // =======================
 // PRODUCT PURCHASE WITH RAZORPAY
 // =======================
+app.use(express.json()); // Make sure this is set globally
+
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
-  const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = req.body;
+
+  // 🔹 Destructure with defaults
+  const {
+    symbol,
+    product_type,
+    quantity,
+    sell_id = null,
+    buyer_address = null,
+  } = req.body || {};
 
   try {
     // ----------------------------
@@ -3157,10 +3167,9 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     // ----------------------------
-    // 1️⃣ Get product
+    // 1️⃣ Fetch product ID & price
     // ----------------------------
     const table = product_type === "digital" ? "products" : "physical_products";
-
     const { data: productData, error: prodError } = await supabaseAdmin
       .from(table)
       .select("id, price")
@@ -3178,7 +3187,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     const product_id = productData.id;
 
     // ----------------------------
-    // 2️⃣ Address handling (physical)
+    // 2️⃣ Address handling for physical
     // ----------------------------
     let finalBuyerAddress = buyer_address;
 
@@ -3202,18 +3211,18 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     // ----------------------------
-    // 3️⃣ Price calculation + stock validation via RPC
+    // 3️⃣ Pre-checkout RPC
     // ----------------------------
-    let totalAmount = 0;
-    let amountInPaise = 0;
-
-    const { data: checkoutData, error: rpcError } = await supabaseAdmin.rpc("pre_checkout_product", {
-      p_buyer_id: user_id,
-      p_product_type: product_type,
-      p_product_id: product_id,
-      p_quantity: quantity,
-      p_sell_id: sell_id,
-    });
+    const { data: checkoutData, error: rpcError } = await supabaseAdmin.rpc(
+      "pre_checkout_product",
+      {
+        p_buyer_id: user_id,
+        p_product_type: product_type,
+        p_product_id: product_id,
+        p_quantity: quantity,
+        p_sell_id: sell_id, // keep null if no resell
+      }
+    );
 
     if (rpcError) {
       return res.status(400).json({
@@ -3229,8 +3238,8 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    totalAmount = Number(checkoutData[0].total_amount);
-    amountInPaise = Math.round(totalAmount * 100);
+    const totalAmount = Number(checkoutData[0].total_amount);
+    const amountInPaise = Math.round(totalAmount * 100);
 
     if (amountInPaise < 100) {
       return res.status(400).json({
@@ -3242,37 +3251,27 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     // 4️⃣ Create Razorpay order
     // ----------------------------
-    let order;
-
-    try {
-      order = await razorpay.orders.create({
-        amount: amountInPaise,
-        currency: "INR",
-        receipt: `ord_${Date.now()}`.slice(0, 40),
-        notes: {
-          user_id,
-          product_type,
-          product_id,
-          quantity,
-          sell_id: sell_id || "",
-          buyer_address: finalBuyerAddress || "",
-          symbol,
-        },
-      });
-    } catch (err) {
-      console.error("Razorpay order creation failed:", err);
-      return res.status(500).json({
-        success: false,
-        message: "Unable to initiate payment.",
-      });
-    }
+    const order = await razorpay.orders.create({
+      amount: amountInPaise,
+      currency: "INR",
+      receipt: `ord_${Date.now()}`.slice(0, 40),
+      notes: {
+        user_id,
+        product_type,
+        product_id,
+        quantity,
+        sell_id: sell_id || "",
+        buyer_address: finalBuyerAddress || "",
+        symbol,
+      },
+    });
 
     // ----------------------------
     // 5️⃣ Save pending payment
     // ----------------------------
     await supabaseAdmin.from("razorpay_payments").insert({
       user_id,
-      order_id: order.id,
+      razorpay_order_id: order.id,
       product_symbol: symbol,
       quantity,
       sell_id,
@@ -3290,7 +3289,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       .limit(10);
 
     // ----------------------------
-    // 7️⃣ Final response
+    // 7️⃣ Response
     // ----------------------------
     return res.json({
       success: true,
@@ -3305,6 +3304,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       key_id: process.env.RAZORPAY_KEY_ID,
       top_products: topProducts || [],
     });
+
   } catch (err) {
     console.error("Buy endpoint error:", err);
     return res.status(500).json({
