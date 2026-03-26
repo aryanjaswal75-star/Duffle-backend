@@ -627,17 +627,6 @@ cron.schedule("0 0 * * *", async () => {
    HEALTH CHECK
 ======================= */
 app.get("/", (req, res) => res.send("🚀 Server is running!"));
-import express from "express";
-import crypto from "crypto";
-import { createClient } from "@supabase/supabase-js";
-
-const app = express();
-
-// ==================== SUPABASE ADMIN ====================
-const supabaseAdmin = createClient(
-  process.env.SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY! // Admin key, bypass RLS
-);
 
 // ==================== RAZORPAY WEBHOOK ====================
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
