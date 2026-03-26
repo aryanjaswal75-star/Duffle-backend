@@ -650,7 +650,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
   try {
     const signature = req.headers["x-razorpay-signature"];
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
-    const supabaseUser = getUserClient(req.headers.authorization);
+  
     if (!signature || !secret) {
       console.error("❌ Missing signature or secret");
       return res.status(400).json({ success: false });
