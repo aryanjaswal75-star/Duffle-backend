@@ -38,7 +38,8 @@ app.use(cors({
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Key"],
 }));
-
+// ✅ MUST BE BEFORE EVERYTHING
+app.use("/razorpay/webhook", express.raw({ type: "application/json" }));
 app.use(express.json());
 
 
