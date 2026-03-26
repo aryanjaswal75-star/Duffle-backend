@@ -3127,7 +3127,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
 // =======================
 // PRODUCT PURCHASE WITH RAZORPAY
 // =======================
-app.use(express.json()); // Make sure this is set globally
+
 
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
@@ -3213,7 +3213,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ----------------------------
     // 3️⃣ Pre-checkout RPC
     // ----------------------------
-    const { data: checkoutData, error: rpcError } = await supabaseAdmin.rpc(
+    const { data: checkoutData, error: rpcError } = await supabase.rpc(
       "pre_checkout_product",
       {
         p_buyer_id: user_id,
