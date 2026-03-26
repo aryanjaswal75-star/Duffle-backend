@@ -4959,16 +4959,21 @@ app.post("/earnings/withdraw", requireAuth, async (req, res) => {
 });
 // REFERRALS
 // =======================
+// =======================
+// REFERRALS
+// =======================
 app.post('/apply-referral', requireAuth, async (req, res) => {
   try {
     const { referral_code } = req.body;
-    const referee_id = req.user.id; // get the logged-in user ID from the auth middleware
+    const referee_id = req.user.id; // logged-in user
 
     if (!referral_code) {
       return res.status(400).json({ success: false, error: "Referral code is required" });
     }
 
-    const { error } = await supabaseClient.rpc('apply_referral_code', {
+    // ✅ Pass both p_referee and p_referral_code to match the updated RPC
+    const { error } = await supabaseAdmin.rpc('apply_referral_code', {
+      p_referee: referee_id,
       p_referral_code: referral_code
     });
 
@@ -4980,7 +4985,6 @@ app.post('/apply-referral', requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message || "Something went wrong" });
   }
 });
-
 
 // GET /transactions - fetch logged-in user's transactions
 app.get('/transactions', requireAuth, async (req, res) => {
