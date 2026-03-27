@@ -1262,6 +1262,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
         email: profile.email,
         name: profile.name,
         is_premium: profile.is_premium,
+        premium_expiry: profile.premium_expiry,  
         profile_image_url: profileImageUrl, // signed URL or null
         referral_code: profile.referral_code || null,
       },
