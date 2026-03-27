@@ -2194,11 +2194,31 @@ app.post("/api/chat", (req, res) => {
     { name:"SUPPORT", keywords:["support","help","complaint","issue","report"], replyHi:"आप हमारे ऐप सपोर्ट टीम को शिकायत भेज सकते हैं।", replyEn:"You can send your complaint to our app support team.", action:"CREATE_COMPLAINT" },
   ];
 
+  // ================= DETECTION (WORD-BASED ONLY) =================
   let detected = null;
+  let bestScore = 0;
+  
+  outerLoop:
   for (const intent of INTENTS) {
-    if (findBestKeyword(msg, intent.keywords)) {
-      detected = intent;
-      break;
+    for (const keyword of intent.keywords) {
+  
+      for (const w of normalizedWords) {
+        const score = similarity(w, keyword);
+  
+        // 🔥 PERFECT MATCH (fast exit)
+        if (w.includes(keyword) || keyword.includes(w)) {
+          detected = intent;
+          bestScore = 1;
+          break outerLoop; // STOP EVERYTHING
+        }
+  
+        // ✅ FUZZY MATCH
+        if (score > bestScore && score >= 0.65) {
+          bestScore = score;
+          detected = intent;
+        }
+      }
+  
     }
   }
 
