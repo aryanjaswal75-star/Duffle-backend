@@ -2104,8 +2104,7 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // Chat API (PRODUCTION FINAL)
 // =======================
 
-const CHAT_TIMEOUT = 5 * 60 * 1000;
-const chatSessions = {};
+
 
 app.post("/api/chat", (req, res) => {
   try {
