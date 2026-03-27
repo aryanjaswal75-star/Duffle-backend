@@ -739,15 +739,21 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       try {
         if (status === "captured") {
           // ⭐ PREMIUM PLAN
-          if (locked.product_symbol === "premium_plan") {
-            const days = 30;
-
-            const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
-              p_user_id: locked.user_id,
-              p_days: days,
-            });
-
-            if (error) throw error;
+          if (locked.product_symbol?.startsWith("premium_")) {
+              const planAmount = parseInt(locked.product_symbol.split("_")[1]); // 99, 299, 999
+              let days = 0;
+              if (planAmount === 99) days = 30;
+              else if (planAmount === 299) days = 90;
+              else if (planAmount === 999) days = 365;
+              else days = 0;
+          
+              if (days > 0) {
+                  const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
+                      p_user_id: locked.user_id,
+                      p_days: days,
+                  });
+                  if (error) throw error;
+              }
           }
 
           // 🛒 NORMAL PURCHASE
