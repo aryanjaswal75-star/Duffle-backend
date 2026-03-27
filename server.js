@@ -2100,148 +2100,272 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // =======================
 // Chat API
 // =======================
+// =======================
+// Chat API (PRODUCTION FINAL)
+// =======================
+
+const CHAT_TIMEOUT = 5 * 60 * 1000;
+const chatSessions = {};
+
 app.post("/api/chat", (req, res) => {
   try {
     const raw = (req.body.message || "").trim();
-    const msg = raw.toLowerCase().replace(/[^a-z0-9\s]/gi, "");
+
+    if (!raw) {
+      return res.json({
+        reply: "Please enter a message 😊",
+        action: null,
+      });
+    }
+
+    const msg = raw.toLowerCase();
     const userKey = req.body.userId || req.ip;
     const now = Date.now();
 
-    if (!chatSessions[userKey] || now - chatSessions[userKey].lastActive > CHAT_TIMEOUT) {
-      chatSessions[userKey] = { lastActive: now };
+    // ================= SESSION =================
+    if (
+      !chatSessions[userKey] ||
+      now - chatSessions[userKey].lastActive > CHAT_TIMEOUT
+    ) {
+      chatSessions[userKey] = { lastActive: now, history: [] };
     } else {
       chatSessions[userKey].lastActive = now;
     }
 
-    const isHindi = /[अ-ह]/.test(raw);
+    const session = chatSessions[userKey];
+    session.history.push(raw);
+    if (session.history.length > 5) session.history.shift();
+
+    // ================= NORMALIZE =================
+    const normalizedWords = msg
+      .replace(/[^a-z0-9\s]/gi, "")
+      .split(/\s+/)
+      .filter(Boolean);
+
+    // ================= LANGUAGE =================
+    const isHindi =
+      /[अ-ह]/.test(raw) ||
+      /(nahi|kya|kaise|kab|mera|order|refund|payment|paisa)/i.test(raw);
+
+    // ================= IGNORE GARBAGE =================
+    if (normalizedWords.length === 1 && normalizedWords[0].length <= 2) {
+      return res.json({
+        reply: isHindi
+          ? "कृपया सही शब्द लिखें 😊"
+          : "Please type a proper message 😊",
+        action: null,
+      });
+    }
+
+    // ================= FUZZY =================
+    const levenshtein = (a, b) => {
+      const matrix = Array.from({ length: b.length + 1 }, () => []);
+      for (let i = 0; i <= b.length; i++) matrix[i][0] = i;
+      for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+
+      for (let i = 1; i <= b.length; i++) {
+        for (let j = 1; j <= a.length; j++) {
+          matrix[i][j] = Math.min(
+            matrix[i - 1][j] + 1,
+            matrix[i][j - 1] + 1,
+            matrix[i - 1][j - 1] +
+              (b[i - 1] === a[j - 1] ? 0 : 1)
+          );
+        }
+      }
+      return matrix[b.length][a.length];
+    };
+
+    const similarity = (a, b) => {
+      const longer = a.length > b.length ? a : b;
+      if (!longer.length) return 1;
+      return (longer.length - levenshtein(a, b)) / longer.length;
+    };
+
+    // ================= INTENTS (FULLY UPGRADED) =================
+    const INTENTS = [
+      {
+        name: "GREETING",
+        keywords: ["hi","hello","hey","namaste","good morning","good night"],
+        replyHi: "नमस्ते 👋 आपका स्वागत है! मैं कैसे मदद कर सकता हूँ?",
+        replyEn: "Hello 👋 Welcome! How can I help you?",
+      },
+
+      {
+        name: "SIGNUP",
+        keywords: ["signup","register","create account","new account","sign up"],
+        replyHi: "अकाउंट बनाने के लिए Sign Up करें और डिटेल भरें।",
+        replyEn: "Click Sign Up and fill details to create account.",
+      },
+
+      {
+        name: "LOGIN",
+        keywords: ["login","sign in","log in"],
+        replyHi: "लॉगिन के लिए ईमेल और पासवर्ड डालें।",
+        replyEn: "Enter email & password to login.",
+      },
+
+      {
+        name: "BUY_PRODUCT",
+        keywords: ["buy","purchase","order","buy product","where buy","how buy","bue","nuy"],
+        replyHi: "प्रोडक्ट खरीदने के लिए Product सेक्शन खोलें।",
+        replyEn: "Go to Product section to buy items.",
+      },
+
+      {
+        name: "RESELL",
+        keywords: ["sell","resell","list","list product","where sell","how sell"],
+        replyHi: "बेचने के लिए: खरीदें → लिस्ट करें → बेचें।",
+        replyEn: "To sell: Buy → List → Sell.",
+      },
+
+      {
+        name: "PAYMENT",
+        keywords: [
+          "payment","pay","money","transaction","amount",
+          "paisa","payment issue","payment failed",
+          "money deducted","amount deducted","pay problem"
+        ],
+        replyHi: "पेमेंट डिटेल के लिए Transactions सेक्शन देखें।",
+        replyEn: "Check Transactions section for payment details.",
+      },
+
+      {
+        name: "REFUND",
+        keywords: ["refund","money back","return money"],
+        replyHi: "रिफंड 7 दिनों में मिल जाता है।",
+        replyEn: "Refund is processed within 7 days.",
+      },
+
+      {
+        name: "ORDER_STATUS",
+        keywords: ["order","track order","my order","order status","where order"],
+        replyHi: "Orders सेक्शन में अपना ऑर्डर देखें।",
+        replyEn: "Check your order in Orders section.",
+      },
+
+      {
+        name: "DELIVERY",
+        keywords: ["delivery","shipping","late","delay","not received"],
+        replyHi: "डिलीवरी में थोड़ा समय लग सकता है।",
+        replyEn: "Delivery may take some time.",
+      },
+
+      {
+        name: "EMI",
+        keywords: ["emi"],
+        replyHi: "EMI कुछ प्रोडक्ट्स पर उपलब्ध है।",
+        replyEn: "EMI is available on some products.",
+      },
+
+      {
+        name: "PAY_LATER",
+        keywords: ["pay later"],
+        replyHi: "Pay Later से अभी खरीदें, बाद में भुगतान करें।",
+        replyEn: "Buy now and pay later using Pay Later.",
+      },
+
+      {
+        name: "BUSINESS",
+        keywords: ["earn","money","profit","business","income"],
+        replyHi: "कमाने के लिए: खरीदें → लिस्ट करें → बेचें।",
+        replyEn: "To earn: Buy → List → Sell.",
+      },
+
+      {
+        name: "REFERRAL",
+        keywords: ["referral","invite","refer"],
+        replyHi: "दोस्तों को रेफर करें और इनाम पाएं।",
+        replyEn: "Invite friends and earn rewards.",
+      },
+
+      {
+        name: "PAYOUT",
+        keywords: ["withdraw","payout","cashout"],
+        replyHi: "वॉलेट से बैंक में पैसे निकालें।",
+        replyEn: "Withdraw money from wallet to bank.",
+      },
+
+      {
+        name: "NAVIGATION",
+        keywords: ["where","kaha","kidhar","section","location"],
+        replyHi: "यह फीचर ऐप के संबंधित सेक्शन में मिलेगा।",
+        replyEn: "This feature is inside the related app section.",
+      },
+
+      {
+        name: "SUPPORT",
+        keywords: ["help","support","complaint","issue","problem"],
+        replyHi: "आप सपोर्ट टीम से संपर्क कर सकते हैं।",
+        replyEn: "You can contact support team.",
+        action: "CREATE_COMPLAINT",
+      },
+    ];
+
+    // ================= DETECTION =================
+    let detected = null;
+    let bestScore = 0;
+
+    for (const intent of INTENTS) {
+      for (const keyword of intent.keywords) {
+        const keywordWords = keyword.split(" ");
+        let totalScore = 0;
+
+        for (const kw of keywordWords) {
+          let wordBest = 0;
+
+          for (const userWord of normalizedWords) {
+            const score = similarity(userWord, kw);
+
+            if (userWord.includes(kw) || kw.includes(userWord)) {
+              wordBest = 1;
+              break;
+            }
+
+            if (score > wordBest) wordBest = score;
+
+            if (kw.length <= 4 && userWord[0] === kw[0]) {
+              wordBest += 0.1;
+            }
+          }
+
+          totalScore += wordBest;
+        }
+
+        const finalScore = totalScore / keywordWords.length;
+
+        if (finalScore > bestScore && finalScore >= 0.7) {
+          bestScore = finalScore;
+          detected = intent;
+        }
+      }
+    }
+
+    // ================= RESPONSE =================
     let reply = "";
     let action = null;
 
-    // =============================
-    // TYPO MATCH
-    // =============================
-    const getDistance = (a, b) => {
-      const dp = Array.from({ length: a.length + 1 }, () => []);
-      for (let i = 0; i <= a.length; i++) dp[i][0] = i;
-      for (let j = 0; j <= b.length; j++) dp[0][j] = j;
-
-      for (let i = 1; i <= a.length; i++) {
-        for (let j = 1; j <= b.length; j++) {
-          if (a[i - 1] === b[j - 1]) dp[i][j] = dp[i - 1][j - 1];
-          else {
-            dp[i][j] = Math.min(
-              dp[i - 1][j] + 1,
-              dp[i][j - 1] + 1,
-              dp[i - 1][j - 1] + 1
-            );
-          }
-        }
-      }
-      return dp[a.length][b.length];
-    };
-
-    const checkKeywords = (keywords) => {
-      const words = msg.split(/\s+/);
-      return keywords.some(keyword => {
-        if (msg.includes(keyword)) return true;
-        return words.some(word => getDistance(word, keyword) <= 2);
-      });
-    };
-
-    // =============================
-    // ALL LOGIC
-    // =============================
-
-    if (checkKeywords(["hi","hello","hey","namaste"])) {
+    if (detected) {
+      reply = isHindi ? detected.replyHi : detected.replyEn;
+      action = detected.action || null;
+    } else {
       reply = isHindi
-        ? "नमस्ते 👋 स्वागत है!"
-        : "Hello 👋 Welcome!";
-    }
-
-    else if (checkKeywords(["signup","register"])) {
-      reply = isHindi
-        ? "साइन अप करके अकाउंट बनाएं।"
-        : "Sign up to create your account.";
-    }
-
-    else if (checkKeywords(["login","signin"])) {
-      reply = isHindi
-        ? "ईमेल और पासवर्ड से लॉगिन करें।"
-        : "Login using email and password.";
-    }
-
-    else if (checkKeywords(["buy","purchase"])) {
-      reply = isHindi
-        ? "प्रोडक्ट खरीदें।"
-        : "Buy products in the app.";
-    }
-
-    else if (checkKeywords(["sell","resell"])) {
-      reply = isHindi
-        ? "लिस्ट करें और बेचें।"
-        : "List and sell products.";
-    }
-
-    else if (checkKeywords(["payment","failed"])) {
-      reply = isHindi
-        ? "7 दिनों में रिफंड मिलेगा।"
-        : "Refund will be processed within 7 days.";
-    }
-
-    else if (checkKeywords(["refund"])) {
-      reply = isHindi
-        ? "रिफंड 7 दिनों में मिलेगा।"
-        : "Refund processed within 7 days.";
-    }
-
-    else if (checkKeywords(["payout","withdraw"])) {
-      reply = isHindi
-        ? "वॉलेट से बैंक में पैसे निकालें।"
-        : "Withdraw money from wallet to bank.";
-    }
-
-    else if (checkKeywords(["wallet","balance"])) {
-      reply = isHindi
-        ? "वॉलेट में बैलेंस देखें।"
-        : "Check your wallet balance.";
-    }
-
-    else if (checkKeywords(["emi"])) {
-      reply = isHindi
-        ? "EMI कुछ प्रोडक्ट्स पर उपलब्ध है।"
-        : "EMI is available on some products.";
-    }
-
-    else if (checkKeywords(["support","help","issue"])) {
-      reply = isHindi
-        ? "सपोर्ट से संपर्क करें।"
-        : "Contact support.";
-      action = "CREATE_COMPLAINT";
-    }
-
-    // =============================
-    // FINAL SAFE FALLBACK
-    // =============================
-    else {
-      reply = isHindi
-        ? "आप हमारे ऐप में प्रोडक्ट खरीदकर लिस्ट कर सकते हैं और बेचकर मुनाफा कमा सकते हैं।"
-        : "In our app, you can buy products, list them, and earn profit by selling.";
-    }
-
-    // 🟢 ALWAYS RETURN RESPONSE
-    if (!reply) {
-      reply = isHindi
-        ? "आप हमारे ऐप में प्रोडक्ट खरीदकर बेच सकते हैं।"
-        : "You can buy and sell products in our app.";
+        ? "मुझे समझ नहीं आया। आप प्रोडक्ट, पेमेंट, ऑर्डर या कमाई के बारे में पूछ सकते हैं 😊"
+        : "I didn’t understand. Ask about products, payments, orders, or earnings 😊";
     }
 
     res.json({ reply, action });
 
-  } catch (error) {    
+  } catch (err) {
+    console.error("CHAT ERROR:", err);
 
-    res.json({
-      reply: "You can buy products, list them, and earn profit in our app.",
-      action: null
+    const isHindi = req.body.message && /[ऀ-ॿ]/.test(req.body.message);
+
+    res.status(500).json({
+      reply: isHindi
+        ? "कुछ गलत हो गया। फिर से कोशिश करें।"
+        : "Something went wrong. Please try again.",
+      action: null,
     });
   }
 });
