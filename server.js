@@ -5042,7 +5042,7 @@ app.post("/premium/review", requireAuth, async (req, res) => {
     }
 
     res.json({ success: true, message: "Premium activated by review" });
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ claim-review:", err);
     res.status(400).json({ success: false, error: err.message });
   }
