@@ -2102,6 +2102,9 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // =======================
 // Chat API
 // =======================
+// =======================
+// Chat API
+// =======================
 app.post("/api/chat", (req, res) => {
   try {
     const raw = (req.body.message || "").trim();
@@ -2135,8 +2138,8 @@ app.post("/api/chat", (req, res) => {
 
     // ================= LANGUAGE =================
     const isHindi =
-      /[अ-ह]/.test(raw) ||
-      /(nahi|kya|kaise|kab|mera|order|refund)/i.test(raw);
+      /[ऀ-ॿ]/.test(raw) ||
+      /(kya|kaise|mera|nahi|order|refund|paisa)/i.test(raw);
 
     // ================= FUZZY =================
     const levenshtein = (a, b) => {
@@ -2163,76 +2166,98 @@ app.post("/api/chat", (req, res) => {
       return (longer.length - levenshtein(a, b)) / longer.length;
     };
 
-    // ================= YOUR ORIGINAL INTENTS =================
+    // ================= FULL INTENTS =================
     const INTENTS = [
-      { name:"GREETING", keywords:["hi","hello","hey","namaste","good morning","good night"], replyHi:"नमस्ते 👋 आपका स्वागत है हमारे ऐप में! मैं कैसे मदद कर सकता हूँ?", replyEn:"Hello 👋 Welcome to our app! How can I assist you today?" },
-      { name:"SIGNUP", keywords:["signup","register","create account","new account"], replyHi:"अपने ऐप अकाउंट के लिए:\n• साइन अप करें\n• ईमेल और पासवर्ड डालें\n• ईमेल वेरिफाई करें", replyEn:"To create your app account:\n• Click Sign Up\n• Enter your email & password\n• Verify your email" },
-      { name:"FORGOT_PASSWORD", keywords:["forgot password","reset password"], replyHi:"पासवर्ड रीसेट करने के लिए: ऐप प्रोफाइल → पासवर्ड रीसेट करें।", replyEn:"To reset password: Go to Profile → Reset Password in our app." },
-      { name:"ACCOUNT_LOCKED", keywords:["account locked","locked account"], replyHi:"आपका ऐप अकाउंट अस्थायी रूप से लॉक हो सकता है। सपोर्ट से संपर्क करें।", replyEn:"Your app account may be temporarily locked. Contact support inside the app." },
-      { name:"LOGIN", keywords:["login","sign in"], replyHi:"अपना ऐप अकाउंट लॉगिन करने के लिए ईमेल और पासवर्ड डालें।", replyEn:"Enter your app account email & password to login." },
-      { name:"TWO_FACTOR", keywords:["two factor","otp"], replyHi:"OTP नहीं मिला? ऐप में रिसेंड OTP क्लिक करें या स्पैम चेक करें।", replyEn:"If OTP not received, click Resend OTP inside the app or check spam." },
-      { name:"LOGOUT", keywords:["logout","sign out"], replyHi:"प्रोफाइल में लॉगआउट बटन क्लिक करें।", replyEn:"Click logout in the app Profile section." },
-      { name:"BUY_PRODUCT", keywords:["buy","purchase","product","order product"], replyHi:"हमारे ऐप में डिजिटल और फिजिकल प्रोडक्ट खरीदें। डिजिटल प्रोडक्ट तुरंत मिलते हैं। प्रोडक्ट सेक्शन खोलें।", replyEn:"Buy digital & physical products in our app. Digital products are delivered instantly. Go to Product section." },
-      { name:"RESELL", keywords:["resell","sell","list product","list for sale"], replyHi:"अपने ऐप में प्रोडक्ट बेचने के लिए: पहले खरीदें → लिस्ट करें → बेचकर मुनाफा कमाएं।", replyEn:"To resell in our app: Buy → List → Sell and earn profit." },
-      { name:"PRICE", keywords:["price","cost","money","amount"], replyHi:"प्रोडक्ट की कीमत ऐप के प्रोडक्ट सेक्शन में देखें।", replyEn:"Check product prices inside our app's Product section." },
-      { name:"PRODUCT_DETAILS", keywords:["product details","specs","information"], replyHi:"प्रोडक्ट पर क्लिक करें और ऐप में विवरण देखें।", replyEn:"Click a product in our app to see full details." },
-      { name:"PRODUCT_UNAVAILABLE", keywords:["product unavailable","out of stock"], replyHi:"प्रोडक्ट अभी उपलब्ध नहीं है। ऐप में बाद में देखें या समान प्रोडक्ट चुनें।", replyEn:"Product unavailable now. Check later or choose a similar product inside the app." },
-      { name:"ORDER_STATUS", keywords:["order status","track order","my order"], replyHi:"अपने ऐप ऑर्डर की जानकारी ऑर्डर सेक्शन में देखें।", replyEn:"Check your order details in the Orders section of our app." },
-      { name:"DELIVERY", keywords:["delivery delay","shipping","not received","late"], replyHi:"कुछ प्रोडक्ट विदेश से आते हैं। डिलीवरी में समय लग सकता है।", replyEn:"Some products ship from abroad. Delivery may take extra days." },
-      { name:"ORDER_CANCELED", keywords:["order canceled","cancel order"], replyHi:"रद्द किए गए ऑर्डर की राशि ऐप वॉलेट/बैंक में 7 दिनों में वापस कर दी जाएगी।", replyEn:"Cancelled orders will be refunded to your app wallet/bank within 7 days." },
-      { name:"WRONG_ITEM", keywords:["wrong item","received wrong","incorrect product"], replyHi:"गलत आइटम मिलने पर ऐप में सपोर्ट से संपर्क करें।", replyEn:"Contact app support if you received the wrong item." },
-      { name:"PAYMENT_ISSUE", keywords:["payment failed","transaction failed","payment issue"], replyHi:"पैमेंट फेल होने पर कट गई राशि ऐप में 7 दिनों में रिफंड होगी।", replyEn:"If payment failed, any deducted amount will be refunded in 7 days via the app." },
-      { name:"REFUND", keywords:["refund"], replyHi:"रिफंड ऐप में ऑटो प्रोसेस होगा। 7 दिन तक लग सकते हैं।", replyEn:"Refunds are processed automatically in the app and may take up to 7 days." },
-      { name:"PAY_LATER", keywords:["pay later"], replyHi:"हमारे ऐप में Pay Later से आप अभी खरीद सकते हैं और बाद में भुगतान करें।", replyEn:"In our app, Pay Later allows you to buy now and pay later." },
-      { name:"EMI", keywords:["emi"], replyHi:"EMI हमारे ऐप में कुछ प्रोडक्ट्स पर उपलब्ध है।", replyEn:"EMI is available on some products in our app." },
-      { name:"TRANSACTION_HISTORY", keywords:["transaction history","payment history"], replyHi:"प्रोफाइल → ट्रांज़ैक्शन्स में अपने ऐप भुगतान देखें।", replyEn:"View your app payments & transaction history in Profile → Transactions." },
-      { name:"UPLOAD_CONTENT", keywords:["upload content","post content","add content"], replyHi:"कंटेंट अपलोड करने के लिए ऐप कंटेंट सेक्शन खोलें और इमेज/वीडियो अपलोड करें।", replyEn:"Upload content in our app: Go to Content section and upload image/video.", action:"UPLOAD_CONTENT" },
-      { name:"DELETE_CONTENT", keywords:["delete content","remove content"], replyHi:"आप अपने ऐप में अपलोड किया कंटेंट डिलीट कर सकते हैं।", replyEn:"You can delete uploaded content inside our app." },
-      { name:"UPDATE_PROFILE", keywords:["update profile","edit profile","profile info"], replyHi:"प्रोफाइल अपडेट करने के लिए ऐप में प्रोफाइल सेक्शन खोलें।", replyEn:"Update your profile inside the app via Profile section." },
-      { name:"VIEW_PROFILE", keywords:["view profile","my info"], replyHi:"प्रोफाइल सेक्शन में अपनी जानकारी देखें।", replyEn:"View your profile info inside the app." },
-      { name:"BUSINESS", keywords:["start business","earn money","profit","how to earn"], replyHi:"हमारे ऐप में बिज़नेस शुरू करने के लिए:\n1️⃣ प्रोडक्ट खरीदें\n2️⃣ लिस्ट करें\n3️⃣ बेचें\n4️⃣ मुनाफा कमाएं", replyEn:"To start business in our app:\n1️⃣ Buy products\n2️⃣ List\n3️⃣ Sell\n4️⃣ Earn profit" },
-      { name:"REFERRAL", keywords:["referral","invite friends"], replyHi:"अपना ऐप रेफ़रल कोड शेयर करें। कोई साइन अप करेगा तो आप दोनों को इनाम मिलेगा।", replyEn:"Share your app referral code. When someone signs up, both earn rewards." },
-      { name:"COMMISSION", keywords:["commission"], replyHi:"कमीशन प्रोडक्ट पर निर्भर करता है। ऐप में प्रोडक्ट विवरण देखें।", replyEn:"Commission depends on product. Check product details in our app." },
-      { name:"PAYOUT", keywords:["payout","withdraw"], replyHi:"वॉलेट → बैंक अकाउंट में निकालें।", replyEn:"Withdraw earnings from app wallet → bank account." },
-      { name:"SUPPORT", keywords:["support","help","complaint","issue","report"], replyHi:"आप हमारे ऐप सपोर्ट टीम को शिकायत भेज सकते हैं।", replyEn:"You can send your complaint to our app support team.", action:"CREATE_COMPLAINT" },
+
+      { name:"GREETING", keywords:["hi","hello","hey","hii","helo","namaste"], replyHi:"नमस्ते 👋 आपका स्वागत है! मैं आपकी कैसे मदद कर सकता हूँ?", replyEn:"Hello 👋 Welcome! How can I assist you?" },
+
+      { name:"SIGNUP", keywords:["signup","register","create account","new account","sign up"], replyHi:"अकाउंट बनाने के लिए Sign Up करें, ईमेल डालें और वेरिफाई करें।", replyEn:"To create account, click Sign Up, enter email and verify." },
+
+      { name:"LOGIN", keywords:["login","sign in","logn","sigin"], replyHi:"लॉगिन करने के लिए अपना ईमेल और पासवर्ड डालें।", replyEn:"Enter your email & password to login." },
+
+      { name:"FORGOT_PASSWORD", keywords:["forgot password","reset password","password bhul gaya"], replyHi:"पासवर्ड रीसेट करने के लिए Profile → Reset Password में जाएं।", replyEn:"Go to Profile → Reset Password." },
+
+      { name:"ACCOUNT_LOCKED", keywords:["account locked","locked account"], replyHi:"आपका अकाउंट लॉक हो गया है, कृपया सपोर्ट से संपर्क करें।", replyEn:"Your account is locked. Contact support." },
+
+      { name:"BUY_PRODUCT", keywords:["buy","purchase","order","bue","ordar","buy product"], replyHi:"प्रोडक्ट खरीदने के लिए Product सेक्शन खोलें।", replyEn:"Go to Product section to buy items." },
+
+      { name:"RESELL", keywords:["resell","sell","list","resale"], replyHi:"कमाने के लिए Buy → List → Sell करें।", replyEn:"Earn by Buy → List → Sell." },
+
+      { name:"PRICE", keywords:["price","cost","amount","kitna"], replyHi:"प्राइस देखने के लिए प्रोडक्ट खोलें।", replyEn:"Open product to see price." },
+
+      { name:"PRODUCT_DETAILS", keywords:["details","specs","info"], replyHi:"प्रोडक्ट पर क्लिक करें और पूरी जानकारी देखें।", replyEn:"Click product to view details." },
+
+      { name:"ORDER_STATUS", keywords:["order status","track order","mera order","order kaha"], replyHi:"Orders सेक्शन में जाकर देखें।", replyEn:"Check Orders section." },
+
+      { name:"DELIVERY", keywords:["delivery","late","delay","not received"], replyHi:"डिलीवरी में समय लग सकता है।", replyEn:"Delivery may take time." },
+
+      { name:"ORDER_CANCELED", keywords:["cancel order","order canceled"], replyHi:"रिफंड 7 दिन में मिलेगा।", replyEn:"Refund in 7 days." },
+
+      { name:"WRONG_ITEM", keywords:["wrong item","incorrect product"], replyHi:"गलत आइटम मिला? सपोर्ट में शिकायत करें।", replyEn:"Got wrong item? Contact support." },
+
+      { name:"PAYMENT_ISSUE", keywords:["payment failed","money deducted","transaction failed"], replyHi:"पैसा कट गया है तो 7 दिन में वापस आएगा।", replyEn:"Money will be refunded within 7 days." },
+
+      { name:"REFUND", keywords:["refund","money back","return"], replyHi:"रिफंड 7 दिनों में प्रोसेस हो जाएगा।", replyEn:"Refund within 7 days." },
+
+      { name:"PAY_LATER", keywords:["pay later"], replyHi:"Pay Later से अभी खरीदें, बाद में भुगतान करें।", replyEn:"Buy now, pay later." },
+
+      { name:"EMI", keywords:["emi","installment"], replyHi:"कुछ प्रोडक्ट्स पर EMI उपलब्ध है।", replyEn:"EMI available on some products." },
+
+      { name:"TRANSACTION_HISTORY", keywords:["transaction","history"], replyHi:"Transactions सेक्शन में देखें।", replyEn:"Check Transactions section." },
+
+      { name:"UPLOAD_CONTENT", keywords:["upload","post content"], replyHi:"Content सेक्शन में जाकर अपलोड करें।", replyEn:"Upload from Content section.", action:"UPLOAD_CONTENT" },
+
+      { name:"DELETE_CONTENT", keywords:["delete content"], replyHi:"आप कंटेंट डिलीट कर सकते हैं।", replyEn:"You can delete content." },
+
+      { name:"UPDATE_PROFILE", keywords:["update profile","edit profile"], replyHi:"Profile सेक्शन में अपडेट करें।", replyEn:"Update in Profile section." },
+
+      { name:"VIEW_PROFILE", keywords:["my profile"], replyHi:"Profile सेक्शन में देखें।", replyEn:"View in Profile section." },
+
+      { name:"BUSINESS", keywords:["earn","profit","business"], replyHi:"Buy → List → Sell करके कमाएं।", replyEn:"Earn via Buy → List → Sell." },
+
+      { name:"REFERRAL", keywords:["referral","invite"], replyHi:"रेफरल शेयर करें और कमाएं।", replyEn:"Invite friends and earn." },
+
+      { name:"COMMISSION", keywords:["commission"], replyHi:"कमीशन प्रोडक्ट पर निर्भर करता है।", replyEn:"Commission depends on product." },
+
+      { name:"PAYOUT", keywords:["withdraw","payout"], replyHi:"Wallet से बैंक में निकालें।", replyEn:"Withdraw to bank." },
+
+      { name:"SUPPORT", keywords:["help","support","issue","problem"], replyHi:"Support सेक्शन में शिकायत करें।", replyEn:"Go to support section.", action:"CREATE_COMPLAINT" },
+
     ];
 
-   // ================= DETECTION (UPGRADED - NO STRUCTURE CHANGE) =================
+    // ================= DETECTION =================
     let detected = null;
     let bestScore = 0;
-    
+
     for (const intent of INTENTS) {
       for (const keyword of intent.keywords) {
-    
-        const keywordWords = keyword.toLowerCase().split(" ");
+
+        const keywordWords = keyword.split(" ");
         let totalScore = 0;
-    
+
         for (const kw of keywordWords) {
           let wordBest = 0;
-    
+
           for (const userWord of normalizedWords) {
             const score = similarity(userWord, kw);
-    
-            // 🔥 exact or partial match
+
             if (userWord.includes(kw) || kw.includes(userWord)) {
               wordBest = 1;
               break;
             }
-    
-            // 🔥 typo match (bue → buy, ordar → order)
+
             if (score > wordBest) wordBest = score;
-    
-            // 🔥 small boost for short words
+
             if (kw.length <= 4 && userWord[0] === kw[0]) {
               wordBest += 0.1;
             }
           }
-    
+
           totalScore += wordBest;
         }
-    
+
         const finalScore = totalScore / keywordWords.length;
-    
+
         if (finalScore > bestScore && finalScore >= 0.6) {
           bestScore = finalScore;
           detected = intent;
@@ -2248,26 +2273,32 @@ app.post("/api/chat", (req, res) => {
       reply = isHindi ? detected.replyHi : detected.replyEn;
       action = detected.action || null;
     } else {
-      reply = isHindi
-        ? "जितना ज़्यादा लिस्ट और बेचेंगे, उतनी अधिक कमाई।"
-        : "The more you list and sell, the higher your earnings grow.";
+      // SMART fallback (NO GENERIC)
+      if (msg.includes("buy") || msg.includes("product")) {
+        reply = isHindi ? "Product सेक्शन खोलें।" : "Go to Product section.";
+      } else if (msg.includes("order")) {
+        reply = isHindi ? "Orders सेक्शन देखें।" : "Check Orders section.";
+      } else if (msg.includes("refund") || msg.includes("money")) {
+        reply = isHindi ? "रिफंड 7 दिन में मिलेगा।" : "Refund in 7 days.";
+      } else {
+        reply = isHindi
+          ? "कृपया अपना सवाल स्पष्ट लिखें।"
+          : "Please ask clearly so I can help.";
+      }
     }
 
     res.json({ reply, action });
 
-   } catch (err) {
-      const replyHi = "हमारे ऐप में बिज़नेस शुरू करने के लिए:\n1️⃣ प्रोडक्ट खरीदें\n2️⃣ लिस्ट करें\n3️⃣ बेचें\n4️⃣ मुनाफा कमाएं";
-        const replyEn = "To start business in our app:\n1️⃣ Buy products\n2️⃣ List\n3️⃣ Sell\n4️⃣ Earn profit";
-      
-        // Detect language (simple logic)
-        const isHindi = req.body.message && /[ऀ-ॿ]/.test(req.body.message);
-      
-        res.status(500).json({
-          reply: isHindi ? replyHi : replyEn,
-          action: null,
-        });
-      }
-        
+  } catch (err) {
+    const isHindi = req.body.message && /[ऀ-ॿ]/.test(req.body.message);
+
+    res.status(500).json({
+      reply: isHindi
+        ? "कुछ समस्या हो गई है, कृपया फिर से कोशिश करें।"
+        : "Something went wrong, try again.",
+      action: null,
+    });
+  }
 });
 // =======================
 // 1️⃣ Get user's purchases
