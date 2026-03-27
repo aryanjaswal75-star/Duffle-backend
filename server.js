@@ -2203,8 +2203,8 @@ app.post("/api/chat", (req, res) => {
   } else {
     // fallback
     reply = isHindi
-      ? "मैं आपका मैसेज पूरी तरह समझ नहीं पाया। ऐप फीचर्स का उपयोग करके देखें।"
-      : "I couldn't fully understand your message. Please try using the app features.";
+      ? "जितना ज़्यादा लिस्ट और बेचेंगे, उतनी अधिक कमाई।"
+      : "The more you list and sell, the higher your earnings grow.";
   }
 
   res.json({ reply, action });
