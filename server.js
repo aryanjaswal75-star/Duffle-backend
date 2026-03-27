@@ -2255,13 +2255,19 @@ app.post("/api/chat", (req, res) => {
 
     res.json({ reply, action });
 
-  } catch (err) {
-    console.error("CHAT ERROR:", err);
-    res.status(500).json({
-      replyHi:"हमारे ऐप में बिज़नेस शुरू करने के लिए:\n1️⃣ प्रोडक्ट खरीदें\n2️⃣ लिस्ट करें\n3️⃣ बेचें\n4️⃣ मुनाफा कमाएं", replyEn:"To start business in our app:\n1️⃣ Buy products\n2️⃣ List\n3️⃣ Sell\n4️⃣ Earn profit" },
-      action: null,
-    });
-  }
+  } } catch (err) {
+      const replyHi = "हमारे ऐप में बिज़नेस शुरू करने के लिए:\n1️⃣ प्रोडक्ट खरीदें\n2️⃣ लिस्ट करें\n3️⃣ बेचें\n4️⃣ मुनाफा कमाएं";
+        const replyEn = "To start business in our app:\n1️⃣ Buy products\n2️⃣ List\n3️⃣ Sell\n4️⃣ Earn profit";
+      
+        // Detect language (simple logic)
+        const isHindi = req.body.message && /[ऀ-ॿ]/.test(req.body.message);
+      
+        res.status(500).json({
+          reply: isHindi ? replyHi : replyEn,
+          action: null,
+        });
+      }
+        
 });
 // =======================
 // 1️⃣ Get user's purchases
