@@ -2102,11 +2102,8 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // =======================
 app.post("/api/chat", (req, res) => {
   try {
-    const raw = (req.body.message || "").trim();
-    if (!raw) return res.json({ reply: "Please enter a message 😊", action: null });
-
-    const msg = raw.toLowerCase();
-    const userKey = req.body.userId || req.ip;
+    const { mainId, subId, lang = "EN", userId } = req.body; 
+    const userKey = userId || req.ip;
     const now = Date.now();
 
     // ===== SESSION =====
@@ -2115,97 +2112,146 @@ app.post("/api/chat", (req, res) => {
     } else chatSessions[userKey].lastActive = now;
 
     const session = chatSessions[userKey];
-    session.history.push(raw);
-    if (session.history.length > 5) session.history.shift();
+    session.history.push({ mainId, subId });
+    if (session.history.length > 20) session.history.shift();
 
-    // ===== NORMALIZE =====
-    const words = msg.replace(/[^a-z0-9\s]/gi, "").split(/\s+/).filter(Boolean);
-
-    // ===== LANGUAGE =====
-    const isHindi = /[अ-ह]/.test(raw);
-
-    // ===== LEVENSHTEIN =====
-    const levenshtein = (a, b) => {
-      const m = a.length, n = b.length;
-      const dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-      for (let i = 0; i <= m; i++) dp[i][0] = i;
-      for (let j = 0; j <= n; j++) dp[0][j] = j;
-      for (let i = 1; i <= m; i++) {
-        for (let j = 1; j <= n; j++) {
-          dp[i][j] = Math.min(
-            dp[i-1][j] +1,
-            dp[i][j-1] +1,
-            dp[i-1][j-1] + (a[i-1]===b[j-1]?0:1)
-          );
+    // ===== MENU =====
+    const MENU = {
+      SIGNUP: {
+        label: { HI: "कैसे अकाउंट बनाएं?", EN: "How to create an account?" },
+        sub: {
+          STEP1: { label: { HI: "Sign Up खोलें", EN: "Open Sign Up" }, answer: { HI: "Sign Up पेज खोलें।", EN: "Open the Sign Up page." } },
+          STEP2: { label: { HI: "Details भरें", EN: "Fill details" }, answer: { HI: "सभी डिटेल भरें और Submit करें।", EN: "Fill all details and submit." } },
+          STEP3: { label: { HI: "Verify Email", EN: "Verify Email" }, answer: { HI: "ईमेल वेरिफाई करें।", EN: "Verify your email address." } }
+        }
+      },
+      LOGIN: {
+        label: { HI: "कैसे लॉगिन करें?", EN: "How to login?" },
+        sub: {
+          STEP1: { label: { HI: "Email डालें", EN: "Enter Email" }, answer: { HI: "अपना ईमेल डालें।", EN: "Enter your email." } },
+          STEP2: { label: { HI: "Password डालें", EN: "Enter Password" }, answer: { HI: "पासवर्ड डालें।", EN: "Enter your password." } },
+          STEP3: { label: { HI: "Login दबाएँ", EN: "Click Login" }, answer: { HI: "Login बटन दबाएँ।", EN: "Click the Login button." } }
+        }
+      },
+      BUY_PRODUCT: {
+        label: { HI: "कैसे प्रोडक्ट खरीदें?", EN: "How to buy a product?" },
+        sub: {
+          STEP1: { label: { HI: "Product देखें", EN: "View Product" }, answer: { HI: "Product सेक्शन में जाएँ।", EN: "Go to Product section." } },
+          STEP2: { label: { HI: "Cart में डालें", EN: "Add to Cart" }, answer: { HI: "Product को Cart में डालें।", EN: "Add product to cart." } },
+          STEP3: { label: { HI: "Payment करें", EN: "Make Payment" }, answer: { HI: "Payment प्रक्रिया पूरी करें।", EN: "Complete the payment process." } }
+        }
+      },
+      RESELL: {
+        label: { HI: "कैसे प्रोडक्ट बेचें?", EN: "How to resell a product?" },
+        sub: {
+          STEP1: { label: { HI: "Product खरीदें", EN: "Buy Product" }, answer: { HI: "सबसे पहले प्रोडक्ट खरीदें।", EN: "First, buy the product." } },
+          STEP2: { label: { HI: "List करें", EN: "List Product" }, answer: { HI: "Product को List करें।", EN: "List the product for resale." } },
+          STEP3: { label: { HI: "Bechें", EN: "Sell" }, answer: { HI: "Product बेचें और Profit कमाएँ।", EN: "Sell the product and earn profit." } }
+        }
+      },
+      PAYMENT: {
+        label: { HI: "पेमेंट कैसे करें?", EN: "How to make a payment?" },
+        sub: {
+          STEP1: { label: { HI: "Cart में जाएँ", EN: "Go to Cart" }, answer: { HI: "Cart सेक्शन खोलें।", EN: "Open the cart section." } },
+          STEP2: { label: { HI: "Payment Method चुनें", EN: "Choose Payment Method" }, answer: { HI: "अपना Payment Method चुनें।", EN: "Select your payment method." } },
+          STEP3: { label: { HI: "Payment करें", EN: "Make Payment" }, answer: { HI: "Payment पूरा करें।", EN: "Complete the payment." } }
+        }
+      },
+      REFUND: {
+        label: { HI: "रिफंड कैसे प्राप्त करें?", EN: "How to get a refund?" },
+        sub: {
+          STEP1: { label: { HI: "Refund Request भेजें", EN: "Send Refund Request" }, answer: { HI: "Refund Request भेजें।", EN: "Send a refund request." } },
+          STEP2: { label: { HI: "Wait 7 दिन", EN: "Wait 7 days" }, answer: { HI: "7 दिनों में रिफंड मिल जाएगा।", EN: "Refund will be processed in 7 days." } }
+        }
+      },
+      ORDER_STATUS: {
+        label: { HI: "ऑर्डर स्टेटस देखें", EN: "Check order status" },
+        sub: {
+          STEP1: { label: { HI: "Orders सेक्शन खोलें", EN: "Open Orders Section" }, answer: { HI: "Orders सेक्शन खोलें।", EN: "Open Orders section." } },
+          STEP2: { label: { HI: "Order चुनें", EN: "Select Order" }, answer: { HI: "अपना Order चुनें।", EN: "Select your order." } },
+          STEP3: { label: { HI: "Details देखें", EN: "View Details" }, answer: { HI: "Order Details देखें।", EN: "View order details." } }
+        }
+      },
+      DELIVERY: {
+        label: { HI: "डिलीवरी स्थिति", EN: "Delivery status" },
+        sub: {
+          STEP1: { label: { HI: "Shipping देखें", EN: "Check Shipping" }, answer: { HI: "Shipping Details देखें।", EN: "Check shipping details." } },
+          STEP2: { label: { HI: "Delay Report करें", EN: "Report Delay" }, answer: { HI: "Delay Report करें।", EN: "Report delivery delay." } }
+        }
+      },
+      EMI: {
+        label: { HI: "EMI विकल्प", EN: "EMI options" },
+        sub: {
+          STEP1: { label: { HI: "Available Products देखें", EN: "View Available Products" }, answer: { HI: "EMI के लिए उपलब्ध Products देखें।", EN: "Check products available for EMI." } },
+          STEP2: { label: { HI: "EMI Plan चुनें", EN: "Choose EMI Plan" }, answer: { HI: "EMI Plan चुनें।", EN: "Select your EMI plan." } }
+        }
+      },
+      PAY_LATER: {
+        label: { HI: "Pay Later", EN: "Buy now Pay later" },
+        sub: {
+          STEP1: { label: { HI: "Product चुनें", EN: "Select Product" }, answer: { HI: "Product चुनें।", EN: "Select your product." } },
+          STEP2: { label: { HI: "Pay Later चुने", EN: "Select Pay Later" }, answer: { HI: "Pay Later Option चुने।", EN: "Choose Pay Later option." } },
+          STEP3: { label: { HI: "Confirm Payment", EN: "Confirm Payment" }, answer: { HI: "Payment Confirm करें।", EN: "Confirm your payment." } }
+        }
+      },
+      BUSINESS: {
+        label: { HI: "बिज़नेस कैसे करें?", EN: "How to earn?" },
+        sub: {
+          STEP1: { label: { HI: "Buy करें", EN: "Buy" }, answer: { HI: "Product खरीदें।", EN: "Buy a product." } },
+          STEP2: { label: { HI: "List करें", EN: "List" }, answer: { HI: "Product List करें।", EN: "List the product." } },
+          STEP3: { label: { HI: "Sell करें", EN: "Sell" }, answer: { HI: "Product बेचें और Profit कमाएँ।", EN: "Sell the product and earn profit." } }
+        }
+      },
+      REFERRAL: {
+        label: { HI: "Refer friends", EN: "Refer friends" },
+        sub: {
+          STEP1: { label: { HI: "Invite करें", EN: "Invite" }, answer: { HI: "दोस्तों को Invite करें।", EN: "Invite your friends." } },
+          STEP2: { label: { HI: "Reward पाएं", EN: "Get Reward" }, answer: { HI: "Reward Claim करें।", EN: "Claim your reward." } }
+        }
+      },
+      PAYOUT: {
+        label: { HI: "Payout करें", EN: "Withdraw money" },
+        sub: {
+          STEP1: { label: { HI: "Wallet खोलें", EN: "Open Wallet" }, answer: { HI: "Wallet खोलें।", EN: "Open your wallet." } },
+          STEP2: { label: { HI: "Bank चुनें", EN: "Select Bank" }, answer: { HI: "Bank चुनें।", EN: "Select your bank." } },
+          STEP3: { label: { HI: "Transfer करें", EN: "Transfer" }, answer: { HI: "Money Transfer करें।", EN: "Transfer your money." } }
+        }
+      },
+      SUPPORT: {
+        label: { HI: "सपोर्ट टीम से संपर्क करें", EN: "Contact support team" },
+        sub: {
+          ISSUE1: { label: { HI: "Payment Issue", EN: "Payment Issue" }, answer: { HI: "आप Payment सपोर्ट से संपर्क करें।", EN: "Contact Payment support." },action: "CREATE_COMPLAINT" },
+          ISSUE2: { label: { HI: "Order Issue", EN: "Order Issue" }, answer: { HI: "आप Order सपोर्ट से संपर्क करें।", EN: "Contact Order support." },action: "CREATE_COMPLAINT" },
+          ISSUE3: { label: { HI: "Other Issue", EN: "Other Issue" }, answer: { HI: "आप सामान्य सपोर्ट से संपर्क करें।", EN: "Contact General support." },action: "CREATE_COMPLAINT" }
         }
       }
-      return dp[m][n];
     };
 
-    const similarity = (a,b) => {
-      const longer = a.length > b.length ? a : b;
-      if (!longer.length) return 1;
-      return (longer.length - levenshtein(a,b)) / longer.length;
-    };
-
-    // ===== INTENTS =====
-    const INTENTS = [
-      { name: "GREETING", keywords: ["hi","hello","hey","namaste","good morning","good night"], replyHi:"नमस्ते 👋 आपका स्वागत है! मैं कैसे मदद कर सकता हूँ?", replyEn:"Hello 👋 Welcome! How can I help you?" },
-      { name: "SIGNUP", keywords: ["signup","register","create account","new account","sign up"], replyHi:"अकाउंट बनाने के लिए Sign Up करें और डिटेल भरें।", replyEn:"Click Sign Up and fill details to create account." },
-      { name: "LOGIN", keywords: ["login","sign in","log in"], replyHi:"लॉगिन के लिए ईमेल और पासवर्ड डालें।", replyEn:"Enter email & password to login." },
-      { name: "BUY_PRODUCT", keywords: ["buy","purchase","order","buy product","where buy","how buy","bue","nuy"], replyHi:"प्रोडक्ट खरीदने के लिए Product सेक्शन खोलें।", replyEn:"Go to Product section to buy items." },
-      { name: "RESELL", keywords: ["sell","resell","list","list product","where sell","how sell"], replyHi:"बेचने के लिए: खरीदें → लिस्ट करें → बेचें।", replyEn:"To sell: Buy → List → Sell." },
-      { name: "PAYMENT", keywords: ["payment","pay","money","transaction","amount","paisa","payment issue","payment failed","money deducted","amount deducted","pay problem"], replyHi:"पेमेंट डिटेल के लिए Transactions सेक्शन देखें।", replyEn:"Check Transactions section for payment details." },
-      { name: "REFUND", keywords:["refund","money back","return money"], replyHi:"रिफंड 7 दिनों में मिल जाता है।", replyEn:"Refund is processed within 7 days." },
-      { name: "ORDER_STATUS", keywords:["order","track order","my order","order status","where order","where is my order","track my order","order tracking"], replyHi:"Orders सेक्शन में अपना ऑर्डर देखें।", replyEn:"Check your order in Orders section." },
-      { name:"DELIVERY", keywords:["delivery","shipping","late","delay","not received"], replyHi:"डिलीवरी में थोड़ा समय लग सकता है।", replyEn:"Delivery may take some time." },
-      { name:"EMI", keywords:["emi"], replyHi:"EMI कुछ प्रोडक्ट्स पर उपलब्ध है।", replyEn:"EMI is available on some products." },
-      { name:"PAY_LATER", keywords:["pay later"], replyHi:"Pay Later से अभी खरीदें, बाद में भुगतान करें।", replyEn:"Buy now and pay later using Pay Later." },
-      { name:"BUSINESS", keywords:["earn","money","profit","business","income","commission"], replyHi:"कमाने के लिए: खरीदें → लिस्ट करें → बेचें।", replyEn:"To earn: Buy → List → Sell." },
-      { name:"REFERRAL", keywords:["referral","invite","refer"], replyHi:"दोस्तों को रेफर करें और इनाम पाएं।", replyEn:"Invite friends and earn rewards." },
-      { name:"PAYOUT", keywords:["withdraw","payout","cashout","withdraw money","transfer money","bank payout"], replyHi:"वॉलेट से बैंक में पैसे निकालें।", replyEn:"Withdraw money from wallet to bank." },
-      { name:"NAVIGATION", keywords:["where","kaha","kidhar","section","location"], replyHi:"यह फीचर ऐप के संबंधित सेक्शन में मिलेगा।", replyEn:"This feature is inside the related app section." },
-      { name:"SUPPORT", keywords:["help","support","complaint","issue","problem"], replyHi:"आप सपोर्ट टीम से संपर्क कर सकते हैं।", replyEn:"You can contact support team.", action:"CREATE_COMPLAINT" }
-    ];
-
-    // ===== INTENT DETECTION =====
-    let detected = null;
-    let bestScore = 0;
-
-    for (const intent of INTENTS) {
-      for (const kw of intent.keywords) {
-        for (const userWord of words) {
-          const score = similarity(userWord, kw);
-          if (score > bestScore) {
-            detected = intent;
-            bestScore = score;
-          }
-        }
-      }
-      if (bestScore === 1) break; // exact match shortcut
+    // ===== VALIDATE MAIN & SUB =====
+    if (!mainId || !MENU[mainId]) {
+      return res.json({ 
+        reply: lang === "HI" ? "कृपया मुख्य विकल्प चुनें।" : "Please select a main option.", 
+        options: Object.keys(MENU).map(k => ({ id: k, label: MENU[k].label[lang] })) 
+      });
     }
 
-    // ===== RESPONSE =====
-    let reply="", action=null;
+    const mainItem = MENU[mainId];
 
-    if (detected && bestScore >= 0.4) {
-      reply = isHindi ? detected.replyHi : detected.replyEn;
-      action = detected.action || null;
-    } else if (words.length===1 && words[0].length<=2) {
-      reply = isHindi ? "कृपया सही शब्द लिखें 😊" : "Please type a proper message 😊";
-    } else {
-      reply = isHindi ? "मुझे समझ नहीं आया। आप प्रोडक्ट, पेमेंट, ऑर्डर या कमाई के बारे में पूछ सकते हैं 😊" :
-                        "I didn’t understand. Ask about products, payments, orders, or earnings 😊";
+    if (!subId || !mainItem.sub[subId]) {
+      return res.json({
+        reply: lang === "HI" ? "कृपया उप-विकल्प चुनें।" : "Please select a sub-option.",
+        options: Object.keys(mainItem.sub).map(k => ({ id: k, label: mainItem.sub[k].label[lang] }))
+      });
     }
 
-    res.json({ reply, action });
+    const answer = mainItem.sub[subId].answer[lang] || mainItem.sub[subId].answer.EN;
+    res.json({ reply: answer, options: null });
 
-  } catch(err){
+  } catch (err) {
     console.error("CHAT ERROR:", err);
-    const isHindi = req.body.message && /[ऀ-ॿ]/.test(req.body.message);
-    res.status(500).json({ reply:isHindi?"कमाने के लिए: खरीदें → लिस्ट करें → बेचें।":"To earn: Buy → List → Sell.", action:null });
+    res.status(500).json({ reply: lang === "HI" ? "कुछ गलत हो गया।" : "Something went wrong.", options: null });
   }
-});
+});;
 // =======================
 // 1️⃣ Get user's purchases
 // =======================
