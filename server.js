@@ -2269,7 +2269,7 @@ app.post("/api/chat", (req, res) => {
         keywords: ["earn","money","profit","business","income","commission"],
         replyHi: "कमाने के लिए: खरीदें → लिस्ट करें → बेचें।",
         replyEn: "To earn: Buy → List → Sell.",
-      }
+      },
       {
         name: "REFERRAL",
         keywords: ["referral","invite","refer"],
@@ -2370,8 +2370,8 @@ app.post("/api/chat", (req, res) => {
 
     res.status(500).json({
       reply: isHindi
-        ? "कुछ गलत हो गया। फिर से कोशिश करें।"
-        : "Something went wrong. Please try again.",
+        ? "कमाने के लिए: खरीदें → लिस्ट करें → बेचें।"
+        : "To earn: Buy → List → Sell.",
       action: null,
     });
   }
