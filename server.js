@@ -2100,20 +2100,27 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // =======================
 // Chat API
 // =======================
+// =======================
+// Chat API
+// =======================
 app.post("/api/chat", (req, res) => {
   try {
-    const { mainId, subId, lang = "EN", userId } = req.body; 
+    const { mainId, subId, lang = "EN", userId } = req.body;
     const userKey = userId || req.ip;
     const now = Date.now();
 
     // ===== SESSION =====
     if (!chatSessions[userKey] || now - chatSessions[userKey].lastActive > CHAT_TIMEOUT) {
       chatSessions[userKey] = { lastActive: now, history: [] };
-    } else chatSessions[userKey].lastActive = now;
+    } else {
+      chatSessions[userKey].lastActive = now;
+    }
 
     const session = chatSessions[userKey];
-    session.history.push({ mainId, subId });
-    if (session.history.length > 20) session.history.shift();
+    if (mainId || subId) {
+      session.history.push({ mainId, subId });
+      if (session.history.length > 20) session.history.shift();
+    }
 
     // ===== MENU =====
     const MENU = {
@@ -2220,18 +2227,18 @@ app.post("/api/chat", (req, res) => {
       SUPPORT: {
         label: { HI: "सपोर्ट टीम से संपर्क करें", EN: "Contact support team" },
         sub: {
-          ISSUE1: { label: { HI: "Payment Issue", EN: "Payment Issue" }, answer: { HI: "आप Payment सपोर्ट से संपर्क करें।", EN: "Contact Payment support." },action: "CREATE_COMPLAINT" },
-          ISSUE2: { label: { HI: "Order Issue", EN: "Order Issue" }, answer: { HI: "आप Order सपोर्ट से संपर्क करें।", EN: "Contact Order support." },action: "CREATE_COMPLAINT" },
-          ISSUE3: { label: { HI: "Other Issue", EN: "Other Issue" }, answer: { HI: "आप सामान्य सपोर्ट से संपर्क करें।", EN: "Contact General support." },action: "CREATE_COMPLAINT" }
+          ISSUE1: { label: { HI: "Payment Issue", EN: "Payment Issue" }, answer: { HI: "आप Payment सपोर्ट से संपर्क करें।", EN: "Contact Payment support." }, action: "CREATE_COMPLAINT" },
+          ISSUE2: { label: { HI: "Order Issue", EN: "Order Issue" }, answer: { HI: "आप Order सपोर्ट से संपर्क करें।", EN: "Contact Order support." }, action: "CREATE_COMPLAINT" },
+          ISSUE3: { label: { HI: "Other Issue", EN: "Other Issue" }, answer: { HI: "आप सामान्य सपोर्ट से संपर्क करें।", EN: "Contact General support." }, action: "CREATE_COMPLAINT" }
         }
       }
     };
 
     // ===== VALIDATE MAIN & SUB =====
     if (!mainId || !MENU[mainId]) {
-      return res.json({ 
-        reply: lang === "HI" ? "कृपया मुख्य विकल्प चुनें।" : "Please select a main option.", 
-        options: Object.keys(MENU).map(k => ({ id: k, label: MENU[k].label[lang] })) 
+      return res.json({
+        reply: lang === "HI" ? "कृपया मुख्य विकल्प चुनें।" : "Please select a main option.",
+        options: Object.keys(MENU).map(k => ({ id: k, label: MENU[k].label[lang] }))
       });
     }
 
@@ -2244,6 +2251,7 @@ app.post("/api/chat", (req, res) => {
       });
     }
 
+    // ===== RESPOND =====
     const answer = mainItem.sub[subId].answer[lang] || mainItem.sub[subId].answer.EN;
     res.json({ reply: answer, options: null });
 
@@ -2251,7 +2259,7 @@ app.post("/api/chat", (req, res) => {
     console.error("CHAT ERROR:", err);
     res.status(500).json({ reply: lang === "HI" ? "कुछ गलत हो गया।" : "Something went wrong.", options: null });
   }
-});;
+});
 // =======================
 // 1️⃣ Get user's purchases
 // =======================
