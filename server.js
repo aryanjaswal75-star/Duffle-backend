@@ -2096,21 +2096,6 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
     res.status(500).json({ success: false, error: "Failed to load transactions" });
   }
 });
-// =======================
-// Chat API
-// =======================
-// =======================
-// Chat API
-// =======================
-// =======================
-// Chat API
-// =======================
-// =======================
-// SMART CHAT API (ULTIMATE FULL)
-// =======================
-
-const CHAT_TIMEOUT = 5 * 60 * 1000;
-const chatSessions = {};
 
 // =======================
 // Chat API
