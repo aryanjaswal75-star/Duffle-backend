@@ -2117,7 +2117,16 @@ app.post("/api/chat", (req, res) => {
   if (session.history.length > 5) session.history.shift();
 
   const isHindi = /[अ-ह]/.test(raw);
+    // ✅ FIXED (IMPORTANT)
+    const normalizedWords = msg
+      .replace(/[^a-z0-9\s]/gi, "")
+      .split(/\s+/)
+      .filter(Boolean);
 
+    // ===== LANGUAGE =====
+    const isHindi =
+      /[अ-ह]/.test(raw) ||
+      /(nahi|kya|kaise|kab|mera|order|refund)/i.test(raw);
   // ===== SELF-CONTAINED FUZZY FUNCTIONS =====
   const levenshtein = (a, b) => {
     const matrix = Array.from({ length: b.length + 1 }, () => []);
