@@ -2102,7 +2102,7 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // =======================
 app.post("/api/chat", (req, res) => {
   const raw = (req.body.message || "").trim();
-  const msg = raw.toLowerCase();
+  const msg = raw.toLowerCase().replace(/[^a-z0-9\s]/gi, "");
   const userKey = req.body.userId || req.ip;
   const now = Date.now();
 
@@ -2116,192 +2116,216 @@ app.post("/api/chat", (req, res) => {
   let reply = "";
   let action = null;
 
-  // ===== Helper function =====
-  const checkKeywords = (keywords) => keywords.some(k => msg.includes(k));
+  // =============================
+  // 🔥 Typo Matching
+  // =============================
+  const getDistance = (a, b) => {
+    const dp = Array.from({ length: a.length + 1 }, () => []);
+    for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+    for (let j = 0; j <= b.length; j++) dp[0][j] = j;
 
-  // ===== GREETING =====
-  if (checkKeywords(["hi","hello","hey","namaste","good morning","good night"])) {
-    reply = isHindi
-      ? "नमस्ते 👋 आपका स्वागत है हमारे ऐप में! मैं कैसे मदद कर सकता हूँ?"
-      : "Hello 👋 Welcome to our app! How can I assist you today?";
-  }
+    for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+        if (a[i - 1] === b[j - 1]) dp[i][j] = dp[i - 1][j - 1];
+        else {
+          dp[i][j] = Math.min(
+            dp[i - 1][j] + 1,
+            dp[i][j - 1] + 1,
+            dp[i - 1][j - 1] + 1
+          );
+        }
+      }
+    }
+    return dp[a.length][b.length];
+  };
 
-  // ===== SIGNUP / ACCOUNT =====
-  else if (checkKeywords(["signup","register","create account","new account"])) {
-    reply = isHindi
-      ? "अपने ऐप अकाउंट के लिए:\n• साइन अप करें\n• ईमेल और पासवर्ड डालें\n• ईमेल वेरिफाई करें"
-      : "To create your app account:\n• Click Sign Up\n• Enter your email & password\n• Verify your email";
-  }
-  else if (checkKeywords(["forgot password","reset password"])) {
-    reply = isHindi
-      ? "पासवर्ड रीसेट करने के लिए: ऐप प्रोफाइल → पासवर्ड रीसेट करें।"
-      : "To reset password: Go to Profile → Reset Password in our app.";
-  }
-  else if (checkKeywords(["account locked","locked account"])) {
-    reply = isHindi
-      ? "आपका ऐप अकाउंट अस्थायी रूप से लॉक हो सकता है। सपोर्ट से संपर्क करें।"
-      : "Your app account may be temporarily locked. Contact support inside the app.";
-  }
+  const checkKeywords = (keywords) => {
+    const words = msg.split(/\s+/);
 
-  // ===== LOGIN =====
-  else if (checkKeywords(["login","sign in"])) {
+    return keywords.some(keyword => {
+      if (msg.includes(keyword)) return true;
+      return words.some(word => getDistance(word, keyword) <= 2);
+    });
+  };
+
+  // =============================
+  // GREETING
+  // =============================
+  if (checkKeywords(["hi","hello","hey","namaste"])) {
     reply = isHindi
-      ? "अपना ऐप अकाउंट लॉगिन करने के लिए ईमेल और पासवर्ड डालें।"
-      : "Enter your app account email & password to login.";
-  }
-  else if (checkKeywords(["two factor","otp"])) {
-    reply = isHindi
-      ? "OTP नहीं मिला? ऐप में रिसेंड OTP क्लिक करें या स्पैम चेक करें।"
-      : "If OTP not received, click Resend OTP inside the app or check spam.";
-  }
-  else if (checkKeywords(["logout","sign out"])) {
-    reply = isHindi
-      ? "प्रोफाइल में लॉगआउट बटन क्लिक करें।"
-      : "Click logout in the app Profile section.";
+      ? "नमस्ते 👋 हमारे ऐप में आपका स्वागत है!"
+      : "Hello 👋 Welcome to our app!";
   }
 
-  // ===== PRODUCTS / BUY / SELL =====
-  else if (checkKeywords(["buy","purchase","product","order product"])) {
+  // =============================
+  // ACCOUNT / LOGIN
+  // =============================
+  else if (checkKeywords(["signup","register"])) {
     reply = isHindi
-      ? "हमारे ऐप में डिजिटल और फिजिकल प्रोडक्ट खरीदें। डिजिटल प्रोडक्ट तुरंत मिलते हैं। प्रोडक्ट सेक्शन खोलें।"
-      : "Buy digital & physical products in our app. Digital products are delivered instantly. Go to Product section.";
+      ? "साइन अप करें और अपना अकाउंट बनाएं।"
+      : "Sign up to create your account.";
   }
-  else if (checkKeywords(["resell","sell","list product","list for sale"])) {
+  else if (checkKeywords(["login","signin"])) {
     reply = isHindi
-      ? "अपने ऐप में प्रोडक्ट बेचने के लिए: पहले खरीदें → लिस्ट करें → बेचकर मुनाफा कमाएं।"
-      : "To resell in our app: Buy → List → Sell and earn profit.";
+      ? "ईमेल और पासवर्ड से लॉगिन करें।"
+      : "Login using email and password.";
   }
-  else if (checkKeywords(["price","cost","money","amount"])) {
+  else if (checkKeywords(["password","reset"])) {
     reply = isHindi
-      ? "प्रोडक्ट की कीमत ऐप के प्रोडक्ट सेक्शन में देखें।"
-      : "Check product prices inside our app's Product section.";
-  }
-  else if (checkKeywords(["product details","specs","information"])) {
-    reply = isHindi
-      ? "प्रोडक्ट पर क्लिक करें और ऐप में विवरण देखें।"
-      : "Click a product in our app to see full details.";
-  }
-  else if (checkKeywords(["product unavailable","out of stock"])) {
-    reply = isHindi
-      ? "प्रोडक्ट अभी उपलब्ध नहीं है। ऐप में बाद में देखें या समान प्रोडक्ट चुनें।"
-      : "Product unavailable now. Check later or choose a similar product inside the app.";
+      ? "प्रोफाइल में जाकर पासवर्ड रीसेट करें।"
+      : "Reset password from profile.";
   }
 
-  // ===== ORDERS / DELIVERY =====
-  else if (checkKeywords(["order status","track order","my order"])) {
+  // =============================
+  // BUY / SELL
+  // =============================
+  else if (checkKeywords(["buy","purchase"])) {
     reply = isHindi
-      ? "अपने ऐप ऑर्डर की जानकारी ऑर्डर सेक्शन में देखें।"
-      : "Check your order details in the Orders section of our app.";
+      ? "आप ऐप में प्रोडक्ट खरीद सकते हैं।"
+      : "You can buy products in the app.";
   }
-  else if (checkKeywords(["delivery delay","shipping","not received","late"])) {
+  else if (checkKeywords(["sell","resell","list"])) {
     reply = isHindi
-      ? "कुछ प्रोडक्ट विदेश से आते हैं। डिलीवरी में समय लग सकता है।"
-      : "Some products ship from abroad. Delivery may take extra days.";
-  }
-  else if (checkKeywords(["order canceled","cancel order"])) {
-    reply = isHindi
-      ? "रद्द किए गए ऑर्डर की राशि ऐप वॉलेट/बैंक में 7 दिनों में वापस कर दी जाएगी।"
-      : "Cancelled orders will be refunded to your app wallet/bank within 7 days.";
-  }
-  else if (checkKeywords(["wrong item","received wrong","incorrect product"])) {
-    reply = isHindi
-      ? "गलत आइटम मिलने पर ऐप में सपोर्ट से संपर्क करें।"
-      : "Contact app support if you received the wrong item.";
+      ? "प्रोडक्ट खरीदें, लिस्ट करें और बेचें।"
+      : "Buy, list, and sell products.";
   }
 
-  // ===== PAYMENT / REFUND / PAY LATER / EMI =====
-  else if (checkKeywords(["payment failed","transaction failed","payment issue"])) {
+  // =============================
+  // WALLET / BALANCE
+  // =============================
+  else if (checkKeywords(["wallet","balance"])) {
     reply = isHindi
-      ? "पैमेंट फेल होने पर कट गई राशि ऐप में 7 दिनों में रिफंड होगी।"
-      : "If payment failed, any deducted amount will be refunded in 7 days via the app.";
+      ? "आप अपना बैलेंस वॉलेट सेक्शन में देख सकते हैं।"
+      : "Check your balance in Wallet section.";
+  }
+
+  // =============================
+  // PAYOUT / WITHDRAW
+  // =============================
+  else if (checkKeywords(["payout","withdraw","cashout"])) {
+    reply = isHindi
+      ? "आप वॉलेट से बैंक अकाउंट में पैसे निकाल सकते हैं।"
+      : "You can withdraw money from wallet to your bank account.";
+  }
+
+  // =============================
+  // BANK / UPI
+  // =============================
+  else if (checkKeywords(["bank","upi","account number"])) {
+    reply = isHindi
+      ? "अपने बैंक या UPI डिटेल्स वॉलेट सेक्शन में जोड़ें।"
+      : "Add your bank or UPI details in Wallet section.";
+  }
+
+  // =============================
+  // KYC
+  // =============================
+  else if (checkKeywords(["kyc","verify"])) {
+    reply = isHindi
+      ? "KYC पूरा करने के लिए अपनी जानकारी वेरिफाई करें।"
+      : "Complete KYC by verifying your details.";
+  }
+
+  // =============================
+  // REFERRAL
+  // =============================
+  else if (checkKeywords(["referral","invite"])) {
+    reply = isHindi
+      ? "दोस्तों को रेफर करें और बोनस कमाएं।"
+      : "Invite friends and earn rewards.";
+  }
+
+  // =============================
+  // ORDER
+  // =============================
+  else if (checkKeywords(["order","track"])) {
+    reply = isHindi
+      ? "ऑर्डर सेक्शन में जाकर स्थिति देखें।"
+      : "Check order status in Orders section.";
+  }
+
+  // =============================
+  // DELIVERY
+  // =============================
+  else if (checkKeywords(["delivery","late","delay"])) {
+    reply = isHindi
+      ? "डिलीवरी में थोड़ा समय लग सकता है।"
+      : "Delivery may take some time.";
+  }
+
+  // =============================
+  // PAYMENT / REFUND
+  // =============================
+  else if (checkKeywords(["payment","failed"])) {
+    reply = isHindi
+      ? "फेल होने पर पैसा 7 दिनों में वापस मिलेगा।"
+      : "Failed payments are refunded within 7 days.";
   }
   else if (checkKeywords(["refund"])) {
     reply = isHindi
-      ? "रिफंड ऐप में ऑटो प्रोसेस होगा। 7 दिन तक लग सकते हैं।"
-      : "Refunds are processed automatically in the app and may take up to 7 days.";
+      ? "रिफंड 7 दिनों में प्रोसेस होगा।"
+      : "Refund will be processed within 7 days.";
+  }
+
+  // =============================
+  // EMI / PAY LATER
+  // =============================
+  else if (checkKeywords(["emi"])) {
+    reply = isHindi
+      ? "EMI कुछ प्रोडक्ट्स पर उपलब्ध है।"
+      : "EMI is available on some products.";
   }
   else if (checkKeywords(["pay later"])) {
     reply = isHindi
-      ? "हमारे ऐप में Pay Later से आप अभी खरीद सकते हैं और बाद में भुगतान करें।"
-      : "In our app, Pay Later allows you to buy now and pay later.";
-  }
-  else if (checkKeywords(["emi"])) {
-    reply = isHindi
-      ? "EMI हमारे ऐप में कुछ प्रोडक्ट्स पर उपलब्ध है।"
-      : "EMI is available on some products in our app.";
-  }
-  else if (checkKeywords(["transaction history","payment history"])) {
-    reply = isHindi
-      ? "प्रोफाइल → ट्रांज़ैक्शन्स में अपने ऐप भुगतान देखें।"
-      : "View your app payments & transaction history in Profile → Transactions.";
+      ? "Pay Later से अभी खरीदें और बाद में भुगतान करें।"
+      : "Use Pay Later to buy now and pay later.";
   }
 
-  // ===== CONTENT / UPLOAD / POSTS =====
-  else if (checkKeywords(["upload content","post content","add content"])) {
+  // =============================
+  // CONTENT
+  // =============================
+  else if (checkKeywords(["upload","content","post"])) {
     reply = isHindi
-      ? "कंटेंट अपलोड करने के लिए ऐप कंटेंट सेक्शन खोलें और इमेज/वीडियो अपलोड करें।"
-      : "Upload content in our app: Go to Content section and upload image/video.";
+      ? "कंटेंट सेक्शन में जाकर अपलोड करें।"
+      : "Upload content from Content section.";
     action = "UPLOAD_CONTENT";
   }
-  else if (checkKeywords(["delete content","remove content"])) {
+
+  // =============================
+  // PROFILE
+  // =============================
+  else if (checkKeywords(["profile","edit"])) {
     reply = isHindi
-      ? "आप अपने ऐप में अपलोड किया कंटेंट डिलीट कर सकते हैं।"
-      : "You can delete uploaded content inside our app.";
+      ? "प्रोफाइल सेक्शन में अपडेट करें।"
+      : "Update your profile in Profile section.";
   }
 
-  // ===== PROFILE / PERSONAL INFO =====
-  else if (checkKeywords(["update profile","edit profile","profile info"])) {
+  // =============================
+  // EARNING / BUSINESS
+  // =============================
+  else if (checkKeywords(["earn","money","profit","business"])) {
     reply = isHindi
-      ? "प्रोफाइल अपडेट करने के लिए ऐप में प्रोफाइल सेक्शन खोलें।"
-      : "Update your profile inside the app via Profile section.";
-  }
-  else if (checkKeywords(["view profile","my info"])) {
-    reply = isHindi
-      ? "प्रोफाइल सेक्शन में अपनी जानकारी देखें।"
-      : "View your profile info inside the app.";
+      ? "प्रोडक्ट खरीदें, लिस्ट करें और बेचकर कमाएं।"
+      : "Buy, list and sell products to earn profit.";
   }
 
-  // ===== BUSINESS / EARNINGS =====
-  else if (checkKeywords(["start business","earn money","profit","how to earn"])) {
+  // =============================
+  // SUPPORT
+  // =============================
+  else if (checkKeywords(["help","support","issue","complaint"])) {
     reply = isHindi
-      ? "हमारे ऐप में बिज़नेस शुरू करने के लिए:\n1️⃣ प्रोडक्ट खरीदें\n2️⃣ लिस्ट करें\n3️⃣ बेचें\n4️⃣ मुनाफा कमाएं"
-      : "To start business in our app:\n1️⃣ Buy products\n2️⃣ List\n3️⃣ Sell\n4️⃣ Earn profit";
-  }
-  else if (checkKeywords(["referral","invite friends"])) {
-    reply = isHindi
-      ? "अपना ऐप रेफ़रल कोड शेयर करें। कोई साइन अप करेगा तो आप दोनों को इनाम मिलेगा।"
-      : "Share your app referral code. When someone signs up, both earn rewards.";
-  }
-  else if (checkKeywords(["commission"])) {
-    reply = isHindi
-      ? "कमीशन प्रोडक्ट पर निर्भर करता है। ऐप में प्रोडक्ट विवरण देखें।"
-      : "Commission depends on product. Check product details in our app.";
-  }
-  else if (checkKeywords(["payout","withdraw"])) {
-    reply = isHindi
-      ? "वॉलेट → बैंक अकाउंट में निकालें।"
-      : "Withdraw earnings from app wallet → bank account.";
-  }
-
-  // ===== SUPPORT / COMPLAINT =====
-  else if (checkKeywords(["support","help","complaint","issue","report"])) {
-    reply = isHindi
-      ? "आप हमारे ऐप सपोर्ट टीम को शिकायत भेज सकते हैं।"
-      : "You can send your complaint to our app support team.";
+      ? "सपोर्ट टीम से संपर्क करें।"
+      : "Contact support for help.";
     action = "CREATE_COMPLAINT";
   }
 
-  // ===== SMART FALLBACK =====
+  // =============================
+  // FINAL BUSINESS FALLBACK
+  // =============================
   else {
-    if (checkKeywords(["how","what","when","where","why","can"])) {
-      reply = isHindi
-        ? "आपके सवाल का जवाब ऐप में मौजूद फीचर्स के अनुसार मिलेगा। आप ऐप में प्रोडक्ट खरीदें, लिस्ट करें और बेचें।"
-        : "Your question relates to app features. You can buy products, list them for sale, and earn profit inside the app.";
-    } else {
-      reply = isHindi
-        ? "आप हमारे ऐप में प्रोडक्ट खरीदकर लिस्ट कर सकते हैं और बेचकर मुनाफा कमा सकते हैं।"
-        : "In our app, you can buy products, list them for sale, and earn profit.";
-    }
+    reply = isHindi
+      ? "हमारे ऐप में प्रोडक्ट खरीदें, लिस्ट करें और बेचकर मुनाफा कमाएं।"
+      : "In our app, buy products, list them, and earn profit by selling.";
   }
 
   res.json({ reply, action });
