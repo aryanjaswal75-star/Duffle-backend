@@ -2238,7 +2238,7 @@ app.post("/api/chat", (req, res) => {
 
       {
         name: "ORDER_STATUS",
-        keywords: ["order","track order","my order","order status","where order"],
+        keywords: ["order","track order","my order","order status","where order","where is my order","track my order","order tracking"],
         replyHi: "Orders सेक्शन में अपना ऑर्डर देखें।",
         replyEn: "Check your order in Orders section.",
       },
@@ -2266,11 +2266,10 @@ app.post("/api/chat", (req, res) => {
 
       {
         name: "BUSINESS",
-        keywords: ["earn","money","profit","business","income"],
+        keywords: ["earn","money","profit","business","income","commission"],
         replyHi: "कमाने के लिए: खरीदें → लिस्ट करें → बेचें।",
         replyEn: "To earn: Buy → List → Sell.",
-      },
-
+      }
       {
         name: "REFERRAL",
         keywords: ["referral","invite","refer"],
@@ -2280,7 +2279,7 @@ app.post("/api/chat", (req, res) => {
 
       {
         name: "PAYOUT",
-        keywords: ["withdraw","payout","cashout"],
+        keywords: ["withdraw","payout","cashout","withdraw money","transfer money","bank payout"],
         replyHi: "वॉलेट से बैंक में पैसे निकालें।",
         replyEn: "Withdraw money from wallet to bank.",
       },
@@ -2307,37 +2306,46 @@ app.post("/api/chat", (req, res) => {
 
     for (const intent of INTENTS) {
       for (const keyword of intent.keywords) {
+        // Exact phrase match first
+        if (msg.includes(keyword)) {
+          detected = intent;
+          bestScore = 1;
+          break;
+        }
+    
+        // fallback to fuzzy per word
         const keywordWords = keyword.split(" ");
         let totalScore = 0;
-
+    
         for (const kw of keywordWords) {
           let wordBest = 0;
-
+    
           for (const userWord of normalizedWords) {
             const score = similarity(userWord, kw);
-
+    
             if (userWord.includes(kw) || kw.includes(userWord)) {
               wordBest = 1;
               break;
             }
-
+    
             if (score > wordBest) wordBest = score;
-
+    
             if (kw.length <= 4 && userWord[0] === kw[0]) {
               wordBest += 0.1;
             }
           }
-
+    
           totalScore += wordBest;
         }
-
+    
         const finalScore = totalScore / keywordWords.length;
-
+    
         if (finalScore > bestScore && finalScore >= 0.7) {
           bestScore = finalScore;
           detected = intent;
         }
       }
+      if (detected && bestScore === 1) break; // exact match found
     }
 
     // ================= RESPONSE =================
