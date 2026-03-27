@@ -5019,40 +5019,23 @@ app.get('/transactions', requireAuth, async (req, res) => {
 // PREMIUM
 // =======================
 
-
 // POST /premium/claim-review
 app.post("/premium/review", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
 
-    const { data: user, error } = await supabase
-      .from("users")
-      .select("review_premium_claimed, is_premium")
-      .eq("id", user_id)
-      .single();
+    // Call the SQL function to apply review premium
+    const { error } = await supabase.rpc("apply_review_premium", {
+      p_user_id: user_id,
+    });
 
-    if (error || !user) throw new Error("User not found");
-
-    if (user.review_premium_claimed) {
-      return res.status(400).json({ success: false, error: "Review premium already used" });
+    if (error) {
+      // RPC function will raise error if already claimed
+      return res.status(400).json({ success: false, error: error.message });
     }
 
-    const expiry = new Date();
-    expiry.setDate(expiry.getDate() + 30);
-
-    const { error: updateErr } = await supabase
-      .from("users")
-      .update({
-        is_premium: true,
-        premium_expiry: expiry.toISOString(),
-        review_premium_claimed: true
-      })
-      .eq("id", user_id);
-
-    if (updateErr) throw updateErr;
-
     res.json({ success: true, message: "Premium activated by review" });
-  } catch (err) {
+  } catch (err: any) {
     console.error("❌ claim-review:", err);
     res.status(400).json({ success: false, error: err.message });
   }
