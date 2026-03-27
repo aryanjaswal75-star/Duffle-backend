@@ -2197,25 +2197,45 @@ app.post("/api/chat", (req, res) => {
       { name:"SUPPORT", keywords:["support","help","complaint","issue","report"], replyHi:"आप हमारे ऐप सपोर्ट टीम को शिकायत भेज सकते हैं।", replyEn:"You can send your complaint to our app support team.", action:"CREATE_COMPLAINT" },
     ];
 
-    // ================= DETECTION =================
+   // ================= DETECTION (UPGRADED - NO STRUCTURE CHANGE) =================
     let detected = null;
     let bestScore = 0;
-
-    outerLoop:
+    
     for (const intent of INTENTS) {
       for (const keyword of intent.keywords) {
-        for (const w of normalizedWords) {
-          const score = similarity(w, keyword);
-
-          if (w.includes(keyword) || keyword.includes(w)) {
-            detected = intent;
-            break outerLoop;
+    
+        const keywordWords = keyword.toLowerCase().split(" ");
+        let totalScore = 0;
+    
+        for (const kw of keywordWords) {
+          let wordBest = 0;
+    
+          for (const userWord of normalizedWords) {
+            const score = similarity(userWord, kw);
+    
+            // 🔥 exact or partial match
+            if (userWord.includes(kw) || kw.includes(userWord)) {
+              wordBest = 1;
+              break;
+            }
+    
+            // 🔥 typo match (bue → buy, ordar → order)
+            if (score > wordBest) wordBest = score;
+    
+            // 🔥 small boost for short words
+            if (kw.length <= 4 && userWord[0] === kw[0]) {
+              wordBest += 0.1;
+            }
           }
-
-          if (score > bestScore && score >= 0.65) {
-            bestScore = score;
-            detected = intent;
-          }
+    
+          totalScore += wordBest;
+        }
+    
+        const finalScore = totalScore / keywordWords.length;
+    
+        if (finalScore > bestScore && finalScore >= 0.6) {
+          bestScore = finalScore;
+          detected = intent;
         }
       }
     }
@@ -2238,7 +2258,7 @@ app.post("/api/chat", (req, res) => {
   } catch (err) {
     console.error("CHAT ERROR:", err);
     res.status(500).json({
-      reply: "Something went wrong",
+      replyHi:"हमारे ऐप में बिज़नेस शुरू करने के लिए:\n1️⃣ प्रोडक्ट खरीदें\n2️⃣ लिस्ट करें\n3️⃣ बेचें\n4️⃣ मुनाफा कमाएं", replyEn:"To start business in our app:\n1️⃣ Buy products\n2️⃣ List\n3️⃣ Sell\n4️⃣ Earn profit" },
       action: null,
     });
   }
