@@ -1235,7 +1235,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
     // Fetch user profile from database
     const { data: profile, error: profileError } = await supabaseAdmin
       .from("users")
-      .select("name, is_premium, profile_image_url, referral_code, email")
+      .select("name, is_premium, profile_image_url,premium_expiry, referral_code, email")
       .eq("id", userId)
       .single();
 
