@@ -2255,7 +2255,7 @@ app.post("/api/chat", (req, res) => {
 
     res.json({ reply, action });
 
-  } } catch (err) {
+   } catch (err) {
       const replyHi = "हमारे ऐप में बिज़नेस शुरू करने के लिए:\n1️⃣ प्रोडक्ट खरीदें\n2️⃣ लिस्ट करें\n3️⃣ बेचें\n4️⃣ मुनाफा कमाएं";
         const replyEn = "To start business in our app:\n1️⃣ Buy products\n2️⃣ List\n3️⃣ Sell\n4️⃣ Earn profit";
       
