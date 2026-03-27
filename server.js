@@ -2100,16 +2100,9 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // =======================
 // Chat API
 // =======================
-// =======================
-// Chat API (PRODUCTION FINAL)
-// =======================
-
-
-
 app.post("/api/chat", (req, res) => {
   try {
     const raw = (req.body.message || "").trim();
-
     if (!raw) {
       return res.json({
         reply: "Please enter a message 😊",
@@ -2122,10 +2115,7 @@ app.post("/api/chat", (req, res) => {
     const now = Date.now();
 
     // ================= SESSION =================
-    if (
-      !chatSessions[userKey] ||
-      now - chatSessions[userKey].lastActive > CHAT_TIMEOUT
-    ) {
+    if (!chatSessions[userKey] || now - chatSessions[userKey].lastActive > CHAT_TIMEOUT) {
       chatSessions[userKey] = { lastActive: now, history: [] };
     } else {
       chatSessions[userKey].lastActive = now;
@@ -2146,17 +2136,7 @@ app.post("/api/chat", (req, res) => {
       /[अ-ह]/.test(raw) ||
       /(nahi|kya|kaise|kab|mera|order|refund|payment|paisa)/i.test(raw);
 
-    // ================= IGNORE GARBAGE =================
-    if (normalizedWords.length === 1 && normalizedWords[0].length <= 2) {
-      return res.json({
-        reply: isHindi
-          ? "कृपया सही शब्द लिखें 😊"
-          : "Please type a proper message 😊",
-        action: null,
-      });
-    }
-
-    // ================= FUZZY =================
+    // ================= LEVENSHTEIN / FUZZY =================
     const levenshtein = (a, b) => {
       const matrix = Array.from({ length: b.length + 1 }, () => []);
       for (let i = 0; i <= b.length; i++) matrix[i][0] = i;
@@ -2167,8 +2147,7 @@ app.post("/api/chat", (req, res) => {
           matrix[i][j] = Math.min(
             matrix[i - 1][j] + 1,
             matrix[i][j - 1] + 1,
-            matrix[i - 1][j - 1] +
-              (b[i - 1] === a[j - 1] ? 0 : 1)
+            matrix[i - 1][j - 1] + (b[i - 1] === a[j - 1] ? 0 : 1)
           );
         }
       }
@@ -2181,123 +2160,24 @@ app.post("/api/chat", (req, res) => {
       return (longer.length - levenshtein(a, b)) / longer.length;
     };
 
-    // ================= INTENTS (FULLY UPGRADED) =================
+    // ================= INTENTS =================
     const INTENTS = [
-      {
-        name: "GREETING",
-        keywords: ["hi","hello","hey","namaste","good morning","good night"],
-        replyHi: "नमस्ते 👋 आपका स्वागत है! मैं कैसे मदद कर सकता हूँ?",
-        replyEn: "Hello 👋 Welcome! How can I help you?",
-      },
-
-      {
-        name: "SIGNUP",
-        keywords: ["signup","register","create account","new account","sign up"],
-        replyHi: "अकाउंट बनाने के लिए Sign Up करें और डिटेल भरें।",
-        replyEn: "Click Sign Up and fill details to create account.",
-      },
-
-      {
-        name: "LOGIN",
-        keywords: ["login","sign in","log in"],
-        replyHi: "लॉगिन के लिए ईमेल और पासवर्ड डालें।",
-        replyEn: "Enter email & password to login.",
-      },
-
-      {
-        name: "BUY_PRODUCT",
-        keywords: ["buy","purchase","order","buy product","where buy","how buy","bue","nuy"],
-        replyHi: "प्रोडक्ट खरीदने के लिए Product सेक्शन खोलें।",
-        replyEn: "Go to Product section to buy items.",
-      },
-
-      {
-        name: "RESELL",
-        keywords: ["sell","resell","list","list product","where sell","how sell"],
-        replyHi: "बेचने के लिए: खरीदें → लिस्ट करें → बेचें।",
-        replyEn: "To sell: Buy → List → Sell.",
-      },
-
-      {
-        name: "PAYMENT",
-        keywords: [
-          "payment","pay","money","transaction","amount",
-          "paisa","payment issue","payment failed",
-          "money deducted","amount deducted","pay problem"
-        ],
-        replyHi: "पेमेंट डिटेल के लिए Transactions सेक्शन देखें।",
-        replyEn: "Check Transactions section for payment details.",
-      },
-
-      {
-        name: "REFUND",
-        keywords: ["refund","money back","return money"],
-        replyHi: "रिफंड 7 दिनों में मिल जाता है।",
-        replyEn: "Refund is processed within 7 days.",
-      },
-
-      {
-        name: "ORDER_STATUS",
-        keywords: ["order","track order","my order","order status","where order","where is my order","track my order","order tracking"],
-        replyHi: "Orders सेक्शन में अपना ऑर्डर देखें।",
-        replyEn: "Check your order in Orders section.",
-      },
-
-      {
-        name: "DELIVERY",
-        keywords: ["delivery","shipping","late","delay","not received"],
-        replyHi: "डिलीवरी में थोड़ा समय लग सकता है।",
-        replyEn: "Delivery may take some time.",
-      },
-
-      {
-        name: "EMI",
-        keywords: ["emi"],
-        replyHi: "EMI कुछ प्रोडक्ट्स पर उपलब्ध है।",
-        replyEn: "EMI is available on some products.",
-      },
-
-      {
-        name: "PAY_LATER",
-        keywords: ["pay later"],
-        replyHi: "Pay Later से अभी खरीदें, बाद में भुगतान करें।",
-        replyEn: "Buy now and pay later using Pay Later.",
-      },
-
-      {
-        name: "BUSINESS",
-        keywords: ["earn","money","profit","business","income","commission"],
-        replyHi: "कमाने के लिए: खरीदें → लिस्ट करें → बेचें।",
-        replyEn: "To earn: Buy → List → Sell.",
-      },
-      {
-        name: "REFERRAL",
-        keywords: ["referral","invite","refer"],
-        replyHi: "दोस्तों को रेफर करें और इनाम पाएं।",
-        replyEn: "Invite friends and earn rewards.",
-      },
-
-      {
-        name: "PAYOUT",
-        keywords: ["withdraw","payout","cashout","withdraw money","transfer money","bank payout"],
-        replyHi: "वॉलेट से बैंक में पैसे निकालें।",
-        replyEn: "Withdraw money from wallet to bank.",
-      },
-
-      {
-        name: "NAVIGATION",
-        keywords: ["where","kaha","kidhar","section","location"],
-        replyHi: "यह फीचर ऐप के संबंधित सेक्शन में मिलेगा।",
-        replyEn: "This feature is inside the related app section.",
-      },
-
-      {
-        name: "SUPPORT",
-        keywords: ["help","support","complaint","issue","problem"],
-        replyHi: "आप सपोर्ट टीम से संपर्क कर सकते हैं।",
-        replyEn: "You can contact support team.",
-        action: "CREATE_COMPLAINT",
-      },
+      { name: "GREETING", keywords: ["hi","hello","hey","namaste","good morning","good night"], replyHi: "नमस्ते 👋 आपका स्वागत है! मैं कैसे मदद कर सकता हूँ?", replyEn: "Hello 👋 Welcome! How can I help you?" },
+      { name: "SIGNUP", keywords: ["signup","register","create account","new account","sign up"], replyHi: "अकाउंट बनाने के लिए Sign Up करें और डिटेल भरें।", replyEn: "Click Sign Up and fill details to create account." },
+      { name: "LOGIN", keywords: ["login","sign in","log in"], replyHi: "लॉगिन के लिए ईमेल और पासवर्ड डालें।", replyEn: "Enter email & password to login." },
+      { name: "BUY_PRODUCT", keywords: ["buy","purchase","order","buy product","where buy","how buy","bue","nuy"], replyHi: "प्रोडक्ट खरीदने के लिए Product सेक्शन खोलें।", replyEn: "Go to Product section to buy items." },
+      { name: "RESELL", keywords: ["sell","resell","list","list product","where sell","how sell"], replyHi: "बेचने के लिए: खरीदें → लिस्ट करें → बेचें।", replyEn: "To sell: Buy → List → Sell." },
+      { name: "PAYMENT", keywords: ["payment","pay","money","transaction","amount","paisa","payment issue","payment failed","money deducted","amount deducted","pay problem"], replyHi: "पेमेंट डिटेल के लिए Transactions सेक्शन देखें।", replyEn: "Check Transactions section for payment details." },
+      { name: "REFUND", keywords: ["refund","money back","return money"], replyHi: "रिफंड 7 दिनों में मिल जाता है।", replyEn: "Refund is processed within 7 days." },
+      { name: "ORDER_STATUS", keywords: ["order","track order","my order","order status","where order","where is my order","track my order","order tracking"], replyHi: "Orders सेक्शन में अपना ऑर्डर देखें।", replyEn: "Check your order in Orders section." },
+      { name: "DELIVERY", keywords: ["delivery","shipping","late","delay","not received"], replyHi: "डिलीवरी में थोड़ा समय लग सकता है।", replyEn: "Delivery may take some time." },
+      { name: "EMI", keywords: ["emi"], replyHi: "EMI कुछ प्रोडक्ट्स पर उपलब्ध है।", replyEn: "EMI is available on some products." },
+      { name: "PAY_LATER", keywords: ["pay later"], replyHi: "Pay Later से अभी खरीदें, बाद में भुगतान करें।", replyEn: "Buy now and pay later using Pay Later." },
+      { name: "BUSINESS", keywords: ["earn","money","profit","business","income","commission"], replyHi: "कमाने के लिए: खरीदें → लिस्ट करें → बेचें।", replyEn: "To earn: Buy → List → Sell." },
+      { name: "REFERRAL", keywords: ["referral","invite","refer"], replyHi: "दोस्तों को रेफर करें और इनाम पाएं।", replyEn: "Invite friends and earn rewards." },
+      { name: "PAYOUT", keywords: ["withdraw","payout","cashout","withdraw money","transfer money","bank payout"], replyHi: "वॉलेट से बैंक में पैसे निकालें।", replyEn: "Withdraw money from wallet to bank." },
+      { name: "NAVIGATION", keywords: ["where","kaha","kidhar","section","location"], replyHi: "यह फीचर ऐप के संबंधित सेक्शन में मिलेगा।", replyEn: "This feature is inside the related app section." },
+      { name: "SUPPORT", keywords: ["help","support","complaint","issue","problem"], replyHi: "आप सपोर्ट टीम से संपर्क कर सकते हैं।", replyEn: "You can contact support team.", action: "CREATE_COMPLAINT" },
     ];
 
     // ================= DETECTION =================
@@ -2306,46 +2186,42 @@ app.post("/api/chat", (req, res) => {
 
     for (const intent of INTENTS) {
       for (const keyword of intent.keywords) {
-        // Exact phrase match first
-        if (msg.includes(keyword)) {
+        const normKeyword = keyword.toLowerCase().replace(/[^a-z0-9\s]/gi, "");
+
+        // Exact match with normalized words
+        if (normalizedWords.includes(normKeyword)) {
           detected = intent;
           bestScore = 1;
           break;
         }
-    
-        // fallback to fuzzy per word
-        const keywordWords = keyword.split(" ");
+
+        // Fuzzy match per word
+        const keywordWords = normKeyword.split(" ");
         let totalScore = 0;
-    
+
         for (const kw of keywordWords) {
           let wordBest = 0;
-    
           for (const userWord of normalizedWords) {
             const score = similarity(userWord, kw);
-    
             if (userWord.includes(kw) || kw.includes(userWord)) {
               wordBest = 1;
               break;
             }
-    
             if (score > wordBest) wordBest = score;
-    
-            if (kw.length <= 4 && userWord[0] === kw[0]) {
-              wordBest += 0.1;
-            }
+            if (kw.length <= 4 && userWord[0] === kw[0]) wordBest += 0.1;
           }
-    
           totalScore += wordBest;
         }
-    
+
         const finalScore = totalScore / keywordWords.length;
-    
-        if (finalScore > bestScore && finalScore >= 0.7) {
-          bestScore = finalScore;
+        const threshold = keywordWords.length === 1 ? 0.6 : 0.7;
+
+        if (finalScore > bestScore && finalScore >= threshold) {
           detected = intent;
+          bestScore = finalScore;
         }
       }
-      if (detected && bestScore === 1) break; // exact match found
+      if (detected && bestScore === 1) break;
     }
 
     // ================= RESPONSE =================
@@ -2355,6 +2231,10 @@ app.post("/api/chat", (req, res) => {
     if (detected) {
       reply = isHindi ? detected.replyHi : detected.replyEn;
       action = detected.action || null;
+    } else if (normalizedWords.length === 1 && normalizedWords[0].length <= 2) {
+      reply = isHindi
+        ? "कृपया सही शब्द लिखें 😊"
+        : "Please type a proper message 😊";
     } else {
       reply = isHindi
         ? "मुझे समझ नहीं आया। आप प्रोडक्ट, पेमेंट, ऑर्डर या कमाई के बारे में पूछ सकते हैं 😊"
@@ -2365,7 +2245,6 @@ app.post("/api/chat", (req, res) => {
 
   } catch (err) {
     console.error("CHAT ERROR:", err);
-
     const isHindi = req.body.message && /[ऀ-ॿ]/.test(req.body.message);
 
     res.status(500).json({
