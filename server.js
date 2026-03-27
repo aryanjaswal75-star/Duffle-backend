@@ -2100,8 +2100,7 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // Chat API
 // =======================
 app.post("/api/chat", (req, res) => {
-  const CHAT_TIMEOUT = 15 * 60 * 1000; // 15 minutes
-  const chatSessions = {}; // session storage inside API (resets on server restart)
+ // session storage inside API (resets on server restart)
 
   const raw = (req.body.message || "").trim();
   const msg = raw.toLowerCase();
