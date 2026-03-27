@@ -2144,14 +2144,22 @@ app.post("/api/chat", (req, res) => {
   };
 
   const findBestKeyword = (msg, keywords) => {
-    let best = { word: null, score: 0 };
-    for (const word of keywords) {
-      const score = similarity(msg, word);
-      if (score > best.score) best = { word, score };
-    }
-    return best.score > 0.6 ? best.word : null;
-  };
+  let best = { word: null, score: 0 };
 
+  for (const word of keywords) {
+    let score = similarity(msg, word);
+
+    // Boost short words if partially matched
+    if (word.length <= 5 && msg.includes(word.slice(0, 2))) {
+      score += 0.15; // small boost
+    }
+
+    if (score > best.score) best = { word, score };
+  }
+
+  // Lower threshold to 0.5 to catch typos
+  return best.score >= 0.5 ? best.word : null;
+};
   // ===== INTENTS =====
   const INTENTS = [
     { name:"GREETING", keywords:["hi","hello","hey","namaste","good morning","good night"], replyHi:"नमस्ते 👋 आपका स्वागत है हमारे ऐप में! मैं कैसे मदद कर सकता हूँ?", replyEn:"Hello 👋 Welcome to our app! How can I assist you today?" },
