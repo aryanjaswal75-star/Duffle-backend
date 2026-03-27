@@ -2105,6 +2105,16 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
 // =======================
 // Chat API
 // =======================
+// =======================
+// SMART CHAT API (ULTIMATE FULL)
+// =======================
+
+const CHAT_TIMEOUT = 5 * 60 * 1000;
+const chatSessions = {};
+
+// =======================
+// Chat API
+// =======================
 app.post("/api/chat", (req, res) => {
   try {
     const raw = (req.body.message || "").trim();
@@ -2137,11 +2147,9 @@ app.post("/api/chat", (req, res) => {
       .filter(Boolean);
 
     // ================= LANGUAGE =================
-    const isHindi =
-      /[ऀ-ॿ]/.test(raw) ||
-      /(kya|kaise|mera|nahi|order|refund|paisa)/i.test(raw);
+    const isHindi = /[ऀ-ॿ]/.test(raw);
 
-    // ================= FUZZY =================
+    // ================= LEVENSHTEIN =================
     const levenshtein = (a, b) => {
       const matrix = Array.from({ length: b.length + 1 }, () => []);
       for (let i = 0; i <= b.length; i++) matrix[i][0] = i;
@@ -2166,62 +2174,164 @@ app.post("/api/chat", (req, res) => {
       return (longer.length - levenshtein(a, b)) / longer.length;
     };
 
-    // ================= FULL INTENTS =================
+    // ================= INTENTS =================
     const INTENTS = [
 
-      { name:"GREETING", keywords:["hi","hello","hey","hii","helo","namaste"], replyHi:"नमस्ते 👋 आपका स्वागत है! मैं आपकी कैसे मदद कर सकता हूँ?", replyEn:"Hello 👋 Welcome! How can I assist you?" },
+      // GREETING
+      {
+        name: "GREETING",
+        keywords: ["hi","hello","hey","hii","helo","namaste"],
+        replyHi: "नमस्ते 👋 आपका स्वागत है! मैं आपकी कैसे मदद कर सकता हूँ?",
+        replyEn: "Hello 👋 Welcome! How can I assist you?"
+      },
 
-      { name:"SIGNUP", keywords:["signup","register","create account","new account","sign up"], replyHi:"अकाउंट बनाने के लिए Sign Up करें, ईमेल डालें और वेरिफाई करें।", replyEn:"To create account, click Sign Up, enter email and verify." },
+      // NAVIGATION
+      {
+        name: "NAVIGATION",
+        keywords: ["where","kaha","kidhar"],
+        replyHi: "आप क्या ढूंढ रहे हैं? (Order, Product, Sell)",
+        replyEn: "What are you looking for? (Order, Product, Sell)"
+      },
 
-      { name:"LOGIN", keywords:["login","sign in","logn","sigin"], replyHi:"लॉगिन करने के लिए अपना ईमेल और पासवर्ड डालें।", replyEn:"Enter your email & password to login." },
+      // ACCOUNT
+      {
+        name: "SIGNUP",
+        keywords: ["signup","register","create account"],
+        replyHi: "Sign Up करें और ईमेल वेरिफाई करें।",
+        replyEn: "Sign up and verify email."
+      },
+      {
+        name: "LOGIN",
+        keywords: ["login","sign in","logn"],
+        replyHi: "ईमेल और पासवर्ड डालें।",
+        replyEn: "Enter email & password."
+      },
 
-      { name:"FORGOT_PASSWORD", keywords:["forgot password","reset password","password bhul gaya"], replyHi:"पासवर्ड रीसेट करने के लिए Profile → Reset Password में जाएं।", replyEn:"Go to Profile → Reset Password." },
+      // BUY / SELL
+      {
+        name: "BUY_PRODUCT",
+        keywords: ["buy","bue","purchase","where buy"],
+        replyHi: "Product सेक्शन खोलें।",
+        replyEn: "Open Product section."
+      },
+      {
+        name: "RESELL",
+        keywords: ["sell","resell","list product","where sell"],
+        replyHi: "Sell सेक्शन में जाएं।",
+        replyEn: "Go to Sell section."
+      },
 
-      { name:"ACCOUNT_LOCKED", keywords:["account locked","locked account"], replyHi:"आपका अकाउंट लॉक हो गया है, कृपया सपोर्ट से संपर्क करें।", replyEn:"Your account is locked. Contact support." },
+      // BUSINESS (🔥 ADDED)
+      {
+        name: "BUSINESS",
+        keywords: ["earn","income","profit","business","paise kaise kamaye"],
+        replyHi: "कमाने के लिए: Buy → List → Sell करें और प्रॉफिट कमाएं।",
+        replyEn: "To earn: Buy → List → Sell and make profit."
+      },
 
-      { name:"BUY_PRODUCT", keywords:["buy","purchase","order","bue","ordar","buy product"], replyHi:"प्रोडक्ट खरीदने के लिए Product सेक्शन खोलें।", replyEn:"Go to Product section to buy items." },
+      // REFERRAL
+      {
+        name: "REFERRAL",
+        keywords: ["referral","invite","refer"],
+        replyHi: "दोस्तों को Invite करें और कमाएं।",
+        replyEn: "Invite friends and earn."
+      },
 
-      { name:"RESELL", keywords:["resell","sell","list","resale"], replyHi:"कमाने के लिए Buy → List → Sell करें।", replyEn:"Earn by Buy → List → Sell." },
+      // COMMISSION
+      {
+        name: "COMMISSION",
+        keywords: ["commission","earning percentage"],
+        replyHi: "कमीशन प्रोडक्ट पर निर्भर करता है।",
+        replyEn: "Commission depends on product."
+      },
 
-      { name:"PRICE", keywords:["price","cost","amount","kitna"], replyHi:"प्राइस देखने के लिए प्रोडक्ट खोलें।", replyEn:"Open product to see price." },
+      // WALLET / PAYOUT
+      {
+        name: "PAYOUT",
+        keywords: ["withdraw","payout","bank transfer"],
+        replyHi: "Wallet से बैंक में पैसे निकालें।",
+        replyEn: "Withdraw money to bank."
+      },
 
-      { name:"PRODUCT_DETAILS", keywords:["details","specs","info"], replyHi:"प्रोडक्ट पर क्लिक करें और पूरी जानकारी देखें।", replyEn:"Click product to view details." },
+      // TRANSACTIONS
+      {
+        name: "TRANSACTION",
+        keywords: ["transaction","history","payment history"],
+        replyHi: "Transactions सेक्शन में देखें।",
+        replyEn: "Check Transactions section."
+      },
 
-      { name:"ORDER_STATUS", keywords:["order status","track order","mera order","order kaha"], replyHi:"Orders सेक्शन में जाकर देखें।", replyEn:"Check Orders section." },
+      // ORDER
+      {
+        name: "ORDER_STATUS",
+        keywords: ["order","orders","track","where order"],
+        replyHi: "Orders सेक्शन में देखें।",
+        replyEn: "Go to Orders section."
+      },
 
-      { name:"DELIVERY", keywords:["delivery","late","delay","not received"], replyHi:"डिलीवरी में समय लग सकता है।", replyEn:"Delivery may take time." },
+      // DELIVERY
+      {
+        name: "DELIVERY",
+        keywords: ["delivery","delay"],
+        replyHi: "डिलीवरी में समय लग सकता है।",
+        replyEn: "Delivery may take time."
+      },
 
-      { name:"ORDER_CANCELED", keywords:["cancel order","order canceled"], replyHi:"रिफंड 7 दिन में मिलेगा।", replyEn:"Refund in 7 days." },
+      // REFUND
+      {
+        name: "REFUND",
+        keywords: ["refund","money back"],
+        replyHi: "रिफंड 7 दिनों में मिलेगा।",
+        replyEn: "Refund in 7 days."
+      },
 
-      { name:"WRONG_ITEM", keywords:["wrong item","incorrect product"], replyHi:"गलत आइटम मिला? सपोर्ट में शिकायत करें।", replyEn:"Got wrong item? Contact support." },
+      // PAYMENT
+      {
+        name: "PAYMENT",
+        keywords: ["payment failed","money deducted"],
+        replyHi: "पैसा 7 दिन में वापस आएगा।",
+        replyEn: "Money will return in 7 days."
+      },
 
-      { name:"PAYMENT_ISSUE", keywords:["payment failed","money deducted","transaction failed"], replyHi:"पैसा कट गया है तो 7 दिन में वापस आएगा।", replyEn:"Money will be refunded within 7 days." },
+      // EMI / PAY LATER
+      {
+        name: "EMI",
+        keywords: ["emi","installment"],
+        replyHi: "कुछ प्रोडक्ट्स पर EMI उपलब्ध है।",
+        replyEn: "EMI available on some products."
+      },
+      {
+        name: "PAY_LATER",
+        keywords: ["pay later"],
+        replyHi: "Pay Later से अभी खरीदें, बाद में भुगतान करें।",
+        replyEn: "Buy now, pay later."
+      },
 
-      { name:"REFUND", keywords:["refund","money back","return"], replyHi:"रिफंड 7 दिनों में प्रोसेस हो जाएगा।", replyEn:"Refund within 7 days." },
+      // PROFILE
+      {
+        name: "PROFILE",
+        keywords: ["profile","my profile"],
+        replyHi: "Profile सेक्शन में देखें।",
+        replyEn: "Check Profile section."
+      },
 
-      { name:"PAY_LATER", keywords:["pay later"], replyHi:"Pay Later से अभी खरीदें, बाद में भुगतान करें।", replyEn:"Buy now, pay later." },
+      // CONTENT
+      {
+        name: "UPLOAD",
+        keywords: ["upload","post content"],
+        replyHi: "Content सेक्शन में अपलोड करें।",
+        replyEn: "Upload from Content section.",
+        action: "UPLOAD_CONTENT"
+      },
 
-      { name:"EMI", keywords:["emi","installment"], replyHi:"कुछ प्रोडक्ट्स पर EMI उपलब्ध है।", replyEn:"EMI available on some products." },
-
-      { name:"TRANSACTION_HISTORY", keywords:["transaction","history"], replyHi:"Transactions सेक्शन में देखें।", replyEn:"Check Transactions section." },
-
-      { name:"UPLOAD_CONTENT", keywords:["upload","post content"], replyHi:"Content सेक्शन में जाकर अपलोड करें।", replyEn:"Upload from Content section.", action:"UPLOAD_CONTENT" },
-
-      { name:"DELETE_CONTENT", keywords:["delete content"], replyHi:"आप कंटेंट डिलीट कर सकते हैं।", replyEn:"You can delete content." },
-
-      { name:"UPDATE_PROFILE", keywords:["update profile","edit profile"], replyHi:"Profile सेक्शन में अपडेट करें।", replyEn:"Update in Profile section." },
-
-      { name:"VIEW_PROFILE", keywords:["my profile"], replyHi:"Profile सेक्शन में देखें।", replyEn:"View in Profile section." },
-
-      { name:"BUSINESS", keywords:["earn","profit","business"], replyHi:"Buy → List → Sell करके कमाएं।", replyEn:"Earn via Buy → List → Sell." },
-
-      { name:"REFERRAL", keywords:["referral","invite"], replyHi:"रेफरल शेयर करें और कमाएं।", replyEn:"Invite friends and earn." },
-
-      { name:"COMMISSION", keywords:["commission"], replyHi:"कमीशन प्रोडक्ट पर निर्भर करता है।", replyEn:"Commission depends on product." },
-
-      { name:"PAYOUT", keywords:["withdraw","payout"], replyHi:"Wallet से बैंक में निकालें।", replyEn:"Withdraw to bank." },
-
-      { name:"SUPPORT", keywords:["help","support","issue","problem"], replyHi:"Support सेक्शन में शिकायत करें।", replyEn:"Go to support section.", action:"CREATE_COMPLAINT" },
+      // SUPPORT
+      {
+        name: "SUPPORT",
+        keywords: ["help","support","problem"],
+        replyHi: "Support सेक्शन में जाएं।",
+        replyEn: "Go to Support section.",
+        action: "CREATE_COMPLAINT"
+      }
 
     ];
 
@@ -2231,7 +2341,6 @@ app.post("/api/chat", (req, res) => {
 
     for (const intent of INTENTS) {
       for (const keyword of intent.keywords) {
-
         const keywordWords = keyword.split(" ");
         let totalScore = 0;
 
@@ -2247,10 +2356,6 @@ app.post("/api/chat", (req, res) => {
             }
 
             if (score > wordBest) wordBest = score;
-
-            if (kw.length <= 4 && userWord[0] === kw[0]) {
-              wordBest += 0.1;
-            }
           }
 
           totalScore += wordBest;
@@ -2273,28 +2378,21 @@ app.post("/api/chat", (req, res) => {
       reply = isHindi ? detected.replyHi : detected.replyEn;
       action = detected.action || null;
     } else {
-      // SMART fallback (NO GENERIC)
-      if (msg.includes("buy") || msg.includes("product")) {
-        reply = isHindi ? "Product सेक्शन खोलें।" : "Go to Product section.";
-      } else if (msg.includes("order")) {
-        reply = isHindi ? "Orders सेक्शन देखें।" : "Check Orders section.";
-      } else if (msg.includes("refund") || msg.includes("money")) {
-        reply = isHindi ? "रिफंड 7 दिन में मिलेगा।" : "Refund in 7 days.";
-      } else {
-        reply = isHindi
-          ? "कृपया अपना सवाल स्पष्ट लिखें।"
-          : "Please ask clearly so I can help.";
-      }
+      reply = isHindi
+        ? "कृपया स्पष्ट सवाल पूछें (Order, Buy, Sell, Earn)।"
+        : "Please ask clearly (Order, Buy, Sell, Earn).";
     }
 
     res.json({ reply, action });
 
   } catch (err) {
+    console.error("CHAT ERROR:", err);
+
     const isHindi = req.body.message && /[ऀ-ॿ]/.test(req.body.message);
 
     res.status(500).json({
       reply: isHindi
-        ? "कुछ समस्या हो गई है, कृपया फिर से कोशिश करें।"
+        ? "कुछ समस्या हो गई है, फिर से कोशिश करें।"
         : "Something went wrong, try again.",
       action: null,
     });
