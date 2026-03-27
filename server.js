@@ -2104,10 +2104,7 @@ app.post("/api/chat", (req, res) => {
   try {
     const raw = (req.body.message || "").trim();
     if (!raw) {
-      return res.json({
-        reply: "Please enter a message 😊",
-        action: null,
-      });
+      return res.json({ reply: "Please enter a message 😊", action: null });
     }
 
     const msg = raw.toLowerCase();
@@ -2132,9 +2129,7 @@ app.post("/api/chat", (req, res) => {
       .filter(Boolean);
 
     // ================= LANGUAGE =================
-    const isHindi =
-      /[अ-ह]/.test(raw) ||
-      /(nahi|kya|kaise|kab|mera|order|refund|payment|paisa)/i.test(raw);
+    const isHindi = /[अ-ह]/.test(raw); // Only detect actual Hindi letters
 
     // ================= LEVENSHTEIN / FUZZY =================
     const levenshtein = (a, b) => {
@@ -2180,62 +2175,65 @@ app.post("/api/chat", (req, res) => {
       { name: "SUPPORT", keywords: ["help","support","complaint","issue","problem"], replyHi: "आप सपोर्ट टीम से संपर्क कर सकते हैं।", replyEn: "You can contact support team.", action: "CREATE_COMPLAINT" },
     ];
 
-    // ================= DETECTION =================
-   const detectIntent = (normalizedWords) => {
-  let detected = null;
-  let bestScore = 0;
+    // ================= INTENT DETECTION =================
+    const detectIntent = (words) => {
+      let detected = null;
+      let bestScore = 0;
 
-  for (const intent of INTENTS) {
-    for (const keyword of intent.keywords) {
-      const normKeyword = keyword.toLowerCase().replace(/[^a-z0-9\s]/gi, "");
-      const keywordWords = normKeyword.split(" ");
-
-      let totalScore = 0;
-
-      for (const kw of keywordWords) {
-        let wordBest = 0;
-
-        for (const userWord of normalizedWords) {
-          let score = 0;
-
-          // Exact or partial matches
-          if (
-            userWord === kw ||
-            userWord.startsWith(kw) ||
-            kw.startsWith(userWord) ||
-            userWord.includes(kw) ||
-            kw.includes(userWord)
-          ) {
-            score = 1;
-          } else {
-            score = similarity(userWord, kw); // fuzzy
+      for (const intent of INTENTS) {
+        for (const keyword of intent.keywords) {
+          const normKeyword = keyword.toLowerCase().replace(/[^a-z0-9\s]/gi, "");
+          if (words.includes(normKeyword)) { // Exact match
+            detected = intent;
+            bestScore = 1;
+            break;
           }
 
-          // Slight boost for short words
-          if (kw.length <= 4 && userWord[0] === kw[0]) score += 0.1;
+          const keywordWords = normKeyword.split(" ");
+          let totalScore = 0;
 
-          if (score > wordBest) wordBest = score;
+          for (const kw of keywordWords) {
+            let wordBest = 0;
+
+            for (const userWord of words) {
+              let score = 0;
+
+              if (
+                userWord === kw ||
+                userWord.startsWith(kw) ||
+                kw.startsWith(userWord) ||
+                userWord.includes(kw) ||
+                kw.includes(userWord)
+              ) {
+                score = 1;
+              } else {
+                score = similarity(userWord, kw); // fuzzy
+              }
+
+              if (kw.length <= 4 && userWord[0] === kw[0]) score += 0.1;
+              if (score > wordBest) wordBest = score;
+            }
+
+            totalScore += wordBest;
+          }
+
+          const finalScore = totalScore / keywordWords.length;
+          const threshold = keywordWords.length === 1 ? 0.4 : 0.7;
+
+          if (finalScore > bestScore && finalScore >= threshold) {
+            detected = intent;
+            bestScore = finalScore;
+          }
         }
 
-        totalScore += wordBest;
+        if (detected && bestScore === 1) break;
       }
 
-      const finalScore = totalScore / keywordWords.length;
-      const threshold = keywordWords.length === 1 ? 0.5 : 0.7;
+      return detected;
+    };
 
-      if (finalScore > bestScore && finalScore >= threshold) {
-        detected = intent;
-        bestScore = finalScore;
-      }
-    }
+    const detected = detectIntent(normalizedWords);
 
-    if (detected && bestScore === 1) break; // exact match shortcut
-  }
-
-  return detected;
-};
-// ================= DETECTION =================
-const detected = detectIntent(normalizedWords);
     // ================= RESPONSE =================
     let reply = "";
     let action = null;
