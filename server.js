@@ -2116,7 +2116,7 @@ app.post("/api/chat", (req, res) => {
   session.history.push(raw);
   if (session.history.length > 5) session.history.shift();
 
-  const isHindi = /[अ-ह]/.test(raw);
+  
     // ✅ FIXED (IMPORTANT)
     const normalizedWords = msg
       .replace(/[^a-z0-9\s]/gi, "")
