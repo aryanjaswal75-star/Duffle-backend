@@ -3143,6 +3143,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
       .map((p) => {
         if (p.digital_product_id) {
           return {
+            id: p.id, 
             type: "digital",
             product_id: p.digital_product_id.id,
             name: p.digital_product_id.name,
@@ -3157,6 +3158,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
           };
         } else if (p.physical_product_id) {
           return {
+            id: p.id, 
             type: "physical",
             product_id: p.physical_product_id.id,
             name: p.physical_product_id.name,
