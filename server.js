@@ -1729,11 +1729,14 @@ app.get("/products", async (req, res) => {
   res.json({ success: true, products: data });
 });
 // GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
+
 app.get("/product/:product_id", async (req, res) => {
   try {
     const { product_id } = req.params;
 
-    // Validate UUID format
+    // -----------------------
+    // 1️⃣ Validate UUID format
+    // -----------------------
     if (!/^[0-9a-fA-F-]{36}$/.test(product_id)) {
       return res.status(400).json({ success: false, error: "Invalid product id" });
     }
@@ -1741,12 +1744,12 @@ app.get("/product/:product_id", async (req, res) => {
     let product = null;
     let productType = null;
 
-    // =======================
-    // 1️⃣ Try fetching digital product
-    // =======================
+    // -----------------------
+    // 2️⃣ Try fetching digital product
+    // -----------------------
     const { data: digitalProduct, error: digitalErr } = await supabase
       .from("products")
-      .select(`id,name,description,image_url,all_images,price,stock,max_resell_price`)
+      .select("id,name,description,image_url,all_images,price,stock,max_resell_price")
       .eq("id", product_id)
       .eq("is_active", true)
       .maybeSingle();
@@ -1757,12 +1760,12 @@ app.get("/product/:product_id", async (req, res) => {
       product = digitalProduct;
       productType = "digital";
     } else {
-      // =======================
-      // 2️⃣ Try fetching physical product
-      // =======================
+      // -----------------------
+      // 3️⃣ Try fetching physical product
+      // -----------------------
       const { data: physicalProduct, error: physicalErr } = await supabase
         .from("physical_products")
-        .select(`id,name,description,image_url,all_images,price,stock,max_resell_price,returnable`)
+        .select("id,name,description,image_url,all_images,price,stock,max_resell_price,returnable")
         .eq("id", product_id)
         .eq("is_active", true)
         .maybeSingle();
@@ -1779,14 +1782,14 @@ app.get("/product/:product_id", async (req, res) => {
       return res.status(404).json({ success: false, error: "Product not found" });
     }
 
-    // =======================
-    // Merge main + JSONB images
-    // =======================
-    const allImages = [product.image_url, ...(product.all_images || [])].filter(Boolean);
+    // -----------------------
+    // 4️⃣ Merge images (main + JSONB)
+    // -----------------------
+    const allImages = [product.image_url].concat(product.all_images || []).filter(Boolean);
 
-    // =======================
-    // 3️⃣ Fetch seller listing if any
-    // =======================
+    // -----------------------
+    // 5️⃣ Fetch seller listing if available
+    // -----------------------
     const { data: sellerListing, error: sellerErr } = await supabase
       .from("user_sell_products")
       .select(`
@@ -1806,44 +1809,47 @@ app.get("/product/:product_id", async (req, res) => {
 
     if (sellerErr) throw sellerErr;
 
-    // =======================
-    // 4️⃣ Build response
-    // =======================
+    // -----------------------
+    // 6️⃣ Build normalized product response
+    // -----------------------
     const baseProduct = {
       id: product.id,
+      symbol: product.id,                 // ✅ For cart/buy flow
       name: product.name,
       description: product.description,
       images: allImages,
       quantity: product.stock,
       returnable: productType === "physical" ? product.returnable : false,
       mrp: product.max_resell_price || product.price,
-      type: productType // ✅ IMPORTANT
+      type: productType
     };
 
     if (sellerListing) {
       baseProduct.seller = {
-        name: sellerListing.users?.name || "Unknown",
-        profile_image: sellerListing.users?.profile_image_url || null,
-        price: sellerListing.sell_price,
-        quantity_left: sellerListing.quantity,
-        max_resell_price: Number(sellerListing.sell_price) * 1.5
+        name: (sellerListing.users && sellerListing.users.name) || "Unknown",
+        profile_image: (sellerListing.users && sellerListing.users.profile_image_url) || null,
+        price: Number(sellerListing.sell_price),
+        quantity_left: sellerListing.quantity != null ? sellerListing.quantity : product.stock,
+        max_resell_price: Number(sellerListing.sell_price) * 1.5,
+        symbol: product.id
       };
     } else {
       baseProduct.platform = {
-        price: product.price,
+        price: Number(product.price),
         quantity: product.stock,
-        max_resell_price: product.max_resell_price
+        max_resell_price: product.max_resell_price != null ? product.max_resell_price : product.price,
+        symbol: product.id
       };
     }
 
-    // =======================
-    // 5️⃣ Send response
-    // =======================
+    // -----------------------
+    // 7️⃣ Send response
+    // -----------------------
     res.json({ success: true, product: baseProduct });
 
   } catch (err) {
     console.error("❌ get single product error:", err);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: err.message || "Server error" });
   }
 });
 // ---------------------------
