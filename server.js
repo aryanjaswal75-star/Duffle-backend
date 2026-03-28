@@ -1814,7 +1814,7 @@ app.get("/product/:product_id", async (req, res) => {
     // -----------------------
     const baseProduct = {
       id: product.id,
-      symbol: product.id,                 // ✅ For cart/buy flow
+      symbol: product.symbol,                 // ✅ For cart/buy flow
       name: product.name,
       description: product.description,
       images: allImages,
@@ -1831,7 +1831,7 @@ app.get("/product/:product_id", async (req, res) => {
         price: Number(sellerListing.sell_price),
         quantity_left: sellerListing.quantity != null ? sellerListing.quantity : product.stock,
         max_resell_price: Number(sellerListing.sell_price) * 1.5,
-        symbol: product.id
+        symbol: product.symbol
       };
     } else {
       baseProduct.platform = {
