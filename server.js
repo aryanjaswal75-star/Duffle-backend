@@ -1729,28 +1729,34 @@ app.get("/products", async (req, res) => {
   res.json({ success: true, products: data });
 });
 // GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
+// pages/api/product/[product_id].ts (Next.js API Route)
+import type { NextApiRequest, NextApiResponse } from "next";
+import { supabase } from "@/lib/supabase";
 
-app.get("/product/:product_id", async (req, res) => {
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
-    const { product_id } = req.params;
-
-    // -----------------------
-    // 1️⃣ Validate UUID format
-    // -----------------------
-    if (!/^[0-9a-fA-F-]{36}$/.test(product_id)) {
-      return res.status(400).json({ success: false, error: "Invalid product id" });
+    const { product_id } = req.query;
+    if (!product_id || typeof product_id !== "string") {
+      return res.status(400).json({ success: false, error: "Product ID required" });
     }
 
-    let product = null;
-    let productType = null;
+    const identifier = product_id.trim();
+
+    // -----------------------
+    // 1️⃣ Determine if UUID or Symbol
+    // -----------------------
+    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier);
+
+    let product: any = null;
+    let productType: "digital" | "physical" | null = null;
 
     // -----------------------
     // 2️⃣ Try fetching digital product
     // -----------------------
     const { data: digitalProduct, error: digitalErr } = await supabase
       .from("products")
-      .select("id,name,description,image_url,all_images,price,stock,max_resell_price")
-      .eq("id", product_id)
+      .select("id,symbol,name,description,image_url,all_images,price,stock,max_resell_price")
+      .eq(isUUID ? "id" : "symbol", identifier)
       .eq("is_active", true)
       .maybeSingle();
 
@@ -1765,8 +1771,8 @@ app.get("/product/:product_id", async (req, res) => {
       // -----------------------
       const { data: physicalProduct, error: physicalErr } = await supabase
         .from("physical_products")
-        .select("id,name,description,image_url,all_images,price,stock,max_resell_price,returnable")
-        .eq("id", product_id)
+        .select("id,symbol,name,description,image_url,all_images,price,stock,max_resell_price,returnable")
+        .eq(isUUID ? "id" : "symbol", identifier)
         .eq("is_active", true)
         .maybeSingle();
 
@@ -1788,7 +1794,7 @@ app.get("/product/:product_id", async (req, res) => {
     const allImages = [product.image_url].concat(product.all_images || []).filter(Boolean);
 
     // -----------------------
-    // 5️⃣ Fetch seller listing if available
+    // 5️⃣ Fetch seller listing if exists
     // -----------------------
     const { data: sellerListing, error: sellerErr } = await supabase
       .from("user_sell_products")
@@ -1801,7 +1807,7 @@ app.get("/product/:product_id", async (req, res) => {
           profile_image_url
         )
       `)
-      .eq(productType === "digital" ? "digital_product_id" : "physical_product_id", product_id)
+      .eq(productType === "digital" ? "digital_product_id" : "physical_product_id", product.id)
       .eq("product_type", productType)
       .eq("status", "listed")
       .limit(1)
@@ -1810,48 +1816,48 @@ app.get("/product/:product_id", async (req, res) => {
     if (sellerErr) throw sellerErr;
 
     // -----------------------
-    // 6️⃣ Build normalized product response
+    // 6️⃣ Build normalized response
     // -----------------------
-    const baseProduct = {
+    const baseProduct: any = {
       id: product.id,
-      symbol: product.symbol,                 // ✅ For cart/buy flow
+      symbol: product.symbol,
       name: product.name,
       description: product.description,
       images: allImages,
       quantity: product.stock,
       returnable: productType === "physical" ? product.returnable : false,
       mrp: product.max_resell_price || product.price,
-      type: productType
+      type: productType,
     };
 
     if (sellerListing) {
       baseProduct.seller = {
-        name: (sellerListing.users && sellerListing.users.name) || "Unknown",
-        profile_image: (sellerListing.users && sellerListing.users.profile_image_url) || null,
+        name: sellerListing.users?.name || "Unknown",
+        profile_image: sellerListing.users?.profile_image_url || null,
         price: Number(sellerListing.sell_price),
         quantity_left: sellerListing.quantity != null ? sellerListing.quantity : product.stock,
         max_resell_price: Number(sellerListing.sell_price) * 1.5,
-        symbol: product.symbol
+        symbol: product.symbol,
       };
     } else {
       baseProduct.platform = {
         price: Number(product.price),
         quantity: product.stock,
         max_resell_price: product.max_resell_price != null ? product.max_resell_price : product.price,
-        symbol: product.id
+        symbol: product.symbol,
       };
     }
 
     // -----------------------
     // 7️⃣ Send response
     // -----------------------
-    res.json({ success: true, product: baseProduct });
+    res.status(200).json({ success: true, product: baseProduct });
 
-  } catch (err) {
+  } catch (err: any) {
     console.error("❌ get single product error:", err);
     res.status(500).json({ success: false, error: err.message || "Server error" });
   }
-});
+}
 // ---------------------------
 // GET MY ROLE
 // ---------------------------
