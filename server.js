@@ -3108,7 +3108,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
 
-    // Fetch user's paid purchases
+    // Fetch user's purchases
     const { data, error } = await supabase
       .from("purchases")
       .select(`
@@ -3119,57 +3119,66 @@ app.get("/purchases", requireAuth, async (req, res) => {
         status,
         created_at,
         digital_product_id (
+          id,
           name,
           image_url,
+          symbol,
           max_resell_price
         ),
         physical_product_id (
+          id,
           name,
           image_url,
+          symbol,
           max_resell_price,
           returnable
         )
       `)
       .eq("user_id", user_id)
-      .eq("status", "purchased")
       .order("created_at", { ascending: false });
 
     if (error) throw error;
 
-    // Format response: only user-facing fields, hide IDs
-    const purchases = data.map(p => {
-      if (p.digital_product_id) {
-        return {
-          type: "digital",
-          name: p.digital_product_id.name,
-          image: p.digital_product_id.image_url,
-          max_resell_price: p.digital_product_id.max_resell_price,
-          quantity: p.quantity,
-          price: p.price,
-          total_amount: p.total_amount,
-          status: p.status,
-          created_at: p.created_at
-        };
-      } else if (p.physical_product_id) {
-        return {
-          type: "physical",
-          name: p.physical_product_id.name,
-          image: p.physical_product_id.image_url,
-          max_resell_price: p.physical_product_id.max_resell_price,
-          returnable: p.physical_product_id.returnable,
-          quantity: p.quantity,
-          price: p.price,
-          total_amount: p.total_amount,
-          status: p.status,
-          created_at: p.created_at
-        };
-      }
-    });
+    const purchases = data
+      .map((p) => {
+        if (p.digital_product_id) {
+          return {
+            type: "digital",
+            product_id: p.digital_product_id.id,
+            name: p.digital_product_id.name,
+            image: p.digital_product_id.image_url,
+            symbol: p.digital_product_id.symbol, // ✅ include symbol
+            max_resell_price: p.digital_product_id.max_resell_price,
+            quantity: p.quantity,
+            price: p.price,
+            total_amount: p.total_amount,
+            status: p.status,
+            created_at: p.created_at,
+          };
+        } else if (p.physical_product_id) {
+          return {
+            type: "physical",
+            product_id: p.physical_product_id.id,
+            name: p.physical_product_id.name,
+            image: p.physical_product_id.image_url,
+            symbol: p.physical_product_id.symbol, // ✅ include symbol
+            max_resell_price: p.physical_product_id.max_resell_price,
+            returnable: p.physical_product_id.returnable,
+            quantity: p.quantity,
+            price: p.price,
+            total_amount: p.total_amount,
+            status: p.status,
+            created_at: p.created_at,
+          };
+        }
+        return null;
+      })
+      .filter(Boolean);
 
-    res.json({ success: true, total: purchases.length, purchases });
+    return res.json({ purchases });
   } catch (err) {
-    console.error("❌ /purchases error:", err);
-    res.status(400).json({ success: false, error: err.message });
+    console.error(err);
+    return res.status(500).json({ error: "Failed to fetch purchases" });
   }
 });
 
