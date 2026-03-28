@@ -1729,26 +1729,23 @@ app.get("/products", async (req, res) => {
   res.json({ success: true, products: data });
 });
 // GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
-// pages/api/product/[product_id].ts (Next.js API Route)
-import type { NextApiRequest, NextApiResponse } from "next";
-import { supabase } from "@/lib/supabase";
-
-export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+// GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
+app.get("/product/:identifier", async (req, res) => {
   try {
-    const { product_id } = req.query;
-    if (!product_id || typeof product_id !== "string") {
-      return res.status(400).json({ success: false, error: "Product ID required" });
+    const { identifier } = req.params;
+    const id = identifier.trim();
+
+    if (!id) {
+      return res.status(400).json({ success: false, error: "Product identifier required" });
     }
 
-    const identifier = product_id.trim();
-
     // -----------------------
-    // 1️⃣ Determine if UUID or Symbol
+    // 1️⃣ Detect if UUID or symbol
     // -----------------------
-    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier);
+    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
-    let product: any = null;
-    let productType: "digital" | "physical" | null = null;
+    let product = null;
+    let productType = null;
 
     // -----------------------
     // 2️⃣ Try fetching digital product
@@ -1756,7 +1753,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const { data: digitalProduct, error: digitalErr } = await supabase
       .from("products")
       .select("id,symbol,name,description,image_url,all_images,price,stock,max_resell_price")
-      .eq(isUUID ? "id" : "symbol", identifier)
+      .eq(isUUID ? "id" : "symbol", id)
       .eq("is_active", true)
       .maybeSingle();
 
@@ -1772,7 +1769,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const { data: physicalProduct, error: physicalErr } = await supabase
         .from("physical_products")
         .select("id,symbol,name,description,image_url,all_images,price,stock,max_resell_price,returnable")
-        .eq(isUUID ? "id" : "symbol", identifier)
+        .eq(isUUID ? "id" : "symbol", id)
         .eq("is_active", true)
         .maybeSingle();
 
@@ -1789,7 +1786,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
 
     // -----------------------
-    // 4️⃣ Merge images (main + JSONB)
+    // 4️⃣ Merge images
     // -----------------------
     const allImages = [product.image_url].concat(product.all_images || []).filter(Boolean);
 
@@ -1818,16 +1815,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // -----------------------
     // 6️⃣ Build normalized response
     // -----------------------
-    const baseProduct: any = {
+    const baseProduct = {
       id: product.id,
-      symbol: product.symbol,
+      symbol: product.symbol || product.id,
       name: product.name,
       description: product.description,
       images: allImages,
       quantity: product.stock,
       returnable: productType === "physical" ? product.returnable : false,
       mrp: product.max_resell_price || product.price,
-      type: productType,
+      type: productType
     };
 
     if (sellerListing) {
@@ -1837,27 +1834,27 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         price: Number(sellerListing.sell_price),
         quantity_left: sellerListing.quantity != null ? sellerListing.quantity : product.stock,
         max_resell_price: Number(sellerListing.sell_price) * 1.5,
-        symbol: product.symbol,
+        symbol: product.symbol || product.id
       };
     } else {
       baseProduct.platform = {
         price: Number(product.price),
         quantity: product.stock,
         max_resell_price: product.max_resell_price != null ? product.max_resell_price : product.price,
-        symbol: product.symbol,
+        symbol: product.symbol || product.id
       };
     }
 
     // -----------------------
     // 7️⃣ Send response
     // -----------------------
-    res.status(200).json({ success: true, product: baseProduct });
+    res.json({ success: true, product: baseProduct });
 
-  } catch (err: any) {
+  } catch (err) {
     console.error("❌ get single product error:", err);
     res.status(500).json({ success: false, error: err.message || "Server error" });
   }
-}
+});
 // ---------------------------
 // GET MY ROLE
 // ---------------------------
