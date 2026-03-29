@@ -3008,9 +3008,9 @@ app.get('/api/products/physical', async (req, res) => {
 });
 
 // GET /api/resell/all
+// GET /api/resell/all
 app.get('/api/resell/all', async (req, res) => {
   try {
-    // Fetch active user-sell digital products
     const { data: digitalData, error: digitalError } = await supabase
       .from('user_sell_products')
       .select(`
@@ -3020,6 +3020,7 @@ app.get('/api/resell/all', async (req, res) => {
         sell_price,
         created_at,
         digital_product_id (
+          symbol,
           name,
           image_url,
           stock,
@@ -3027,12 +3028,10 @@ app.get('/api/resell/all', async (req, res) => {
         )
       `)
       .eq('status', 'listed')
-      .eq('product_type', 'digital')
-      .order('created_at', { ascending: false });
+      .eq('product_type', 'digital');
 
     if (digitalError) throw digitalError;
 
-    // Fetch active user-sell physical products
     const { data: physicalData, error: physicalError } = await supabase
       .from('user_sell_products')
       .select(`
@@ -3042,6 +3041,7 @@ app.get('/api/resell/all', async (req, res) => {
         sell_price,
         created_at,
         physical_product_id (
+          symbol,
           name,
           image_url,
           stock,
@@ -3050,16 +3050,15 @@ app.get('/api/resell/all', async (req, res) => {
         )
       `)
       .eq('status', 'listed')
-      .eq('product_type', 'physical')
-      .order('created_at', { ascending: false });
+      .eq('product_type', 'physical');
 
     if (physicalError) throw physicalError;
 
-    // Combine and format without exposing internal IDs
     const products = [
       ...digitalData.map(item => ({
-        sell_id: item.id,               // only frontend reference
+        sell_id: item.id,
         type: 'digital',
+        symbol: item.digital_product_id.symbol,
         name: item.digital_product_id.name,
         image: item.digital_product_id.image_url,
         stock: item.digital_product_id.stock,
@@ -3068,9 +3067,11 @@ app.get('/api/resell/all', async (req, res) => {
         sell_price: item.sell_price,
         created_at: item.created_at
       })),
+
       ...physicalData.map(item => ({
         sell_id: item.id,
         type: 'physical',
+        symbol: item.physical_product_id.symbol,
         name: item.physical_product_id.name,
         image: item.physical_product_id.image_url,
         stock: item.physical_product_id.stock,
@@ -3082,7 +3083,6 @@ app.get('/api/resell/all', async (req, res) => {
       }))
     ];
 
-    // Sort by newest first
     products.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
     res.json({
