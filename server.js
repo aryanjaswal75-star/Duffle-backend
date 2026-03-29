@@ -3070,7 +3070,6 @@ app.get('/api/resell/all', async (req, res) => {
           name: p.name || "Unknown",
           image: p.image_url || null,
           stock: p.stock || 0,
-          max_resell_price: p.max_resell_price || null,
           quantity: item.quantity,
           price: item.sell_price,
           created_at: item.created_at
@@ -3087,7 +3086,6 @@ app.get('/api/resell/all', async (req, res) => {
           name: p.name || "Unknown",
           image: p.image_url || null,
           stock: p.stock || 0,
-          max_resell_price: p.max_resell_price || null,
           returnable: p.returnable || false,
           quantity: item.quantity,
           price: item.sell_price,
