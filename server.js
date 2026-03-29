@@ -4065,22 +4065,30 @@ app.patch(
 // CANCEL RESALE LISTING
 app.post("/resell/cancel", requireAuth, async (req, res) => {
   try {
-    const user_id = req.user.id; // ✅ get user ID from token
-    const { sell_id } = req.body;
+    const user_id = req.user.id;
+    const { product_id, product_type, quantity } = req.body;
 
-    
-    if (!sell_id) throw new Error("sell_id is required");
+    if (!product_id || !product_type || !quantity) {
+      throw new Error("product_id, product_type, and quantity are required");
+    }
 
-    const { error } = await supabase.rpc("cancel_resell_listing", {
+    const { data, error } = await supabase.rpc("cancel_resell_by_product", {
       p_user_id: user_id,
-      p_sell_id: sell_id
+      p_product_type: product_type,
+      p_product_id: product_id,
+      p_quantity: quantity
     });
 
     if (error) throw error;
 
-    res.json({ success: true, message: "Sell listing cancelled" });
+    res.json({
+      success: true,
+      message: "Sell listing cancelled",
+      listing: data
+    });
+
   } catch (err) {
-    console.error("❌ /resell/cancel error:", err);
+    console.error("❌ cancel error:", err);
     res.status(400).json({ success: false, error: err.message });
   }
 });
