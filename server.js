@@ -3213,7 +3213,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     let totalAmount = 0;
-    const razorpayNotes: any[] = [];
+    const razorpayNotes = [];
 
     // Loop through each item
     for (const item of items) {
