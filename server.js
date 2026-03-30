@@ -3204,13 +3204,10 @@ app.get("/purchases", requireAuth, async (req, res) => {
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
    const supabaseUser = getUserClient(req.headers.authorization);
-  const {
-    symbol,
-    product_type,
-    quantity,
-    sell_id = null,
-    buyer_address = null,
-  } = req.body || {};
+  const { items } = req.body || {}; // items = [{ symbol, product_type, quantity, sell_id?, buyer_address? }]
+if (!items || !Array.isArray(items) || items.length === 0) {
+  return res.status(400).json({ success: false, message: "No items to buy." });
+}
 
   try {
     // ----------------------------
