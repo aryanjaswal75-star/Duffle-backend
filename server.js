@@ -758,16 +758,16 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
           // 🛒 NORMAL PURCHASE
           else {
+            for (let i = 0; i < locked.product_ids.length; i++) {
             const { error } = await supabaseAdmin.rpc("finalize_purchase", {
               p_buyer_id: locked.user_id,
-              p_product_type: locked.product_type,
-              p_product_id: locked.product_id,
-              p_quantity: locked.quantity,
-              p_sell_id: locked.sell_id,
-              p_buyer_address: locked.buyer_address,
+              p_product_type: locked.product_types[i],
+              p_product_id: locked.product_ids[i],
+              p_quantity: locked.quantities[i],
+              p_sell_id: locked.sell_ids?.[i] || null,
+              p_buyer_address: locked.buyer_addresses?.[i] || null,
             });
-
-            if (error) throw error;
+            if (error) console.error("RPC failed for item", i, error);
           }
 
           // ✅ Transactions entry
