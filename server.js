@@ -3211,7 +3211,7 @@ app.post("/buy", requireAuth, async (req, res) => {
 
   try {
     let totalAmount = 0;
-    const paymentRecords: any[] = [];
+    const paymentRecords = [];
 
     for (const item of items) {
       const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = item;
