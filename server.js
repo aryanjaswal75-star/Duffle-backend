@@ -651,7 +651,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
   try {
     const signature = req.headers["x-razorpay-signature"];
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
-
     if (!signature || !secret) return res.status(400).json({ success: false });
 
     const body = req.body.toString("utf8");
@@ -675,7 +674,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       const orderId = entity.order_id;
       const status = entity.status;
 
-      // Fetch or insert payment
+      // Fetch payment record
       let { data: payment } = await supabaseAdmin
         .from("razorpay_payments")
         .select("*")
@@ -690,12 +689,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             razorpay_order_id: orderId,
             razorpay_payment_id: paymentId,
             user_id: notes.user_id || null,
-            product_ids: notes.product_ids || null,
-            product_types: notes.product_types || null,
-            quantities: notes.quantities || null,
-            sell_ids: notes.sell_ids || null,
-            buyer_addresses: notes.buyer_addresses || null,
-            product_symbol: notes.symbol || null,
+            items: notes.items || "[]",
             amount: entity.amount / 100,
             status: "created",
           })
@@ -738,38 +732,35 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
               if (error) throw error;
             }
           } 
-          // Normal / Multi-buy
+          // Multi-buy / normal products
           else {
-            const productIds = Array.isArray(locked.product_ids) ? locked.product_ids : [locked.product_id];
-            const productTypes = Array.isArray(locked.product_types) ? locked.product_types : [locked.product_type];
-            const quantities = Array.isArray(locked.quantities) ? locked.quantities : [locked.quantity];
-            const sellIds = Array.isArray(locked.sell_ids) ? locked.sell_ids : [locked.sell_id];
-            const buyerAddresses = Array.isArray(locked.buyer_addresses) ? locked.buyer_addresses : [locked.buyer_address];
+            const items = locked.items ? JSON.parse(locked.items) : [];
 
-            console.log("🧾 MULTI-BUY ITEMS", { productIds, productTypes, quantities });
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
 
-            for (let i = 0; i < productIds.length; i++) {
-              const inputData = {
-                p_buyer_id: locked.user_id,
-                p_product_type: productTypes[i],
-                p_product_id: productIds[i],
-                p_quantity: Number(quantities[i]),
-                p_sell_id: sellIds[i] || null,
-                p_buyer_address: buyerAddresses[i] || null,
-              };
+              const productTable = item.product_type === "digital" ? "products" : "physical_products";
+              const { data: product } = await supabaseAdmin
+                .from(productTable)
+                .select("id")
+                .eq("symbol", item.symbol)
+                .maybeSingle();
 
-              console.log("🔹 FINALIZE PURCHASE ITEM", i, inputData);
-
-              if (!productIds[i] || !productTypes[i] || !quantities[i]) {
-                console.error("❌ INVALID ITEM DATA", i, inputData);
+              if (!product) {
+                console.error("❌ Product not found for symbol:", item.symbol);
                 continue;
               }
 
-              const { error } = await supabaseAdmin.rpc("finalize_purchase", inputData);
-              if (error) {
-                console.error("❌ RPC FAILED ITEM", i, error);
-                throw error;
-              }
+              const inputData = {
+                p_buyer_id: locked.user_id,
+                p_product_type: item.product_type,
+                p_product_id: product.id,
+                p_quantity: Number(item.quantity),
+                p_sell_id: item.sell_id || null,
+                p_buyer_address: item.buyer_address || null,
+              };
+
+              await supabaseAdmin.rpc("finalize_purchase", inputData);
             }
           }
 
@@ -786,7 +777,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             user_id: locked.user_id,
             type: "buy",
             amount: locked.amount,
-            meta: { order_id: orderId, payment_id: paymentId, product: locked.product_symbol },
+            meta: { order_id: orderId, payment_id: paymentId, items: locked.items },
           });
 
           // Mark paid
