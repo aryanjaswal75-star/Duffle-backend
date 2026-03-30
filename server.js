@@ -3695,6 +3695,7 @@ app.get("/resell/my", requireAuth, async (req, res) => {
         max_resell_price: item.digital_product_id.max_resell_price,
         quantity: item.quantity,
         sell_price: item.sell_price,
+        status: "active",
         created_at: item.created_at
       })),
       ...physicalData.map(item => ({
@@ -3708,6 +3709,7 @@ app.get("/resell/my", requireAuth, async (req, res) => {
         seller_pickup_address: item.seller_pickup_address,
         quantity: item.quantity,
         sell_price: item.sell_price,
+        status: "active",
         created_at: item.created_at
       }))
     ];
