@@ -740,38 +740,58 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         if (status === "captured") {
           // ⭐ PREMIUM PLAN
           if (locked.product_symbol?.startsWith("premium_")) {
-              const planAmount = parseInt(locked.product_symbol.split("_")[1]); // 99, 299, 999
-              let days = 0;
-              if (planAmount === 99) days = 30;
-              else if (planAmount === 299) days = 90;
-              else if (planAmount === 999) days = 365;
-              else days = 0;
-          
-              if (days > 0) {
-                  const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
-                      p_user_id: locked.user_id,
-                      p_days: days,
-                  });
-                  if (error) throw error;
-              }
+            const planAmount = parseInt(locked.product_symbol.split("_")[1]);
+            let days = 0;
+
+            if (planAmount === 99) days = 30;
+            else if (planAmount === 299) days = 90;
+            else if (planAmount === 999) days = 365;
+
+            if (days > 0) {
+              const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
+                p_user_id: locked.user_id,
+                p_days: days,
+              });
+              if (error) throw error;
+            }
           }
 
           // 🛒 NORMAL PURCHASE
-          e// 🛒 NORMAL PURCHASE
-            else {
-              for (let i = 0; i < locked.product_ids.length; i++) {
-                const { error } = await supabaseAdmin.rpc("finalize_purchase", {
-                  p_buyer_id: locked.user_id,
-                  p_product_type: locked.product_types[i],
-                  p_product_id: locked.product_ids[i],
-                  p_quantity: locked.quantities[i],
-                  p_sell_id: locked.sell_ids?.[i] || null,
-                  p_buyer_address: locked.buyer_addresses?.[i] || null,
-                });
-            
-                if (error) console.error("RPC failed for item", i, error);
-              }
-            } // ✅ THIS BRACE WAS MISSING
+          else {
+            // ✅ SAFE single + multi handling
+            const productIds = Array.isArray(locked.product_ids)
+              ? locked.product_ids
+              : [locked.product_id];
+
+            const productTypes = Array.isArray(locked.product_types)
+              ? locked.product_types
+              : [locked.product_type];
+
+            const quantities = Array.isArray(locked.quantities)
+              ? locked.quantities
+              : [locked.quantity];
+
+            const sellIds = Array.isArray(locked.sell_ids)
+              ? locked.sell_ids
+              : [locked.sell_id];
+
+            const buyerAddresses = Array.isArray(locked.buyer_addresses)
+              ? locked.buyer_addresses
+              : [locked.buyer_address];
+
+            for (let i = 0; i < productIds.length; i++) {
+              const { error } = await supabaseAdmin.rpc("finalize_purchase", {
+                p_buyer_id: locked.user_id,
+                p_product_type: productTypes[i],
+                p_product_id: productIds[i],
+                p_quantity: quantities[i],
+                p_sell_id: sellIds[i] || null,
+                p_buyer_address: buyerAddresses[i] || null,
+              });
+
+              if (error) console.error("RPC failed for item", i, error);
+            }
+          }
 
           // ✅ Transactions entry
           await supabaseAdmin.from("transactions").insert({
@@ -862,7 +882,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             .update({ status: "processed" })
             .eq("razorpay_transfer_id", payoutId);
 
-          // ✅ transaction
           await supabaseAdmin.from("transactions").insert({
             user_id,
             type: "withdraw",
@@ -871,7 +890,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             provider_tx_id: payoutId,
           });
 
-          // ✅ money flow
           await supabaseAdmin.from("money_flow").insert({
             user_id,
             type: "withdraw",
