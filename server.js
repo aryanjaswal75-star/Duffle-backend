@@ -3673,6 +3673,7 @@ app.get("/resell/my", requireAuth, async (req, res) => {
     const listings = [
       ...digitalData.map(item => ({
         type: "digital",
+        product_id: item.physical_product_id.id,
         symbol: item.digital_product_id.symbol,
         name: item.digital_product_id.name,
         image: item.digital_product_id.image_url,
@@ -3685,6 +3686,7 @@ app.get("/resell/my", requireAuth, async (req, res) => {
       })),
       ...physicalData.map(item => ({
         type: "physical",
+        product_id: item.physical_product_id.id,
         symbol: item.physical_product_id.symbol,
         name: item.physical_product_id.name,
         image: item.physical_product_id.image_url,
