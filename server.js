@@ -3201,16 +3201,21 @@ app.get("/purchases", requireAuth, async (req, res) => {
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
   const supabaseUser = getUserClient(req.headers.authorization);
-  const items = req.body.items; // expect items = [{ symbol, product_type, quantity, sell_id?, buyer_address? }]
+  const { items } = req.body || {}; // Expect: [{ symbol, product_type, quantity, sell_id?, buyer_address? }]
 
   if (!items || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ success: false, message: "No items to buy." });
   }
 
   try {
-    let totalAmount = 0;
-    const razorpayNotes = [];
+    if (!razorpay) {
+      return res.status(500).json({ success: false, message: "Payment service unavailable." });
+    }
 
+    let totalAmount = 0;
+    const razorpayNotes: any[] = [];
+
+    // Loop through each item
     for (const item of items) {
       const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = item;
 
@@ -3220,10 +3225,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       }
       if (!["digital", "physical"].includes(product_type)) {
         return res.status(400).json({ success: false, message: `Invalid product type for ${symbol}` });
-      }
-
-      if (!razorpay) {
-        return res.status(500).json({ success: false, message: "Payment service unavailable." });
       }
 
       // 1️⃣ Fetch product
@@ -3276,7 +3277,7 @@ app.post("/buy", requireAuth, async (req, res) => {
 
       totalAmount += Number(checkoutData[0].total_amount);
 
-      // Prepare Razorpay notes
+      // Save notes for Razorpay
       razorpayNotes.push({
         symbol,
         product_type,
@@ -3300,7 +3301,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       notes: { user_id, items: JSON.stringify(razorpayNotes) },
     });
 
-    // 5️⃣ Save pending payments
+    // 5️⃣ Save pending payment (multi-buy friendly)
     const { data: insertedPayment, error: insertError } = await supabaseAdmin
       .from("razorpay_payments")
       .insert({
@@ -3308,18 +3309,18 @@ app.post("/buy", requireAuth, async (req, res) => {
         razorpay_order_id: order.id,
         amount: totalAmount,
         status: "created",
-        raw_event: {},
+        raw_event: {}, // empty for now
         notes: JSON.stringify(razorpayNotes),
       })
       .select()
       .maybeSingle();
 
     if (insertError || !insertedPayment) {
-      console.error("Failed to save payment:", insertError);
+      console.error("❌ Failed to insert razorpay payment:", insertError);
       return res.status(500).json({ success: false, message: "Failed to save payment record." });
     }
 
-    // 6️⃣ Optional: fetch top products
+    // 6️⃣ Optional: Fetch top products
     const { data: topProducts } = await supabaseAdmin
       .from("product_total_buys")
       .select("product_symbol, total_buy")
@@ -3338,6 +3339,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       },
       key_id: process.env.RAZORPAY_KEY_ID,
       top_products: topProducts || [],
+      notes: razorpayNotes,
     });
 
   } catch (err) {
