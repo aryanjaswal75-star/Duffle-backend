@@ -757,18 +757,21 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           }
 
           // 🛒 NORMAL PURCHASE
-          else {
-            for (let i = 0; i < locked.product_ids.length; i++) {
-            const { error } = await supabaseAdmin.rpc("finalize_purchase", {
-              p_buyer_id: locked.user_id,
-              p_product_type: locked.product_types[i],
-              p_product_id: locked.product_ids[i],
-              p_quantity: locked.quantities[i],
-              p_sell_id: locked.sell_ids?.[i] || null,
-              p_buyer_address: locked.buyer_addresses?.[i] || null,
-            });
-            if (error) console.error("RPC failed for item", i, error);
-          }
+          e// 🛒 NORMAL PURCHASE
+            else {
+              for (let i = 0; i < locked.product_ids.length; i++) {
+                const { error } = await supabaseAdmin.rpc("finalize_purchase", {
+                  p_buyer_id: locked.user_id,
+                  p_product_type: locked.product_types[i],
+                  p_product_id: locked.product_ids[i],
+                  p_quantity: locked.quantities[i],
+                  p_sell_id: locked.sell_ids?.[i] || null,
+                  p_buyer_address: locked.buyer_addresses?.[i] || null,
+                });
+            
+                if (error) console.error("RPC failed for item", i, error);
+              }
+            } // ✅ THIS BRACE WAS MISSING
 
           // ✅ Transactions entry
           await supabaseAdmin.from("transactions").insert({
