@@ -664,7 +664,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     const event = JSON.parse(body);
 
     // -----------------------
-    // Payment Events
+    // Payment events
     // -----------------------
     if (["payment.captured", "payment.failed"].includes(event.event)) {
       const entity = event.payload?.payment?.entity;
@@ -681,6 +681,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         .eq("razorpay_order_id", orderId)
         .maybeSingle();
 
+      // If not found, insert it
       if (!payment) {
         const notes = entity.notes || {};
         const { data: newPayment } = await supabaseAdmin
@@ -700,10 +701,10 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (!payment) return res.json({ success: true });
 
-      // Idempotency
+      // Idempotency: already processed
       if (payment.status === "paid") return res.json({ success: true });
 
-      // Lock row
+      // Lock payment row
       const { data: locked } = await supabaseAdmin
         .from("razorpay_payments")
         .update({ status: "processing" })
@@ -716,55 +717,36 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       try {
         // -----------------------
-        // SUCCESS PAYMENT
+        // Success
         // -----------------------
         if (status === "captured") {
+          const items = locked.items ? JSON.parse(locked.items) : [];
 
-          // Premium plan
-          if (locked.product_symbol?.startsWith("premium_")) {
-            const planAmount = parseInt(locked.product_symbol.split("_")[1]);
-            let days = planAmount === 99 ? 30 : planAmount === 299 ? 90 : planAmount === 999 ? 365 : 0;
-            if (days > 0) {
-              const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
-                p_user_id: locked.user_id,
-                p_days: days,
-              });
-              if (error) throw error;
+          for (const item of items) {
+            const productTable = item.product_type === "digital" ? "products" : "physical_products";
+            const { data: product } = await supabaseAdmin
+              .from(productTable)
+              .select("id")
+              .eq("symbol", item.symbol)
+              .maybeSingle();
+
+            if (!product) {
+              console.error("❌ Product not found for symbol:", item.symbol);
+              continue;
             }
-          } 
-          // Multi-buy / normal products
-          else {
-            const items = locked.items ? JSON.parse(locked.items) : [];
 
-            for (let i = 0; i < items.length; i++) {
-              const item = items[i];
-
-              const productTable = item.product_type === "digital" ? "products" : "physical_products";
-              const { data: product } = await supabaseAdmin
-                .from(productTable)
-                .select("id")
-                .eq("symbol", item.symbol)
-                .maybeSingle();
-
-              if (!product) {
-                console.error("❌ Product not found for symbol:", item.symbol);
-                continue;
-              }
-
-              const inputData = {
-                p_buyer_id: locked.user_id,
-                p_product_type: item.product_type,
-                p_product_id: product.id,
-                p_quantity: Number(item.quantity),
-                p_sell_id: item.sell_id || null,
-                p_buyer_address: item.buyer_address || null,
-              };
-
-              await supabaseAdmin.rpc("finalize_purchase", inputData);
-            }
+            // ✅ Call finalize_purchase with correct optional params
+            await supabaseAdmin.rpc("finalize_purchase", {
+              p_buyer_id: locked.user_id,
+              p_product_type: item.product_type,
+              p_product_id: product.id,
+              p_quantity: Number(item.quantity),
+              p_sell_id: item.sell_id ?? undefined,
+              p_buyer_address: item.buyer_address ?? undefined,
+            });
           }
 
-          // Transactions & Money Flow
+          // Transactions & money flow
           await supabaseAdmin.from("transactions").insert({
             user_id: locked.user_id,
             type: "buy",
@@ -788,7 +770,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         }
 
         // -----------------------
-        // FAILED PAYMENT
+        // Failed payment
         // -----------------------
         if (status === "failed") {
           await supabaseAdmin.from("razorpay_payments").update({
@@ -812,7 +794,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       return res.json({ success: true });
     }
-
     // -----------------------
     // Payout Events
     // -----------------------
