@@ -3307,10 +3307,15 @@ app.post("/buy", requireAuth, async (req, res) => {
       .insert({
         user_id,
         razorpay_order_id: order.id,
+        product_symbol: symbol,
+        product_type,
+        product_id,
+        quantity,
+        sell_id,
+        buyer_address: finalBuyerAddress,
         amount: totalAmount,
         status: "created",
-        raw_event: {}, // empty for now
-        notes: JSON.stringify(razorpayNotes),
+        raw_event: {}, // empty for now, will be filled by webhook
       })
       .select()
       .maybeSingle();
