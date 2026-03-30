@@ -3200,181 +3200,129 @@ app.get("/purchases", requireAuth, async (req, res) => {
 // =======================
 // PRODUCT PURCHASE WITH RAZORPAY
 // =======================
-
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
-   const supabaseUser = getUserClient(req.headers.authorization);
+  const supabaseUser = getUserClient(req.headers.authorization);
   const { items } = req.body || {}; // items = [{ symbol, product_type, quantity, sell_id?, buyer_address? }]
-if (!items || !Array.isArray(items) || items.length === 0) {
-  return res.status(400).json({ success: false, message: "No items to buy." });
-}
+
+  if (!items || !Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ success: false, message: "No items to buy." });
+  }
 
   try {
-    // ----------------------------
-    // 0️⃣ Validate input
-    // ----------------------------
-    if (!symbol || !product_type || !quantity || quantity <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid product or quantity.",
-      });
-    }
+    let totalAmount = 0;
+    const notesList: any[] = [];
+    const processedItems: any[] = [];
 
-    if (!["digital", "physical"].includes(product_type)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid product type.",
-      });
-    }
+    for (const item of items) {
+      const { symbol, product_type, quantity, sell_id, buyer_address } = item;
 
-    if (!razorpay) {
-      return res.status(500).json({
-        success: false,
-        message: "Payment service unavailable.",
-      });
-    }
+      // 0️⃣ Validate input
+      if (!symbol || !product_type || !quantity || quantity <= 0) {
+        return res.status(400).json({ success: false, message: "Invalid product or quantity." });
+      }
+      if (!["digital", "physical"].includes(product_type)) {
+        return res.status(400).json({ success: false, message: "Invalid product type." });
+      }
 
-    // ----------------------------
-    // 1️⃣ Fetch product ID & price
-    // ----------------------------
-    const table = product_type === "digital" ? "products" : "physical_products";
-    const { data: productData, error: prodError } = await supabaseAdmin
-      .from(table)
-      .select("id, price")
-      .eq("symbol", symbol)
-      .eq("is_active", true)
-      .maybeSingle();
-
-    if (prodError || !productData) {
-      return res.status(404).json({
-        success: false,
-        message: "Product not available.",
-      });
-    }
-
-    const product_id = productData.id;
-
-    // ----------------------------
-    // 2️⃣ Address handling for physical products
-    // ----------------------------
-    let finalBuyerAddress = buyer_address;
-
-    if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
-      const { data: lastOrder } = await supabaseAdmin
-        .from("physical_orders")
-        .select("buyer_delivery_address")
-        .eq("buyer_id", user_id)
-        .order("created_at", { ascending: false })
-        .limit(1)
+      // 1️⃣ Fetch product price & ID
+      const table = product_type === "digital" ? "products" : "physical_products";
+      const { data: productData, error: prodError } = await supabaseAdmin
+        .from(table)
+        .select("id, price")
+        .eq("symbol", symbol)
+        .eq("is_active", true)
         .maybeSingle();
 
-      if (lastOrder?.buyer_delivery_address) {
-        finalBuyerAddress = lastOrder.buyer_delivery_address;
-      } else {
-        return res.status(400).json({
-          success: false,
-          message: "Delivery address required.",
-        });
+      if (prodError || !productData) {
+        return res.status(404).json({ success: false, message: `Product ${symbol} not available.` });
       }
-    }
 
-    // ----------------------------
-    // 3️⃣ Pre-checkout RPC
-    // ----------------------------
-    const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
-      "pre_checkout_product",
-      {
-        p_buyer_id: user_id,
-        p_product_type: product_type,
-        p_product_id: product_id,
-        p_quantity: quantity,
-        p_sell_id: sell_id,
+      const product_id = productData.id;
+      const price = Number(productData.price);
+
+      // 2️⃣ Address for physical products
+      let finalBuyerAddress = buyer_address;
+      if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
+        const { data: lastOrder } = await supabaseAdmin
+          .from("physical_orders")
+          .select("buyer_delivery_address")
+          .eq("buyer_id", user_id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (lastOrder?.buyer_delivery_address) {
+          finalBuyerAddress = lastOrder.buyer_delivery_address;
+        } else {
+          return res.status(400).json({ success: false, message: `Delivery address required for ${symbol}.` });
+        }
       }
-    );
 
-    if (rpcError) {
-      return res.status(400).json({
-        success: false,
-        message: rpcError.message || "Checkout validation failed.",
-      });
-    }
+      // 3️⃣ Pre-checkout RPC
+      const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
+        "pre_checkout_product",
+        {
+          p_buyer_id: user_id,
+          p_product_type: product_type,
+          p_product_id: product_id,
+          p_quantity: quantity,
+          p_sell_id: sell_id ?? null,
+        }
+      );
 
-    if (!checkoutData || checkoutData.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Unable to process checkout.",
-      });
-    }
+      if (rpcError || !checkoutData || checkoutData.length === 0) {
+        return res.status(400).json({ success: false, message: `Checkout validation failed for ${symbol}.` });
+      }
 
-    const totalAmount = Number(checkoutData[0].total_amount);
-    const amountInPaise = Math.round(totalAmount * 100);
+      const itemTotal = Number(checkoutData[0].total_amount);
+      totalAmount += itemTotal;
 
-    if (amountInPaise < 100) {
-      return res.status(400).json({
-        success: false,
-        message: "Minimum order amount is ₹1.",
-      });
-    }
-
-    // ----------------------------
-    // 4️⃣ Create Razorpay order
-    // ----------------------------
-    const order = await razorpay.orders.create({
-      amount: amountInPaise,
-      currency: "INR",
-      receipt: `ord_${Date.now()}`.slice(0, 40),
-      notes: {
+      processedItems.push({
         user_id,
-        product_type,
-        product_id,
-        quantity,
-        sell_id: sell_id || "",
-        buyer_address: finalBuyerAddress || "",
-        symbol,
-      },
-    });
-
-    // ----------------------------
-    // 5️⃣ Save pending payment with all fields including raw_event placeholder
-    // ----------------------------
-    const { data: insertedPayment, error: insertError } = await supabaseAdmin
-      .from("razorpay_payments")
-      .insert({
-        user_id,
-        razorpay_order_id: order.id,
+        razorpay_order_id: "", // will fill later
         product_symbol: symbol,
         product_type,
         product_id,
         quantity,
         sell_id,
         buyer_address: finalBuyerAddress,
-        amount: totalAmount,
+        amount: itemTotal,
         status: "created",
-        raw_event: {}, // empty for now, will be filled by webhook
-      })
-      .select()
-      .maybeSingle();
+        raw_event: {},
+      });
 
-    if (insertError || !insertedPayment) {
-      console.error("❌ Failed to insert razorpay payment:", insertError);
-      return res.status(500).json({
-        success: false,
-        message: "Failed to save payment record.",
+      notesList.push({
+        symbol,
+        quantity,
+        product_type,
+        sell_id: sell_id ?? "",
+        buyer_address: finalBuyerAddress ?? "",
       });
     }
 
-    // ----------------------------
-    // 6️⃣ Fetch top products (optional)
-    // ----------------------------
-    const { data: topProducts } = await supabaseAdmin
-      .from("product_total_buys")
-      .select("product_symbol, total_buy")
-      .order("total_buy", { ascending: false })
-      .limit(10);
+    const amountInPaise = Math.round(totalAmount * 100);
+    if (amountInPaise < 100) {
+      return res.status(400).json({ success: false, message: "Minimum order amount is ₹1." });
+    }
 
-    // ----------------------------
-    // 7️⃣ Response
-    // ----------------------------
+    // 4️⃣ Create Razorpay order
+    const order = await razorpay.orders.create({
+      amount: amountInPaise,
+      currency: "INR",
+      receipt: `ord_${Date.now()}`.slice(0, 40),
+      notes: {
+        user_id,
+        items: JSON.stringify(notesList),
+      },
+    });
+
+    // 5️⃣ Save pending payments for all items
+    for (const pi of processedItems) {
+      pi.razorpay_order_id = order.id;
+      await supabaseAdmin.from("razorpay_payments").insert(pi);
+    }
+
+    // 6️⃣ Return order
     return res.json({
       success: true,
       message: "Order created. Complete payment to confirm.",
@@ -3384,19 +3332,15 @@ if (!items || !Array.isArray(items) || items.length === 0) {
         display_amount: order.amount / 100,
         currency: order.currency,
       },
-      buyer_address: finalBuyerAddress,
+      buyer_address: processedItems.find(i => i.buyer_address)?.buyer_address || "",
       key_id: process.env.RAZORPAY_KEY_ID,
-      top_products: topProducts || [],
     });
 
   } catch (err) {
     console.error("Buy endpoint error:", err);
-    return res.status(500).json({
-      success: false,
-      message: "Something went wrong. Please try again.",
-    });
+    return res.status(500).json({ success: false, message: "Something went wrong. Please try again." });
   }
-});
+});;
 // ⏱ Runs every day at 3 AM
 cron.schedule("0 3 * * *", async () => {
   try {
