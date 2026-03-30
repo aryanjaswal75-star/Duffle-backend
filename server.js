@@ -4129,6 +4129,7 @@ app.post("/resell/cancel", requireAuth, async (req, res) => {
       throw new Error("product_id, product_type, and quantity are required");
     }
 
+    // 1️⃣ Try normal RPC
     const { data, error } = await supabase.rpc("cancel_resell_by_product", {
       p_user_id: user_id,
       p_product_type: product_type,
@@ -4136,8 +4137,61 @@ app.post("/resell/cancel", requireAuth, async (req, res) => {
       p_quantity: quantity
     });
 
-    if (error) throw error;
+    // 2️⃣ If restore fails → fallback (ONLY cancel listing)
+    if (error) {
+      console.warn("⚠️ RPC failed, fallback cancel:", error.message);
 
+      // ❗ Only ignore restore-related error
+      if (error.message?.includes("Unable to restore")) {
+
+        // Get listing
+        const { data: listing, error: fetchErr } = await supabase
+          .from("user_sell_products")
+          .select("*")
+          .eq("seller_id", user_id)
+          .eq("product_type", product_type)
+          .or(
+            product_type === "digital"
+              ? `digital_product_id.eq.${product_id}`
+              : `physical_product_id.eq.${product_id}`
+          )
+          .eq("status", "listed")
+          .limit(1)
+          .single();
+
+        if (fetchErr || !listing) {
+          throw new Error("Listing not found for fallback cancel");
+        }
+
+        // Calculate new qty
+        const newQty = Math.max(listing.quantity - quantity, 0);
+
+        if (newQty === 0) {
+          await supabase
+            .from("user_sell_products")
+            .delete()
+            .eq("id", listing.id)
+            .eq("seller_id", user_id);
+        } else {
+          await supabase
+            .from("user_sell_products")
+            .update({ quantity: newQty })
+            .eq("id", listing.id)
+            .eq("seller_id", user_id);
+        }
+
+        return res.json({
+          success: true,
+          message: "Listing cancelled (restore skipped)",
+          listing: { ...listing, quantity: newQty }
+        });
+      }
+
+      // Other errors → throw
+      throw error;
+    }
+
+    // ✅ Normal success
     res.json({
       success: true,
       message: "Sell listing cancelled",
@@ -4149,7 +4203,6 @@ app.post("/resell/cancel", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-
 // -----------------------
 // Init a chunked upload (form-data)
 // -----------------------
