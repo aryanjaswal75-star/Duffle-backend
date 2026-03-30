@@ -3201,9 +3201,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
 app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
   const supabaseUser = getUserClient(req.headers.authorization);
-  const { items } = req.body; // Expect: { items: [{ symbol, product_type, quantity, sell_id?, buyer_address? }] }
-
-  console.log("Incoming buy request:", items);
+  const { items } = req.body; // items = [{ symbol, product_type, quantity, sell_id?, buyer_address? }]
 
   if (!items || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ success: false, message: "No items to buy." });
@@ -3211,7 +3209,7 @@ app.post("/buy", requireAuth, async (req, res) => {
 
   try {
     let totalAmount = 0;
-    const notesList: any[] = [];
+    const notesList = []; // ✅ removed ": any[]" type
 
     for (const item of items) {
       const { symbol, product_type, quantity, sell_id = null, buyer_address = null } = item;
@@ -3233,11 +3231,7 @@ app.post("/buy", requireAuth, async (req, res) => {
         .eq("is_active", true)
         .maybeSingle();
 
-      if (prodError) {
-        console.error(`Supabase error fetching ${symbol}:`, prodError);
-        return res.status(500).json({ success: false, message: `Failed to fetch product ${symbol}` });
-      }
-      if (!productData) {
+      if (prodError || !productData) {
         return res.status(404).json({ success: false, message: `Product ${symbol} not available.` });
       }
 
@@ -3246,15 +3240,13 @@ app.post("/buy", requireAuth, async (req, res) => {
       // 2️⃣ Handle physical addresses
       let finalBuyerAddress = buyer_address;
       if (product_type === "physical" && (!finalBuyerAddress || finalBuyerAddress.trim() === "")) {
-        const { data: lastOrder, error: lastOrderError } = await supabaseAdmin
+        const { data: lastOrder } = await supabaseAdmin
           .from("physical_orders")
           .select("buyer_delivery_address")
           .eq("buyer_id", user_id)
           .order("created_at", { ascending: false })
           .limit(1)
           .maybeSingle();
-
-        if (lastOrderError) console.error("Error fetching last order address:", lastOrderError);
 
         if (lastOrder?.buyer_delivery_address) {
           finalBuyerAddress = lastOrder.buyer_delivery_address;
@@ -3263,39 +3255,23 @@ app.post("/buy", requireAuth, async (req, res) => {
         }
       }
 
-      // 3️⃣ Pre-checkout RPC with safe error handling
-      let checkoutData;
-      try {
-        const rpcRes = await supabaseUser.rpc("pre_checkout_product", {
+      // 3️⃣ Pre-checkout RPC
+      const { data: checkoutData, error: rpcError } = await supabaseUser.rpc(
+        "pre_checkout_product",
+        {
           p_buyer_id: user_id,
           p_product_type: product_type,
           p_product_id: product_id,
           p_quantity: quantity,
           p_sell_id: sell_id,
-        });
-
-        checkoutData = rpcRes.data;
-
-        if (rpcRes.error) {
-          console.error(`RPC error for ${symbol}:`, rpcRes.error);
-          return res.status(400).json({ success: false, message: `Checkout failed for ${symbol}: ${rpcRes.error.message}` });
         }
+      );
 
-        if (!checkoutData || checkoutData.length === 0) {
-          return res.status(400).json({ success: false, message: `Checkout returned no data for ${symbol}` });
-        }
-
-      } catch (rpcException) {
-        console.error(`RPC exception for ${symbol}:`, rpcException);
-        return res.status(500).json({ success: false, message: `Checkout RPC failed for ${symbol}` });
+      if (rpcError || !checkoutData || checkoutData.length === 0) {
+        return res.status(400).json({ success: false, message: `Checkout failed for ${symbol}.` });
       }
 
-      const itemTotal = Number(checkoutData[0].total_amount);
-      if (isNaN(itemTotal) || itemTotal <= 0) {
-        return res.status(400).json({ success: false, message: `Invalid total amount for ${symbol}` });
-      }
-
-      totalAmount += itemTotal;
+      totalAmount += Number(checkoutData[0].total_amount);
 
       // Prepare notes for Razorpay
       notesList.push({
@@ -3314,18 +3290,12 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     // 4️⃣ Create Razorpay order
-    let order;
-    try {
-      order = await razorpay.orders.create({
-        amount: amountInPaise,
-        currency: "INR",
-        receipt: `ord_${Date.now()}`.slice(0, 40),
-        notes: { user_id, items: JSON.stringify(notesList) },
-      });
-    } catch (razorpayError) {
-      console.error("Razorpay order creation error:", razorpayError);
-      return res.status(500).json({ success: false, message: "Failed to create payment order" });
-    }
+    const order = await razorpay.orders.create({
+      amount: amountInPaise,
+      currency: "INR",
+      receipt: `ord_${Date.now()}`.slice(0, 40),
+      notes: { user_id, items: JSON.stringify(notesList) },
+    });
 
     // 5️⃣ Save pending payment
     const { data: insertedPayment, error: insertError } = await supabaseAdmin
@@ -3342,11 +3312,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (insertError || !insertedPayment) {
-      console.error("Supabase insert error:", insertError);
       return res.status(500).json({ success: false, message: "Failed to save payment record." });
     }
 
-    // ✅ Return order info
     return res.json({
       success: true,
       message: "Order created. Complete payment to confirm.",
@@ -3360,7 +3328,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    console.error("Unhandled buy endpoint error:", err);
+    console.error("Buy endpoint error:", err);
     return res.status(500).json({ success: false, message: "Something went wrong. Please try again." });
   }
 });
