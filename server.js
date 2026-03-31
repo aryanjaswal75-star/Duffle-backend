@@ -645,13 +645,6 @@ app.get("/", (req, res) => res.send("🚀 Server is running!"));
 app.get("/razorpay/webhook", (req, res) => {
   res.send("Webhook endpoint is live! Use POST to test.");
 });
-import express from "express";
-import crypto from "crypto";
-import { createClient } from "@supabase/supabase-js";
-
-const supabaseAdmin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
-
-const app = express();
 
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   try {
