@@ -736,24 +736,38 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             }
           } 
           // 🛒 Normal product purchase
+          // 🛒 Normal product purchase
           else {
-           const items = Array.isArray(locked.items) ? locked.items : [{
-              product_id: locked.product_id,
-              product_type: locked.product_type,
-              quantity: locked.quantity,
-              sell_id: locked.sell_id,
-              buyer_address: locked.buyer_address
-            }];
-            
-            if (items.length > 0) {
+            // If locked.items exists and is an array, use it, otherwise fallback to single product object
+            const items: any[] = Array.isArray(locked.items)
+              ? locked.items
+              : [
+                  {
+                    product_type: locked.product_type,
+                    product_id: locked.product_id,
+                    quantity: locked.quantity,
+                    sell_id: locked.sell_id,
+                    buyer_address: locked.buyer_address,
+                  },
+                ];
+          
+            // Ensure each item has proper types
+            const formattedItems = items.map((item) => ({
+              product_type: item.product_type,
+              product_id: item.product_id,
+              quantity: item.quantity,
+              sell_id: item.sell_id ?? null,
+              buyer_address: item.buyer_address ?? null,
+            }));
+          
+            if (formattedItems.length > 0) {
               const { error } = await supabaseAdmin.rpc("finalize_purchase", {
                 p_buyer_id: locked.user_id,
-                p_items: items
+                p_items: formattedItems,
               });
               if (error) throw error;
             }
           }
-
           // ✅ Record transactions
           await supabaseAdmin.from("transactions").insert({
             user_id: locked.user_id,
