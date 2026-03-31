@@ -739,18 +739,17 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           // 🛒 Normal product purchase
           else {
             // If locked.items exists and is an array, use it, otherwise fallback to single product object
-            const items: any[] = Array.isArray(locked.items)
-              ? locked.items
-              : [
-                  {
-                    product_type: locked.product_type,
-                    product_id: locked.product_id,
-                    quantity: locked.quantity,
-                    sell_id: locked.sell_id,
-                    buyer_address: locked.buyer_address,
-                  },
-                ];
-          
+           const items = Array.isArray(locked.items)
+            ? locked.items
+            : [
+                {
+                  product_type: locked.product_type,
+                  product_id: locked.product_id,
+                  quantity: locked.quantity,
+                  sell_id: locked.sell_id,
+                  buyer_address: locked.buyer_address,
+                },
+              ];
             // Ensure each item has proper types
             const formattedItems = items.map((item) => ({
               product_type: item.product_type,
