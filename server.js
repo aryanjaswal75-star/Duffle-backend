@@ -645,17 +645,24 @@ app.get("/", (req, res) => res.send("🚀 Server is running!"));
 app.get("/razorpay/webhook", (req, res) => {
   res.send("Webhook endpoint is live! Use POST to test.");
 });
+import express from "express";
+import crypto from "crypto";
+import { createClient } from "@supabase/supabase-js";
 
-// Razorpay webhook with multi-buy, premium & payout support
+const supabaseAdmin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
+
+const app = express();
+
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   try {
     const signature = req.headers["x-razorpay-signature"];
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
     if (!signature || !secret) return res.status(400).json({ success: false });
 
     const body = req.body.toString("utf8");
 
-    // Verify Razorpay signature
+    // ✅ Verify signature
     const expected = crypto.createHmac("sha256", secret).update(body).digest("hex");
     if (!crypto.timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex"))) {
       return res.status(400).json({ success: false });
@@ -663,9 +670,9 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
     const event = JSON.parse(body);
 
-    // -----------------------
-    // Payment events
-    // -----------------------
+    // =====================================================
+    // 💳 PAYMENT EVENTS
+    // =====================================================
     if (["payment.captured", "payment.failed"].includes(event.event)) {
       const entity = event.payload?.payment?.entity;
       if (!entity) return res.json({ success: true });
@@ -673,26 +680,29 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       const paymentId = entity.id;
       const orderId = entity.order_id;
       const status = entity.status;
-      const notes = entity.notes || {};
-      const userId = notes.user_id;
 
-      if (!userId) return res.json({ success: true });
-
-      // Fetch or create payment record
+      // Fetch payment from Supabase
       let { data: payment } = await supabaseAdmin
         .from("razorpay_payments")
         .select("*")
         .eq("razorpay_order_id", orderId)
         .maybeSingle();
 
+      // If missing, insert
       if (!payment) {
+        const notes = entity.notes || {};
         const { data: newPayment } = await supabaseAdmin
           .from("razorpay_payments")
           .insert({
             razorpay_order_id: orderId,
             razorpay_payment_id: paymentId,
-            user_id: userId,
-            items: notes.items || "[]",
+            user_id: notes.user_id || null,
+            product_id: notes.product_id || null,
+            product_type: notes.product_type || null,
+            quantity: notes.quantity || null,
+            sell_id: notes.sell_id || null,
+            buyer_address: notes.buyer_address || null,
+            product_symbol: notes.symbol || null,
             amount: entity.amount / 100,
             status: "created",
           })
@@ -703,7 +713,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (!payment || payment.status === "paid") return res.json({ success: true });
 
-      // Lock payment
+      // Lock the payment row
       const { data: locked } = await supabaseAdmin
         .from("razorpay_payments")
         .update({ status: "processing" })
@@ -714,71 +724,101 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
 
       if (!locked) return res.json({ success: true });
 
-      if (status === "captured") {
-        const items = locked.items ? JSON.parse(locked.items) : [];
+      try {
+        if (status === "captured") {
+          // ⭐ Premium plan purchase
+          if (locked.product_symbol?.startsWith("premium_")) {
+            const planAmount = parseInt(locked.product_symbol.split("_")[1]);
+            let days = 0;
+            if (planAmount === 99) days = 30;
+            else if (planAmount === 299) days = 90;
+            else if (planAmount === 999) days = 365;
 
-        // Check if this is a premium plan purchase
-        const premiumItem = items.find(i => i.product_type === "premium_plan");
-        if (premiumItem) {
-          const days = Number(premiumItem.days) || 30; // default to 30 if missing
-          await supabaseAdmin.rpc("apply_paid_plan", {
-            p_user_id: userId,
-            p_days: days
+            if (days > 0) {
+              const { error } = await supabaseAdmin.rpc("apply_paid_plan", {
+                p_user_id: locked.user_id,
+                p_days: days,
+              });
+              if (error) throw error;
+            }
+          } 
+          // 🛒 Normal product purchase
+          else {
+            const productIds = Array.isArray(locked.product_ids) ? locked.product_ids : [locked.product_id];
+            const productTypes = Array.isArray(locked.product_types) ? locked.product_types : [locked.product_type];
+            const quantities = Array.isArray(locked.quantities) ? locked.quantities : [locked.quantity];
+            const sellIds = Array.isArray(locked.sell_ids) ? locked.sell_ids : [locked.sell_id];
+            const buyerAddresses = Array.isArray(locked.buyer_addresses) ? locked.buyer_addresses : [locked.buyer_address];
+
+            for (let i = 0; i < productIds.length; i++) {
+              if (!productIds[i] || !productTypes[i] || !quantities[i]) continue;
+
+              const { error } = await supabaseAdmin.rpc("finalize_purchase", {
+                p_buyer_id: locked.user_id,
+                p_product_type: productTypes[i],
+                p_product_id: productIds[i],
+                p_quantity: quantities[i],
+                p_sell_id: sellIds[i] || null,
+                p_buyer_address: buyerAddresses[i] || null,
+              });
+
+              if (error) throw error;
+            }
+          }
+
+          // ✅ Record transactions
+          await supabaseAdmin.from("transactions").insert({
+            user_id: locked.user_id,
+            type: "buy",
+            amount: locked.amount,
+            status: "completed",
+            provider_tx_id: paymentId,
+          });
+
+          // ✅ Record money flow
+          await supabaseAdmin.from("money_flow").insert({
+            user_id: locked.user_id,
+            type: "buy",
+            amount: locked.amount,
+            meta: { order_id: orderId, payment_id: paymentId, product: locked.product_symbol },
+          });
+
+          // ✅ Mark payment as paid
+          await supabaseAdmin
+            .from("razorpay_payments")
+            .update({ status: "paid", razorpay_payment_id: paymentId })
+            .eq("razorpay_order_id", orderId);
+        }
+
+        if (status === "failed") {
+          await supabaseAdmin
+            .from("razorpay_payments")
+            .update({ status: "failed", razorpay_payment_id: paymentId })
+            .eq("razorpay_order_id", orderId);
+
+          await supabaseAdmin.from("transactions").insert({
+            user_id: payment.user_id,
+            type: "buy",
+            amount: payment.amount,
+            status: "failed",
+            provider_tx_id: paymentId,
           });
         }
 
-        // Call finalize_purchase for all other items (digital/physical)
-        const purchasableItems = items.filter(i => i.product_type !== "premium_plan");
-        if (purchasableItems.length > 0) {
-          await supabaseAdmin.rpc("finalize_purchase", {
-            p_buyer_id: userId,
-            p_items: JSON.stringify(purchasableItems),
-          });
-        }
-
-        // Record transaction & money flow
-        await supabaseAdmin.from("transactions").insert({
-          user_id: userId,
-          type: "buy",
-          amount: locked.amount,
-          status: "completed",
-          provider_tx_id: paymentId,
-        });
-
-        await supabaseAdmin.from("money_flow").insert({
-          user_id: userId,
-          type: "buy",
-          amount: locked.amount,
-          meta: { order_id: orderId, payment_id: paymentId, items: locked.items },
-        });
-
-        // Mark payment as paid
-        await supabaseAdmin.from("razorpay_payments").update({
-          status: "paid",
-          razorpay_payment_id: paymentId,
-        }).eq("razorpay_order_id", orderId);
-
-      } else if (status === "failed") {
-        await supabaseAdmin.from("razorpay_payments").update({
-          status: "failed",
-          razorpay_payment_id: paymentId,
-        }).eq("razorpay_order_id", orderId);
-
-        await supabaseAdmin.from("transactions").insert({
-          user_id: userId,
-          type: "buy",
-          amount: payment.amount,
-          status: "failed",
-          provider_tx_id: paymentId,
-        });
+      } catch (err) {
+        console.error("🔥 WEBHOOK ERROR:", err);
+        await supabaseAdmin
+          .from("razorpay_payments")
+          .update({ status: "failed" })
+          .eq("razorpay_order_id", orderId);
       }
 
       return res.json({ success: true });
     }
 
-    // -----------------------
-    // Payout events (seller withdrawals)
-    // -----------------------
+    // =====================================================
+    // 💸 PAYOUT EVENTS
+    // =====================================================
     if (event.event?.startsWith("payout.")) {
       const payout = event.payload?.payout?.entity;
       if (!payout) return res.json({ success: true });
@@ -787,6 +827,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       const status = payout.status;
       const amount = payout.amount / 100;
       const user_id = payout.notes?.user_id;
+
       if (!user_id) return res.json({ success: true });
 
       try {
@@ -797,8 +838,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             p_razorpay_transfer_id: payoutId,
           });
           if (error) throw error;
-
-          await supabaseAdmin.from("seller_payouts").update({ status: "processed" }).eq("razorpay_transfer_id", payoutId);
 
           await supabaseAdmin.from("transactions").insert({
             user_id,
@@ -817,7 +856,6 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         }
 
         if (status === "failed") {
-          await supabaseAdmin.from("seller_payouts").update({ status: "failed" }).eq("razorpay_transfer_id", payoutId);
           await supabaseAdmin.from("transactions").insert({
             user_id,
             type: "withdraw",
@@ -826,6 +864,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             provider_tx_id: payoutId,
           });
         }
+
       } catch (err) {
         console.error("🔥 PAYOUT ERROR:", err);
       }
@@ -839,6 +878,8 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     return res.status(500).json({ success: false });
   }
 });
+
+export default app;
 // POST /api/verify-admin-key
 app.post("/api/verify-admin-key", async (req, res) => {
   try {
