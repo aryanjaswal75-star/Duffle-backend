@@ -737,24 +737,26 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           } 
           // 🛒 Normal product purchase
           else {
-            const productIds = Array.isArray(locked.product_ids) ? locked.product_ids : [locked.product_id];
-            const productTypes = Array.isArray(locked.product_types) ? locked.product_types : [locked.product_type];
-            const quantities = Array.isArray(locked.quantities) ? locked.quantities : [locked.quantity];
-            const sellIds = Array.isArray(locked.sell_ids) ? locked.sell_ids : [locked.sell_id];
-            const buyerAddresses = Array.isArray(locked.buyer_addresses) ? locked.buyer_addresses : [locked.buyer_address];
-
-            for (let i = 0; i < productIds.length; i++) {
-              if (!productIds[i] || !productTypes[i] || !quantities[i]) continue;
-
+            const items = Array.isArray(locked.items) ? locked.items : [{
+              product_id: locked.product_id,
+              product_type: locked.product_type,
+              quantity: locked.quantity,
+              sell_id: locked.sell_id,
+              buyer_address: locked.buyer_address
+            }];
+            
+            for (const item of items) {
+              if (!item.product_id || !item.product_type || !item.quantity) continue;
+            
               const { error } = await supabaseAdmin.rpc("finalize_purchase", {
                 p_buyer_id: locked.user_id,
-                p_product_type: productTypes[i],
-                p_product_id: productIds[i],
-                p_quantity: quantities[i],
-                p_sell_id: sellIds[i] || null,
-                p_buyer_address: buyerAddresses[i] || null,
+                p_product_type: item.product_type,
+                p_product_id: item.product_id,
+                p_quantity: item.quantity,
+                p_sell_id: item.sell_id || null,
+                p_buyer_address: item.buyer_address || null,
               });
-
+            
               if (error) throw error;
             }
           }
