@@ -737,7 +737,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           } 
           // 🛒 Normal product purchase
           else {
-            const items = Array.isArray(locked.items) ? locked.items : [{
+           const items = Array.isArray(locked.items) ? locked.items : [{
               product_id: locked.product_id,
               product_type: locked.product_type,
               quantity: locked.quantity,
@@ -745,15 +745,11 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
               buyer_address: locked.buyer_address
             }];
             
-            for (const item of items) {
-              if (!item.product_id || !item.product_type || !item.quantity) continue;
-            
-               // Call finalize_purchase once with the array
+            if (items.length > 0) {
               const { error } = await supabaseAdmin.rpc("finalize_purchase", {
                 p_buyer_id: locked.user_id,
-                p_items: items,
+                p_items: items
               });
-            
               if (error) throw error;
             }
           }
