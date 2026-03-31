@@ -748,13 +748,10 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             for (const item of items) {
               if (!item.product_id || !item.product_type || !item.quantity) continue;
             
+               // Call finalize_purchase once with the array
               const { error } = await supabaseAdmin.rpc("finalize_purchase", {
                 p_buyer_id: locked.user_id,
-                p_product_type: item.product_type,
-                p_product_id: item.product_id,
-                p_quantity: item.quantity,
-                p_sell_id: item.sell_id || null,
-                p_buyer_address: item.buyer_address || null,
+                p_items: items,
               });
             
               if (error) throw error;
