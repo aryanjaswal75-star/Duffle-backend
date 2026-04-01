@@ -901,26 +901,7 @@ app.post(
   }
 );
 
-// ✅ Normal JSON routes (optional)
-app.use(express.json());
 
-// ✅ Supabase init
-const supabaseAdmin = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
-
-// ✅ Health check
-app.get("/", (req, res) => {
-  res.send("Server running ✅");
-});
-
-// ✅ Start server (Render uses PORT env)
-const PORT = process.env.PORT || 3000;
-
-app.listen(PORT, () => {
-  console.log("Server running on port " + PORT);
-});
 // POST /api/verify-admin-key
 app.post("/api/verify-admin-key", async (req, res) => {
   try {
