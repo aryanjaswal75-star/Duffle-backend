@@ -646,35 +646,62 @@ app.get("/razorpay/webhook", (req, res) => {
   res.send("Webhook endpoint is live! Use POST to test.");
 });
 app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+  console.log("\n================= 🔔 WEBHOOK HIT =================");
+
   try {
     const signature = req.headers["x-razorpay-signature"];
     const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
 
-    if (!signature || !secret) return res.status(400).json({ success: false });
+    console.log("➡️ Signature:", signature ? "Present" : "Missing");
+
+    if (!signature || !secret) {
+      console.log("❌ Missing signature or secret");
+      return res.status(400).json({ success: false });
+    }
 
     const body = req.body.toString("utf8");
 
     // ✅ Verify signature
     const expected = crypto.createHmac("sha256", secret).update(body).digest("hex");
+
     if (!crypto.timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex"))) {
+      console.log("❌ Signature verification FAILED");
       return res.status(400).json({ success: false });
     }
 
+    console.log("✅ Signature verified");
+
     const event = JSON.parse(body);
+    console.log("📦 Event:", event.event);
 
     // =====================================================
     // 💳 PAYMENT EVENTS
     // =====================================================
     if (["payment.captured", "payment.failed"].includes(event.event)) {
+
       const entity = event.payload?.payment?.entity;
-      if (!entity) return res.json({ success: true });
+      if (!entity) {
+        console.log("❌ No payment entity");
+        return res.json({ success: true });
+      }
 
       const paymentId = entity.id;
       const orderId = entity.order_id;
       const status = entity.status;
       const notes = entity.notes || {};
 
-      // 🔒 STEP 1: UPSERT PAYMENT (idempotent base)
+      console.log("💳 PaymentId:", paymentId);
+      console.log("🧾 OrderId:", orderId);
+      console.log("📊 Status:", status);
+      console.log("📝 Notes:", notes);
+
+      // 🔥 TOKEN FOR AUTH
+      const token = notes.token;
+      const userClient = token ? getUserClient(`Bearer ${token}`) : null;
+
+      console.log("🔐 Token:", token ? "Present" : "Missing");
+
+      // 🔒 STEP 1: UPSERT
       let { data: payment } = await supabaseAdmin
         .from("razorpay_payments")
         .upsert({
@@ -687,21 +714,24 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
           sell_id: notes.sell_id || null,
           buyer_address: notes.buyer_address || null,
           product_symbol: notes.symbol || null,
-          items: notes.items ? JSON.parse(notes.items) : null,
+          items: notes.items ? safeParse(notes.items) : null,
           amount: entity.amount / 100,
           status: "created",
         }, { onConflict: "razorpay_order_id" })
         .select()
         .maybeSingle();
 
+      console.log("🗂️ DB Payment Row:", payment);
+
       if (!payment) return res.json({ success: true });
 
-      // 🛑 STEP 2: Idempotency check
+      // 🛑 IDEMPOTENCY
       if (["paid", "processing", "failed"].includes(payment.status)) {
+        console.log("⚠️ Already processed:", payment.status);
         return res.json({ success: true });
       }
 
-      // 🔒 STEP 3: LOCK ROW (atomic)
+      // 🔒 LOCK
       const { data: locked } = await supabaseAdmin
         .from("razorpay_payments")
         .update({ status: "processing" })
@@ -710,31 +740,49 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         .select()
         .maybeSingle();
 
-      if (!locked) return res.json({ success: true });
+      console.log("🔒 Locked Row:", locked);
+
+      if (!locked) {
+        console.log("❌ Failed to lock row");
+        return res.json({ success: true });
+      }
 
       try {
+
         // =====================================================
-        // ✅ SUCCESS PAYMENT
+        // ✅ SUCCESS
         // =====================================================
         if (status === "captured") {
 
+          console.log("✅ Processing SUCCESS payment");
+
           // ⭐ PREMIUM
           if (locked.product_symbol?.startsWith("premium_")) {
+
             const planAmount = parseInt(locked.product_symbol.split("_")[1]);
             let days = 0;
+
             if (planAmount === 99) days = 30;
             else if (planAmount === 299) days = 90;
             else if (planAmount === 999) days = 365;
 
-            if (days > 0) {
-              await supabaseAdmin.rpc("apply_paid_plan", {
+            console.log("⭐ Premium Plan:", planAmount, "Days:", days);
+
+            if (days > 0 && userClient) {
+              const { error } = await userClient.rpc("apply_paid_plan", {
                 p_user_id: locked.user_id,
                 p_days: days,
               });
+
+              console.log("📡 apply_paid_plan:", error || "SUCCESS");
             }
-          } 
-          // 🛒 MULTI PRODUCT
+          }
+
+          // 🛒 PRODUCTS
           else {
+
+            console.log("🛒 Processing products");
+
             const items = Array.isArray(locked.items)
               ? locked.items
               : [{
@@ -745,6 +793,8 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
                   buyer_address: locked.buyer_address,
                 }];
 
+            console.log("📦 Items:", items);
+
             const formattedItems = items.map(i => ({
               product_type: i.product_type,
               product_id: i.product_id,
@@ -753,15 +803,21 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
               buyer_address: i.buyer_address ?? null,
             }));
 
-            if (formattedItems.length > 0) {
-              await supabaseAdmin.rpc("finalize_purchase", {
+            console.log("🧾 Formatted Items:", formattedItems);
+
+            if (formattedItems.length > 0 && userClient) {
+              const { error } = await userClient.rpc("finalize_purchase", {
                 p_buyer_id: locked.user_id,
-                p_items: JSON.stringify(formattedItems), // ✅ critical
+                p_items: formattedItems, // ✅ FIXED
               });
+
+              console.log("📡 finalize_purchase:", error || "SUCCESS");
+            } else {
+              console.log("❌ Missing items or token");
             }
           }
 
-          // 🧾 TRANSACTION (idempotent safe)
+          // 🧾 TRANSACTION
           await supabaseAdmin.from("transactions").upsert({
             user_id: locked.user_id,
             type: "buy",
@@ -769,6 +825,8 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             status: "completed",
             provider_tx_id: paymentId,
           }, { onConflict: "provider_tx_id" });
+
+          console.log("🧾 Transaction inserted");
 
           // 💰 MONEY FLOW
           await supabaseAdmin.from("money_flow").insert({
@@ -778,17 +836,24 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
             meta: { order_id: orderId, payment_id: paymentId },
           });
 
-          // ✅ FINAL STATE
+          console.log("💰 Money flow inserted");
+
+          // FINAL
           await supabaseAdmin
             .from("razorpay_payments")
             .update({ status: "paid", razorpay_payment_id: paymentId })
             .eq("razorpay_order_id", orderId);
+
+          console.log("✅ Payment marked as PAID");
         }
 
         // =====================================================
-        // ❌ FAILED PAYMENT
+        // ❌ FAILED
         // =====================================================
         if (status === "failed") {
+
+          console.log("❌ Payment FAILED");
+
           await supabaseAdmin
             .from("razorpay_payments")
             .update({ status: "failed", razorpay_payment_id: paymentId })
@@ -804,7 +869,7 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
         }
 
       } catch (err) {
-        console.error("🔥 WEBHOOK ERROR:", err);
+        console.error("🔥 PROCESS ERROR:", err);
 
         await supabaseAdmin
           .from("razorpay_payments")
@@ -816,9 +881,10 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     }
 
     // =====================================================
-    // 💸 PAYOUT EVENTS (SAFE)
+    // 💸 PAYOUT
     // =====================================================
     if (event.event?.startsWith("payout.")) {
+
       const payout = event.payload?.payout?.entity;
       if (!payout) return res.json({ success: true });
 
@@ -826,39 +892,29 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
       const status = payout.status;
       const amount = payout.amount / 100;
       const user_id = payout.notes?.user_id;
+      const token = payout.notes?.token;
 
-      if (!user_id) return res.json({ success: true });
+      const userClient = token ? getUserClient(`Bearer ${token}`) : null;
+
+      console.log("💸 Payout:", payoutId, status, amount);
 
       try {
-        if (status === "processed") {
-          await supabaseAdmin.rpc("execute_withdraw_earnings", {
+
+        if (status === "processed" && userClient) {
+
+          const { error } = await userClient.rpc("execute_withdraw_earnings", {
             p_user_id: user_id,
             p_amount: amount,
             p_razorpay_transfer_id: payoutId,
           });
+
+          console.log("📡 execute_withdraw:", error || "SUCCESS");
 
           await supabaseAdmin.from("transactions").upsert({
             user_id,
             type: "withdraw",
             amount,
             status: "completed",
-            provider_tx_id: payoutId,
-          }, { onConflict: "provider_tx_id" });
-
-          await supabaseAdmin.from("money_flow").insert({
-            user_id,
-            type: "withdraw",
-            amount,
-            meta: { payout_id: payoutId },
-          });
-        }
-
-        if (status === "failed") {
-          await supabaseAdmin.from("transactions").upsert({
-            user_id,
-            type: "withdraw",
-            amount,
-            status: "failed",
             provider_tx_id: payoutId,
           }, { onConflict: "provider_tx_id" });
         }
@@ -877,6 +933,15 @@ app.post("/razorpay/webhook", express.raw({ type: "application/json" }), async (
     return res.status(500).json({ success: false });
   }
 });
+
+// 🔥 Safe JSON parse
+function safeParse(val) {
+  try {
+    return typeof val === "string" ? JSON.parse(val) : val;
+  } catch {
+    return null;
+  }
+}
 
 
 // POST /api/verify-admin-key
