@@ -691,8 +691,10 @@ app.post("/razorpay/webhook", async (req, res) => {
 
       // Insert if missing
       if (!payment) {
-        console.log("🆕 Payment not found, inserting...");
         const notes = entity.notes || {};
+        console.log("📝 Raw notes.items received:", notes.items);
+        const itemsJSON = notes.items ? JSON.stringify(notes.items) : null;
+
         const { data: newPayment } = await supabaseAdmin
           .from("razorpay_payments")
           .insert({
@@ -705,9 +707,10 @@ app.post("/razorpay/webhook", async (req, res) => {
             sell_id: notes.sell_id || null,
             buyer_address: notes.buyer_address || null,
             product_symbol: notes.symbol || null,
-            items: notes.items ? JSON.stringify(notes.items) : null,
+            items: itemsJSON,
             amount: entity.amount / 100,
             status: "created",
+            raw_event: entity
           })
           .select()
           .maybeSingle();
@@ -752,16 +755,27 @@ app.post("/razorpay/webhook", async (req, res) => {
             }
           } else {
             // 🛒 Multi-product purchase
-            console.log("🛒 Processing multi-product purchase");
-            let items = locked.items ? JSON.parse(locked.items) : [
-              {
-                product_type: locked.product_type,
-                product_id: locked.product_id,
-                quantity: locked.quantity,
-                sell_id: locked.sell_id,
-                buyer_address: locked.buyer_address,
-              },
-            ];
+            let items = [];
+            if (locked.items) {
+              try {
+                items = JSON.parse(locked.items);
+              } catch (e) {
+                console.error("⚠ Failed to parse items JSON, fallback to single product", e);
+              }
+            }
+
+            if (items.length === 0) {
+              items = [
+                {
+                  product_type: locked.product_type,
+                  product_id: locked.product_id,
+                  quantity: locked.quantity,
+                  sell_id: locked.sell_id,
+                  buyer_address: locked.buyer_address,
+                },
+              ];
+            }
+
             console.log("📦 Items to purchase:", items);
 
             if (items.length > 0) {
@@ -894,8 +908,6 @@ app.post("/razorpay/webhook", async (req, res) => {
     return res.status(500).json({ success: false });
   }
 });
-
-export default app;
 // POST /api/verify-admin-key
 app.post("/api/verify-admin-key", async (req, res) => {
   try {
