@@ -908,6 +908,7 @@ app.post("/razorpay/webhook", async (req, res) => {
     return res.status(500).json({ success: false });
   }
 });
+  export default app;
 // POST /api/verify-admin-key
 app.post("/api/verify-admin-key", async (req, res) => {
   try {
