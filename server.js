@@ -644,17 +644,6 @@ cron.schedule("0 0 * * *", async () => {
 app.get("/", (req, res) => res.send("🚀 Server is running!"));
 app.get("/razorpay/webhook", (req, res) => {
   res.send("Webhook endpoint is live! Use POST to test.");
-import express from "express";
-import crypto from "crypto";
-import { createClient } from "@supabase/supabase-js";
-
-const app = express();
-app.use(express.raw({ type: "application/json" }));
-
-const supabaseAdmin = createClient(
-  process.env.SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
 
 app.post("/razorpay/webhook", async (req, res) => {
   try {
