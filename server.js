@@ -901,6 +901,9 @@ app.post(
   }
 );
 
+// ✅ JSON middleware (after webhook)
+app.use(express.json());  
+
 
 // POST /api/verify-admin-key
 app.post("/api/verify-admin-key", async (req, res) => {
