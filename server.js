@@ -3538,7 +3538,7 @@ app.post("/resell/list", requireAuth, async (req, res) => {
         }
       }
     }
-const supabaseUserClient = supabase.auth.setAuth(req.user.access_token);
+const supabaseUser = getUserClient(req.headers.authorization);
     // ----------------------------
     // 3️⃣ Call SQL function to list product for resell
     // ----------------------------
