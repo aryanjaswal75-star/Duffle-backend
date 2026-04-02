@@ -3538,11 +3538,11 @@ app.post("/resell/list", requireAuth, async (req, res) => {
         }
       }
     }
-const supabaseUser = getUserClient(req.headers.authorization);
+
     // ----------------------------
     // 3️⃣ Call SQL function to list product for resell
     // ----------------------------
-    const { data, error } = await supabase.rpc("list_product_for_resell", {
+    const { data, error } = await supabaseAdmin.rpc("list_product_for_resell", {
       p_user_id: user_id,
       p_product_type: product_type,
       p_product_id: product_id,
@@ -4171,7 +4171,7 @@ app.post("/resell/cancel", requireAuth, async (req, res) => {
     }
 
     // 1️⃣ Try normal RPC
-    const { data, error } = await supabase.rpc("cancel_resell_by_product", {
+    const { data, error } = await supabaseAdmin.rpc("cancel_resell_by_product", {
       p_user_id: user_id,
       p_product_type: product_type,
       p_product_id: product_id,
