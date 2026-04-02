@@ -828,17 +828,14 @@ app.post(
             // =====================================================
             // 🧾 TRANSACTION LOG
             // =====================================================
-            await supabaseAdmin.from("transactions").upsert(
-              {
-                user_id: locked.user_id,
-                type: "buy",
-                amount: locked.amount,
-                status: "completed",
-                provider_tx_id: paymentId,
-              },
-              { onConflict: "provider_tx_id" }
-            );
-
+                    
+            await supabaseAdmin.from("transactions").insert({
+              user_id: locked.user_id,
+              type: "buy",
+              amount: locked.amount,
+              status: "completed",
+              provider_tx_id: paymentId,
+            });
             // =====================================================
             // 💰 MONEY FLOW
             // =====================================================
@@ -898,51 +895,58 @@ app.post(
       // 💸 PAYOUT EVENTS
       // =====================================================
       if (event.event?.startsWith("payout.")) {
-        const payout = event.payload?.payout?.entity;
-        if (!payout) return res.json({ success: true });
+  const payout = event.payload?.payout?.entity;
+  if (!payout) return res.json({ success: true });
 
-        const payoutId = payout.id;
-        const amount = payout.amount / 100;
-        const status = payout.status;
-        const user_id = payout.notes?.user_id;
+  const payoutId = payout.id;
+  const amount = payout.amount / 100;
+  const status = payout.status;
+  const user_id = payout.notes?.user_id;
 
-        if (!user_id) return res.json({ success: true });
+  if (!user_id) return res.json({ success: true });
 
-        try {
-          // 🔒 DUPLICATE CHECK
-          const { data: existing } = await supabaseAdmin
-            .from("money_flow")
-            .select("id")
-            .eq("type", "withdraw")
-            .eq("meta->>transfer_id", payoutId)
-            .maybeSingle();
+  try {
+    // 🔒 DUPLICATE CHECK
+    const { data: existing } = await supabaseAdmin
+      .from("money_flow")
+      .select("id")
+      .eq("type", "withdraw")
+      .eq("meta->>transfer_id", payoutId)
+      .maybeSingle();
 
-          if (existing) return res.json({ success: true });
+    if (existing) return res.json({ success: true });
 
-          if (status === "processed") {
-            const { error } = await supabaseAdmin.rpc(
-              "execute_withdraw_earnings",
-              {
-                p_user_id: user_id,
-                p_amount: amount,
-                p_razorpay_transfer_id: payoutId,
-              }
-            );
-
-            if (error) throw error;
-
-            console.log("✅ PAYOUT SUCCESS");
-          }
-
-          if (status === "failed") {
-            console.log("❌ PAYOUT FAILED");
-          }
-        } catch (err) {
-          console.error("🔥 PAYOUT ERROR:", err);
+    if (status === "processed") {
+      // Execute withdraw earnings RPC
+      const { error } = await supabaseAdmin.rpc(
+        "execute_withdraw_earnings",
+        {
+          p_user_id: user_id,
+          p_amount: amount,
+          p_razorpay_transfer_id: payoutId,
         }
+      );
+      if (error) throw error;
 
-        return res.json({ success: true });
-      }
+      console.log("✅ PAYOUT SUCCESS");
+
+      // 🧾 TRANSACTION LOG FOR SUCCESSFUL WITHDRAW
+      await supabaseAdmin.from("transactions").insert({
+        user_id: user_id,
+        type: "withdraw",
+        amount: amount,
+        status: "completed",
+        provider_tx_id: payoutId,
+      });
+    } else if (status === "failed") {
+      console.log("❌ PAYOUT FAILED");
+    }
+  } catch (err) {
+    console.error("🔥 PAYOUT ERROR:", err);
+  }
+
+  return res.json({ success: true });
+}
 
       console.log("ℹ️ Unhandled:", event.event);
       return res.json({ success: true });
