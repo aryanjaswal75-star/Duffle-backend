@@ -3115,39 +3115,39 @@ app.get('/api/resell/all', async (req, res) => {
 
     // ================= FORMAT =================
     const products = [
-      ...digitalData.map(item => {
-        const p = item.digital_product_id || {};
-        return {
-          id: item.id,
-          seller_id: item.seller_id,
-          type: 'digital',
-          symbol: p.symbol || null,
-          name: p.name || "Unknown",
-          image: p.image_url || null,
-          stock: p.stock || 0,
-          quantity: item.quantity,
-          price: item.sell_price,
-          created_at: item.created_at
-        };
-      }),
+  ...digitalData.map(item => {
+    const p = item.digital_product_id || {};
+    return {
+      id: item.id,                  // listing id
+      seller_id: item.seller_id,    // seller
+      type: 'digital',
+      symbol: p.symbol || null,     // platform product symbol
+      name: p.name || "Unknown",    // platform product name
+      image: p.image_url || null,   // platform product image
+      stock: item.quantity,         // seller available quantity
+      quantity: item.quantity,      // seller listed quantity
+      price: item.sell_price,       // seller price
+      created_at: item.created_at
+    };
+  }),
 
-      ...physicalData.map(item => {
-        const p = item.physical_product_id || {};
-        return {
-          id: item.id,
-          seller_id: item.seller_id,
-          type: 'physical',
-          symbol: p.symbol || null,
-          name: p.name || "Unknown",
-          image: p.image_url || null,
-          stock: p.stock || 0,
-          returnable: p.returnable || false,
-          quantity: item.quantity,
-          price: item.sell_price,
-          created_at: item.created_at
-        };
-      })
-    ];
+  ...physicalData.map(item => {
+    const p = item.physical_product_id || {};
+    return {
+      id: item.id,
+      seller_id: item.seller_id,
+      type: 'physical',
+      symbol: p.symbol || null,
+      name: p.name || "Unknown",
+      image: p.image_url || null,
+      returnable: p.returnable || false,
+      stock: item.quantity,         // seller quantity
+      quantity: item.quantity,
+      price: item.sell_price,       // seller price
+      created_at: item.created_at
+    };
+  })
+];
 
     // Sort newest first
     products.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
