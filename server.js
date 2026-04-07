@@ -2974,7 +2974,7 @@ app.post(
 
       // Call RPC
       const { data, error } = await supabaseAdmin.rpc(
-        "admin_purchase_user_listed_products",
+        "admin_purchase_user_listed_products_random",
         {
           p_total_amount: total_amount,
           p_product_type: product_type
