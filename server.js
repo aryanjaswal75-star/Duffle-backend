@@ -3702,8 +3702,6 @@ app.get("/physical/get-addresses", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
-// GET /resell/my - logged-in user's resale listings
-// GET /resell/my - logged-in user's resale listings
 // GET /api/resell/all
 // GET /api/resell/all
 app.get('/api/resell/all', async (req, res) => {
