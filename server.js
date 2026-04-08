@@ -3657,9 +3657,8 @@ app.get("/resell/my", requireAuth, async (req, res) => {
     const listings = [
       // Digital
       ...(digitalData?.map(item => ({
-        id: item.id, // user_sell_product ID (listing)
-        product_id: item.digital_product_id?.id ?? item.id, // original product ID
         type: "digital",
+        product_id: item.digital_product_id?.id ?? item.id, // <- use digital product id or fallback to listing id
         symbol: item.digital_product_id?.symbol ?? "",
         name: item.digital_product_id?.name ?? "",
         image: item.digital_product_id?.image_url ?? "",
@@ -3673,9 +3672,8 @@ app.get("/resell/my", requireAuth, async (req, res) => {
 
       // Physical
       ...(physicalData?.map(item => ({
-        id: item.id, // user_sell_product ID (listing)
-        product_id: item.physical_product_id?.id ?? item.id, // original product ID
         type: "physical",
+        product_id: item.physical_product_id?.id ?? item.id, // <- use physical product id or fallback
         symbol: item.physical_product_id?.symbol ?? "",
         name: item.physical_product_id?.name ?? "",
         image: item.physical_product_id?.image_url ?? "",
@@ -3693,7 +3691,6 @@ app.get("/resell/my", requireAuth, async (req, res) => {
     // ---------------- Sort by created_at descending ----------------
     listings.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-    // ---------------- Return response ----------------
     res.json({
       success: true,
       total_listed: listings.length,
