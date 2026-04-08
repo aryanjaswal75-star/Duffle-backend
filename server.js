@@ -3149,7 +3149,93 @@ app.get("/purchases", requireAuth, async (req, res) => {
     return res.status(500).json({ error: "Failed to fetch purchases" });
   }
 });
+// GET /purchases/:purchase_id - fetch single purchase with full product details
+app.get("/purchases/:purchase_id", requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id;
+    const { purchase_id } = req.params;
 
+    // Fetch purchase with product info
+    const { data, error } = await supabase
+      .from("purchases")
+      .select(`
+        id,
+        quantity,
+        price,
+        total_amount,
+        status,
+        source,
+        created_at,
+        digital_product_id (
+          id,
+          name,
+          symbol,
+          image_url,
+          all_images,
+          max_resell_price,
+          description
+        ),
+        physical_product_id (
+          id,
+          name,
+          symbol,
+          image_url,
+          all_images,
+          max_resell_price,
+          description,
+          returnable
+        )
+      `)
+      .eq("user_id", user_id)
+      .eq("id", purchase_id)
+      .single();
+
+    if (error || !data) return res.status(404).json({ error: "Purchase not found" });
+
+    // Map product data
+    let product;
+    if (data.digital_product_id) {
+      product = {
+        type: "digital",
+        id: data.digital_product_id.id,
+        name: data.digital_product_id.name,
+        symbol: data.digital_product_id.symbol,
+        main_image: data.digital_product_id.image_url,
+        all_images: data.digital_product_id.all_images || [],
+        max_resell_price: data.digital_product_id.max_resell_price,
+        description: data.digital_product_id.description,
+      };
+    } else if (data.physical_product_id) {
+      product = {
+        type: "physical",
+        id: data.physical_product_id.id,
+        name: data.physical_product_id.name,
+        symbol: data.physical_product_id.symbol,
+        main_image: data.physical_product_id.image_url,
+        all_images: data.physical_product_id.all_images || [],
+        max_resell_price: data.physical_product_id.max_resell_price,
+        returnable: data.physical_product_id.returnable,
+        description: data.physical_product_id.description,
+      };
+    } else {
+      return res.status(404).json({ error: "No product found for this purchase" });
+    }
+
+    return res.json({
+      purchase_id: data.id,
+      quantity: data.quantity,
+      price: data.price,
+      total_amount: data.total_amount,
+      status: data.status,
+      source: data.source,
+      created_at: data.created_at,
+      product,
+    });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: "Failed to fetch purchase" });
+  }
+});
 // POST /buy - initiate purchase
 // =======================
 // 🛒 BUY API (FINAL FIXED)
