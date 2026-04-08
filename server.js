@@ -3062,109 +3062,7 @@ app.get('/api/products/physical', async (req, res) => {
   }
 });
 
-// GET /api/resell/all
-// GET /api/resell/all
-app.get('/api/resell/all', async (req, res) => {
-  try {
-    // ================= DIGITAL =================
-    const { data: digitalData, error: digitalError } = await supabase
-      .from('user_sell_products')
-      .select(`
-        id,
-        seller_id,
-        product_type,
-        quantity,
-        sell_price,
-        created_at,
-        digital_product_id (
-          symbol,
-          name,
-          image_url,
-          stock,
-          max_resell_price
-        )
-      `)
-      .eq('status', 'listed')
-      .eq('product_type', 'digital');
 
-    if (digitalError) throw digitalError;
-
-    // ================= PHYSICAL =================
-    const { data: physicalData, error: physicalError } = await supabase
-      .from('user_sell_products')
-      .select(`
-        id,
-        seller_id,
-        product_type,
-        quantity,
-        sell_price,
-        created_at,
-        physical_product_id (
-          symbol,
-          name,
-          image_url,
-          stock,
-          max_resell_price,
-          returnable
-        )
-      `)
-      .eq('status', 'listed')
-      .eq('product_type', 'physical');
-
-    if (physicalError) throw physicalError;
-
-    // ================= FORMAT =================
-    const products = [
-      ...digitalData.map(item => {
-        const p = item.digital_product_id || {};
-        return {
-          id: item.id,
-          seller_id: item.seller_id,
-          type: 'digital',
-          symbol: p.symbol || null,
-          name: p.name || "Unknown",
-          image: p.image_url || null,
-          stock: p.stock || 0,
-          quantity: item.quantity,
-          price: item.sell_price,
-          created_at: item.created_at
-        };
-      }),
-
-      ...physicalData.map(item => {
-        const p = item.physical_product_id || {};
-        return {
-          id: item.id,
-          seller_id: item.seller_id,
-          type: 'physical',
-          symbol: p.symbol || null,
-          name: p.name || "Unknown",
-          image: p.image_url || null,
-          stock: p.stock || 0,
-          quantity: item.quantity,
-          price: item.sell_price,
-          created_at: item.created_at
-        };
-      })
-    ];
-
-    // Sort newest first
-    products.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-
-    res.json({
-      success: true,
-      total: products.length,
-      products
-    });
-
-  } catch (err) {
-    console.error("[RESELL ALL ERROR]", err);
-    res.status(500).json({
-      success: false,
-      error: "Failed to fetch resell products"
-    });
-  }
-});
 
 // ============================
 // GET /purchases - logged-in user's successful purchases
@@ -3700,6 +3598,118 @@ app.get("/physical/get-addresses", requireAuth, async (req, res) => {
     res.status(400).json({ success: false, error: err.message });
   }
 });
+// GET /resell/my - logged-in user's resale listings
+app.get("/resell/my", requireAuth, async (req, res) => {
+  try {
+    const user_id = req.user.id;
+
+    // ---------------- Fetch digital resale products ----------------
+    const { data: digitalData, error: digitalError } = await supabase
+      .from("user_sell_products")
+      .select(`
+        id,
+        quantity,
+        sell_price,
+        created_at,
+        status,
+        digital_product_id (
+          id,
+          symbol,
+          name,
+          image_url,
+          stock,
+          max_resell_price
+        )
+      `)
+      .eq("seller_id", user_id)
+      .eq("product_type", "digital")
+      .order("created_at", { ascending: false });
+
+    if (digitalError) throw digitalError;
+
+    // ---------------- Fetch physical resale products ----------------
+    const { data: physicalData, error: physicalError } = await supabase
+      .from("user_sell_products")
+      .select(`
+        id,
+        quantity,
+        sell_price,
+        created_at,
+        status,
+        seller_pickup_address,
+        physical_product_id (
+          id,
+          symbol,
+          name,
+          image_url,
+          stock,
+          max_resell_price,
+          returnable
+        )
+      `)
+      .eq("seller_id", user_id)
+      .eq("product_type", "physical")
+      .order("created_at", { ascending: false });
+
+    if (physicalError) throw physicalError;
+
+    // ---------------- Format response ----------------
+    const listings = [
+      // Digital
+      ...(digitalData?.map(item => ({
+        id: item.id, // user_sell_product ID (listing)
+        product_id: item.digital_product_id?.id ?? item.id, // original product ID
+        type: "digital",
+        symbol: item.digital_product_id?.symbol ?? "",
+        name: item.digital_product_id?.name ?? "",
+        image: item.digital_product_id?.image_url ?? "",
+        stock: item.digital_product_id?.stock !== undefined ? Number(item.digital_product_id.stock) : undefined,
+        max_resell_price: item.digital_product_id?.max_resell_price !== undefined ? Number(item.digital_product_id.max_resell_price) : undefined,
+        quantity: item.quantity !== undefined ? Number(item.quantity) : 0,
+        sell_price: item.sell_price !== undefined ? Number(item.sell_price) : 0,
+        created_at: item.created_at ?? new Date().toISOString(),
+        status: item.status ?? "listed"
+      })) || []),
+
+      // Physical
+      ...(physicalData?.map(item => ({
+        id: item.id, // user_sell_product ID (listing)
+        product_id: item.physical_product_id?.id ?? item.id, // original product ID
+        type: "physical",
+        symbol: item.physical_product_id?.symbol ?? "",
+        name: item.physical_product_id?.name ?? "",
+        image: item.physical_product_id?.image_url ?? "",
+        stock: item.physical_product_id?.stock !== undefined ? Number(item.physical_product_id.stock) : undefined,
+        max_resell_price: item.physical_product_id?.max_resell_price !== undefined ? Number(item.physical_product_id.max_resell_price) : undefined,
+        returnable: item.physical_product_id?.returnable ?? false,
+        seller_pickup_address: item.seller_pickup_address ?? null,
+        quantity: item.quantity !== undefined ? Number(item.quantity) : 0,
+        sell_price: item.sell_price !== undefined ? Number(item.sell_price) : 0,
+        created_at: item.created_at ?? new Date().toISOString(),
+        status: item.status ?? "listed"
+      })) || [])
+    ];
+
+    // ---------------- Sort by created_at descending ----------------
+    listings.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+    // ---------------- Return response ----------------
+    res.json({
+      success: true,
+      total_listed: listings.length,
+      listings
+    });
+
+  } catch (err) {
+    console.error("[MY RESELL ERROR]", err);
+    res.status(500).json({
+      success: false,
+      total_listed: 0,
+      listings: [],
+      error: "Failed to fetch your resale listings"
+    });
+  }
+});
 // GET /api/resell/all
 // GET /api/resell/all
 app.get('/api/resell/all', async (req, res) => {
@@ -3779,7 +3789,6 @@ app.get('/api/resell/all', async (req, res) => {
           name: p.name || "Unknown",
           image: p.image_url || null,
           stock: p.stock || 0,
-          returnable: p.returnable || false,
           quantity: item.quantity,
           price: item.sell_price,
           created_at: item.created_at
