@@ -3080,6 +3080,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
         price,
         total_amount,
         status,
+        source,
         created_at,
         digital_product_id (
           id,
@@ -3117,6 +3118,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
             price: p.price,
             total_amount: p.total_amount,
             status: p.status,
+            source: p.source,  
             created_at: p.created_at,
           };
         } else if (p.physical_product_id) {
@@ -3133,6 +3135,7 @@ app.get("/purchases", requireAuth, async (req, res) => {
             price: p.price,
             total_amount: p.total_amount,
             status: p.status,
+            source: p.source,  
             created_at: p.created_at,
           };
         }
