@@ -3467,37 +3467,38 @@ cron.schedule("0 3 * * *", async () => {
   }
 });
 // POST /resell/list
+// POST /resell/list
 app.post("/resell/list", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
-    const { product_type, symbol, quantity, sell_price, pickup_address } = req.body;
+    const { purchase_id, quantity, sell_price, pickup_address } = req.body;
 
     // ----------------------------
     // 0️⃣ Validate required fields
     // ----------------------------
-    if (!product_type || !symbol || !quantity || !sell_price) {
+    if (!purchase_id || !quantity || !sell_price) {
       throw new Error("Missing required fields");
     }
 
-    if (!["digital", "physical"].includes(product_type)) {
-      throw new Error("Invalid product type");
+    if (quantity <= 0 || sell_price <= 0) {
+      throw new Error("Quantity and sell price must be greater than 0");
     }
 
     // ----------------------------
-    // 1️⃣ Resolve product ID by symbol & type
+    // 1️⃣ Fetch purchase details
     // ----------------------------
-    const productTable = product_type === "digital" ? "products" : "physical_products";
-    const { data: productData, error: prodError } = await supabase
-      .from(productTable)
-      .select("id")
-      .eq("symbol", symbol)
-      .eq("is_active", true)
+    const { data: purchaseData, error: purchaseError } = await supabase
+      .from("purchases")
+      .select("*")
+      .eq("id", purchase_id)
+      .eq("user_id", user_id)
       .maybeSingle();
 
-    if (prodError) throw prodError;
-    if (!productData) throw new Error("Product not found");
+    if (purchaseError) throw purchaseError;
+    if (!purchaseData) throw new Error("Purchase not found");
 
-    const product_id = productData.id;
+    const product_type = purchaseData.digital_product_id ? "digital" : "physical";
+    const product_id = purchaseData.digital_product_id || purchaseData.physical_product_id;
 
     // ----------------------------
     // 2️⃣ Resolve pickup address for physical products
@@ -3544,7 +3545,7 @@ app.post("/resell/list", requireAuth, async (req, res) => {
     res.json({
       success: true,
       message: "Product listed for resell",
-      pickup_address: finalPickupAddress, // resolved address
+      pickup_address: finalPickupAddress,
       listing: data ? data[0] : null
     });
 
