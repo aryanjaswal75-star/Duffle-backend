@@ -3531,7 +3531,7 @@ app.post("/resell/list", requireAuth, async (req, res) => {
     const { data, error } = await supabaseAdmin.rpc("list_product_for_resell", {
       p_user_id: user_id,
       p_product_type: product_type,
-      p_product_id: product_id,
+      p_purchase_id: purchase_id, // ✅ correct
       p_quantity: quantity,
       p_sell_price: sell_price,
       p_pickup_address: finalPickupAddress || null
