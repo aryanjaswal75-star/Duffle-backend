@@ -1903,29 +1903,67 @@ app.get("/product/:identifier", async (req, res) => {
     }
 
     // =========================================================
-    // 🔥 CASE 2: FILTER BY seller_id + price
-    // =========================================================
-    if (seller_id && price) {
-      const filtered = (sellerListings || []).filter(
-        (s) =>
-          String(s.seller_id) === String(seller_id) &&
-          Number(s.sell_price) === Number(price)
-      );
+// 🔥 CASE 2: STRICT seller_id + price (NO PLATFORM)
+// =========================================================
+if (seller_id || price) {
+  // ❌ enforce BOTH required
+  if (!seller_id || !price) {
+    return res.status(400).json({
+      success: false,
+      error: "seller_id and price both are required",
+    });
+  }
 
-      const totalQty = filtered.reduce((sum, i) => sum + (i.quantity || 0), 0);
+  // ✅ CLEAN PRICE (fix 225} bug)
+  const cleanPrice = Number(String(price).replace(/[^\d.]/g, ""));
 
-      baseProduct.sellers = [
-        {
-          seller_id,
-          price: Number(price),
-          quantity_left: totalQty,
-          max_resell_price: Number(price) * 1.5,
-          symbol: product.symbol || product.id,
-        },
-      ];
+  if (isNaN(cleanPrice)) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid price",
+    });
+  }
 
-      return res.json({ success: true, product: baseProduct });
-    }
+  // ✅ STRICT FILTER (product_id + seller_id + price)
+  const filtered = (sellerListings || []).filter(
+    (s) =>
+      String(s.seller_id) === String(seller_id) &&
+      Number(s.sell_price) === cleanPrice
+  );
+
+  // ❌ if no match → DO NOT FALLBACK
+  if (filtered.length === 0) {
+    return res.status(404).json({
+      success: false,
+      error: "No matching seller listing found",
+    });
+  }
+
+  // ✅ STRICT MERGE
+  const totalQty = filtered.reduce(
+    (sum, item) => sum + (item.quantity || 0),
+    0
+  );
+
+  baseProduct.sellers = [
+    {
+      product_id: product.id,
+      seller_id: seller_id,
+      price: cleanPrice,
+      quantity_left: totalQty,
+      max_resell_price: cleanPrice * 1.5,
+      symbol: product.symbol || product.id,
+    },
+  ];
+
+  // ❌ FORCE REMOVE PLATFORM
+  delete baseProduct.platform;
+
+  return res.json({
+    success: true,
+    product: baseProduct,
+  });
+}
 
     // =========================================================
     // 🔥 CASE 3: DEFAULT (ALL MERGED SELLERS)
