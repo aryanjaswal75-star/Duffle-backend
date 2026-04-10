@@ -1783,72 +1783,104 @@ app.get("/products", async (req, res) => {
   if (error) return res.status(400).json({ success: false, error: error.message });
   res.json({ success: true, products: data });
 });
-// GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
-// GET SINGLE PRODUCT (DIGITAL OR PHYSICAL)
+// GET SINGLE PRODUCT (DIGITAL OR PHYSICAL) - FINAL VERSION
 app.get("/product/:identifier", async (req, res) => {
   try {
     const { identifier } = req.params;
-    const id = identifier.trim();
+    const id = identifier?.trim();
 
     if (!id) {
-      return res.status(400).json({ success: false, error: "Product identifier required" });
+      return res.status(400).json({
+        success: false,
+        error: "Product identifier required",
+      });
     }
 
     // -----------------------
-    // 1️⃣ Detect if UUID or symbol
+    // 1️⃣ Detect UUID
     // -----------------------
-    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+    const isUUID =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
     let product = null;
     let productType = null;
 
     // -----------------------
-    // 2️⃣ Try fetching digital product
+    // 2️⃣ Fetch DIGITAL
     // -----------------------
-    const { data: digitalProduct, error: digitalErr } = await supabase
+    let digitalQuery = supabase
       .from("products")
-      .select("id,symbol,name,description,image_url,all_images,price,stock,max_resell_price")
-      .eq(isUUID ? "id" : "symbol", id)
-      .eq("is_active", true)
-      .maybeSingle();
+      .select(
+        "id,symbol,name,description,image_url,all_images,price,stock,max_resell_price"
+      )
+      .eq("is_active", true);
+
+    digitalQuery = isUUID
+      ? digitalQuery.eq("id", id)
+      : digitalQuery.eq("symbol", id);
+
+    const { data: digitalProducts, error: digitalErr } =
+      await digitalQuery;
 
     if (digitalErr) throw digitalErr;
 
-    if (digitalProduct) {
-      product = digitalProduct;
+    if (digitalProducts && digitalProducts.length === 1) {
+      product = digitalProducts[0];
       productType = "digital";
-    } else {
-      // -----------------------
-      // 3️⃣ Try fetching physical product
-      // -----------------------
-      const { data: physicalProduct, error: physicalErr } = await supabase
+    }
+
+    // -----------------------
+    // 3️⃣ Fetch PHYSICAL (if not found)
+    // -----------------------
+    if (!product) {
+      let physicalQuery = supabase
         .from("physical_products")
-        .select("id,symbol,name,description,image_url,all_images,price,stock,max_resell_price,returnable")
-        .eq(isUUID ? "id" : "symbol", id)
-        .eq("is_active", true)
-        .maybeSingle();
+        .select(
+          "id,symbol,name,description,image_url,all_images,price,stock,max_resell_price,returnable"
+        )
+        .eq("is_active", true);
+
+      physicalQuery = isUUID
+        ? physicalQuery.eq("id", id)
+        : physicalQuery.eq("symbol", id);
+
+      const { data: physicalProducts, error: physicalErr } =
+        await physicalQuery;
 
       if (physicalErr) throw physicalErr;
 
-      if (physicalProduct) {
-        product = physicalProduct;
+      if (physicalProducts && physicalProducts.length === 1) {
+        product = physicalProducts[0];
         productType = "physical";
       }
     }
 
+    // -----------------------
+    // 4️⃣ Not found or duplicate safety
+    // -----------------------
     if (!product) {
-      return res.status(404).json({ success: false, error: "Product not found" });
+      return res.status(404).json({
+        success: false,
+        error: "Product not found or duplicate symbol",
+      });
     }
 
     // -----------------------
-    // 4️⃣ Merge images
+    // 5️⃣ Merge images
     // -----------------------
-    const allImages = [product.image_url].concat(product.all_images || []).filter(Boolean);
+    const allImages = [product.image_url]
+      .concat(product.all_images || [])
+      .filter(Boolean);
 
     // -----------------------
-    // 5️⃣ Fetch seller listing if exists
+    // 6️⃣ Fetch ALL seller listings
     // -----------------------
-    const { data: sellerListing, error: sellerErr } = await supabase
+    const column =
+      productType === "digital"
+        ? "digital_product_id"
+        : "physical_product_id";
+
+    const { data: sellerListings, error: sellerErr } = await supabase
       .from("user_sell_products")
       .select(`
         sell_price,
@@ -1859,16 +1891,38 @@ app.get("/product/:identifier", async (req, res) => {
           profile_image_url
         )
       `)
-      .eq(productType === "digital" ? "digital_product_id" : "physical_product_id", product.id)
+      .eq(column, product.id)
       .eq("product_type", productType)
-      .eq("status", "listed")
-      .limit(1)
-      .maybeSingle();
+      .eq("status", "listed");
 
     if (sellerErr) throw sellerErr;
 
     // -----------------------
-    // 6️⃣ Build normalized response
+    // 7️⃣ MERGE SELLERS (product_id + seller_id + price)
+    // -----------------------
+    const mergedMap = {};
+
+    for (const item of sellerListings || []) {
+      const key = `${product.id}_${item.seller_id}_${item.sell_price}`;
+
+      if (!mergedMap[key]) {
+        mergedMap[key] = {
+          product_id: product.id,
+          seller_id: item.seller_id,
+          name: item.users?.name || "Unknown",
+          profile_image: item.users?.profile_image_url || null,
+          price: Number(item.sell_price),
+          quantity: 0,
+        };
+      }
+
+      mergedMap[key].quantity += item.quantity || 0;
+    }
+
+    const mergedSellers = Object.values(mergedMap);
+
+    // -----------------------
+    // 8️⃣ Build product
     // -----------------------
     const baseProduct = {
       id: product.id,
@@ -1879,35 +1933,49 @@ app.get("/product/:identifier", async (req, res) => {
       quantity: product.stock,
       returnable: productType === "physical" ? product.returnable : false,
       mrp: product.max_resell_price || product.price,
-      type: productType
+      type: productType,
     };
 
-    if (sellerListing) {
-      baseProduct.seller = {
-        name: sellerListing.users?.name || "Unknown",
-        profile_image: sellerListing.users?.profile_image_url || null,
-        price: Number(sellerListing.sell_price),
-        quantity_left: sellerListing.quantity != null ? sellerListing.quantity : product.stock,
-        max_resell_price: Number(sellerListing.sell_price) * 1.5,
-        symbol: product.symbol || product.id
-      };
+    // -----------------------
+    // 9️⃣ Attach sellers OR platform
+    // -----------------------
+    if (mergedSellers.length > 0) {
+      baseProduct.sellers = mergedSellers
+        .map((s) => ({
+          product_id: s.product_id,
+          seller_id: s.seller_id,
+          name: s.name,
+          profile_image: s.profile_image,
+          price: s.price,
+          quantity_left: s.quantity,
+          max_resell_price: s.price * 1.5,
+          symbol: product.symbol || product.id,
+        }))
+        .sort((a, b) => a.price - b.price); // cheapest first
     } else {
       baseProduct.platform = {
         price: Number(product.price),
         quantity: product.stock,
-        max_resell_price: product.max_resell_price != null ? product.max_resell_price : product.price,
-        symbol: product.symbol || product.id
+        max_resell_price:
+          product.max_resell_price ?? product.price,
+        symbol: product.symbol || product.id,
       };
     }
 
     // -----------------------
-    // 7️⃣ Send response
+    // 🔟 Response
     // -----------------------
-    res.json({ success: true, product: baseProduct });
+    res.json({
+      success: true,
+      product: baseProduct,
+    });
 
   } catch (err) {
     console.error("❌ get single product error:", err);
-    res.status(500).json({ success: false, error: err.message || "Server error" });
+    res.status(500).json({
+      success: false,
+      error: err.message || "Server error",
+    });
   }
 });
 // ---------------------------
