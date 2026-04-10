@@ -1786,7 +1786,10 @@ app.get("/products", async (req, res) => {
 app.get("/product/:identifier", async (req, res) => {
   try {
     const { identifier } = req.params;
-    const { seller_id, price } = req.query;
+
+    // ✅ support BOTH seller & seller_id
+    const seller_id = req.query.seller_id || req.query.seller;
+    const { price } = req.query;
 
     const id = identifier?.trim();
 
@@ -1801,29 +1804,24 @@ app.get("/product/:identifier", async (req, res) => {
     // Detect UUID
     // -----------------------
     const isUUID =
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+      /^[0-9a-f-]{36}$/i.test(id);
 
     let product = null;
     let productType = null;
 
     // =======================
-    // FETCH DIGITAL PRODUCT
+    // DIGITAL
     // =======================
     let digitalQuery = supabase
       .from("products")
-      .select(
-        "id,symbol,name,description,image_url,all_images,price,stock,max_resell_price"
-      )
+      .select("*")
       .eq("is_active", true);
 
     digitalQuery = isUUID
       ? digitalQuery.eq("id", id)
       : digitalQuery.eq("symbol", id);
 
-    const { data: digitalProducts, error: digitalErr } =
-      await digitalQuery;
-
-    if (digitalErr) throw digitalErr;
+    const { data: digitalProducts } = await digitalQuery;
 
     if (digitalProducts?.length === 1) {
       product = digitalProducts[0];
@@ -1831,24 +1829,19 @@ app.get("/product/:identifier", async (req, res) => {
     }
 
     // =======================
-    // FETCH PHYSICAL PRODUCT
+    // PHYSICAL
     // =======================
     if (!product) {
       let physicalQuery = supabase
         .from("physical_products")
-        .select(
-          "id,symbol,name,description,image_url,all_images,price,stock,max_resell_price,returnable"
-        )
+        .select("*")
         .eq("is_active", true);
 
       physicalQuery = isUUID
         ? physicalQuery.eq("id", id)
         : physicalQuery.eq("symbol", id);
 
-      const { data: physicalProducts, error: physicalErr } =
-        await physicalQuery;
-
-      if (physicalErr) throw physicalErr;
+      const { data: physicalProducts } = await physicalQuery;
 
       if (physicalProducts?.length === 1) {
         product = physicalProducts[0];
@@ -1856,7 +1849,6 @@ app.get("/product/:identifier", async (req, res) => {
       }
     }
 
-    // ❌ NOT FOUND
     if (!product) {
       return res.status(404).json({
         success: false,
@@ -1865,37 +1857,31 @@ app.get("/product/:identifier", async (req, res) => {
     }
 
     // =======================
-    // MERGE IMAGES
+    // IMAGES
     // =======================
-    const allImages = [product.image_url]
+    const images = [product.image_url]
       .concat(product.all_images || [])
       .filter(Boolean);
 
     // =======================
-    // FETCH SELLER LISTINGS
+    // SELLER LISTINGS
     // =======================
     const column =
       productType === "digital"
         ? "digital_product_id"
         : "physical_product_id";
 
-    const { data: sellerListings, error: sellerErr } = await supabase
+    const { data: sellerListings } = await supabase
       .from("user_sell_products")
       .select(`
         id,
         sell_price,
         quantity,
-        seller_id,
-        users (
-          name,
-          profile_image_url
-        )
+        seller_id
       `)
       .eq(column, product.id)
       .eq("product_type", productType)
       .eq("status", "listed");
-
-    if (sellerErr) throw sellerErr;
 
     // =======================
     // BASE PRODUCT
@@ -1905,15 +1891,15 @@ app.get("/product/:identifier", async (req, res) => {
       symbol: product.symbol || product.id,
       name: product.name,
       description: product.description,
-      images: allImages, // ✅ ALWAYS INCLUDED
-      quantity: product.stock,
-      returnable: productType === "physical" ? product.returnable : false,
-      mrp: product.max_resell_price || product.price,
+      images,
       type: productType,
+      quantity: product.stock,
+      mrp: product.max_resell_price || product.price,
+      returnable: productType === "physical" ? product.returnable : false,
     };
 
     // =========================================================
-    // 🔥 CASE 1: ONLY PRODUCT ID → PLATFORM ONLY
+    // 🔥 CASE 1 → PLATFORM ONLY
     // =========================================================
     if (!seller_id && !price) {
       return res.json({
@@ -1925,44 +1911,43 @@ app.get("/product/:identifier", async (req, res) => {
             quantity: product.stock,
             max_resell_price:
               product.max_resell_price ?? product.price,
-            symbol: product.symbol || product.id,
           },
         },
       });
     }
 
     // =========================================================
-    // 🔥 CASE 2: STRICT SELLER MODE
+    // 🔥 CASE 2 → SELLER MODE (STRICT)
     // =========================================================
     if (seller_id || price) {
-      // ❌ require both
       if (!seller_id || !price) {
         return res.status(400).json({
           success: false,
-          error: "seller_id and price both are required",
+          error: "seller_id and price required",
         });
       }
 
-      // ✅ CLEAN PRICE (fix "225}" bug)
+      // ✅ clean price
       const cleanPrice = Number(
         String(price).replace(/[^\d.]/g, "")
       );
 
-      if (isNaN(cleanPrice)) {
-        return res.status(400).json({
-          success: false,
-          error: "Invalid price",
-        });
-      }
+      // ✅ DEBUG LOG (important)
+      console.log("Seller Query:", {
+        product_id: product.id,
+        seller_id,
+        price: cleanPrice,
+      });
 
-      // ✅ STRICT FILTER
+      // ✅ strict filter
       const filtered = (sellerListings || []).filter(
         (s) =>
           String(s.seller_id) === String(seller_id) &&
           Number(s.sell_price) === cleanPrice
       );
 
-      // ❌ NO MATCH → NO FALLBACK
+      console.log("Matched Listings:", filtered);
+
       if (filtered.length === 0) {
         return res.status(404).json({
           success: false,
@@ -1970,9 +1955,9 @@ app.get("/product/:identifier", async (req, res) => {
         });
       }
 
-      // ✅ MERGE ONLY SAME seller + price + product
+      // ✅ merge quantity
       const totalQty = filtered.reduce(
-        (sum, item) => sum + (item.quantity || 0),
+        (sum, i) => sum + Number(i.quantity || 0),
         0
       );
 
@@ -1983,11 +1968,10 @@ app.get("/product/:identifier", async (req, res) => {
           sellers: [
             {
               product_id: product.id,
-              seller_id: seller_id,
+              seller_id,
               price: cleanPrice,
               quantity_left: totalQty,
               max_resell_price: cleanPrice * 1.5,
-              symbol: product.symbol || product.id,
             },
           ],
         },
@@ -1995,39 +1979,35 @@ app.get("/product/:identifier", async (req, res) => {
     }
 
     // =========================================================
-    // 🔥 CASE 3: ALL SELLERS (MERGED)
+    // 🔥 DEFAULT → ALL SELLERS MERGED
     // =========================================================
-    const mergedMap = {};
+    const merged = {};
 
     for (const item of sellerListings || []) {
-      const key = `${product.id}_${item.seller_id}_${item.sell_price}`;
+      const key = `${item.seller_id}_${item.sell_price}`;
 
-      if (!mergedMap[key]) {
-        mergedMap[key] = {
+      if (!merged[key]) {
+        merged[key] = {
           seller_id: item.seller_id,
-          name: item.users?.name || "Unknown",
-          profile_image: item.users?.profile_image_url || null,
           price: Number(item.sell_price),
           quantity: 0,
         };
       }
 
-      mergedMap[key].quantity += item.quantity || 0;
+      merged[key].quantity += Number(item.quantity || 0);
     }
 
     return res.json({
       success: true,
       product: {
         ...baseProduct,
-        sellers: Object.values(mergedMap).sort(
-          (a, b) => a.price - b.price
-        ),
+        sellers: Object.values(merged),
       },
     });
 
   } catch (err) {
-    console.error("❌ get product error:", err);
-    return res.status(500).json({
+    console.error("❌ ERROR:", err);
+    res.status(500).json({
       success: false,
       error: err.message || "Server error",
     });
