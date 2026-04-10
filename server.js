@@ -2020,6 +2020,22 @@ app.get("/product/:identifier", async (req, res) => {
 // GET USERS (FILTERED BY HIERARCHY)
 // ---------------------------
 // ---------------------------
+// GET MY ROLE
+// ---------------------------
+app.get(
+  "/admin/my-role",
+  requireAuth,
+  async (req, res) => {
+    try {
+      const { roles, highest_role } = req.user;
+      res.json({ success: true, roles, highest_role });
+    } catch (err) {
+      console.error("❌ /admin/my-role error:", err.message);
+      res.status(500).json({ success: false, error: "Server error" });
+    }
+  }
+);
+// ---------------------------
 // GET USERS (FILTERED BY HIERARCHY)
 // ---------------------------
 app.get("/admin/users", requireAuth, requireAdminHierarchy(['admin','subadmin','manager','support']), async (req,res)=>{
