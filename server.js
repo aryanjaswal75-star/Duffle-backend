@@ -1872,7 +1872,7 @@ app.get("/product/:identifier", async (req, res) => {
 
     const { data: sellerListings } = await supabase
       .from("user_sell_products")
-      .select("sell_price, quantity, seller_id")
+      .select("id, sell_price, quantity, seller_id")
       .eq(column, product.id)
       .eq("product_type", productType)
       .eq("status", "listed");
@@ -1903,7 +1903,7 @@ app.get("/product/:identifier", async (req, res) => {
     }
 
     // =========================================================
-    // 🔥 CASE 2 → SELLER MODE ONLY (NO PLATFORM DATA)
+    // 🔥 CASE 2 → SELLER MODE ONLY (MERGED + IDS)
     // =========================================================
     if (seller_id || price) {
       if (!seller_id || !price) {
@@ -1913,7 +1913,6 @@ app.get("/product/:identifier", async (req, res) => {
         });
       }
 
-      // ✅ clean price
       const cleanPrice = Number(
         String(price).replace(/[^\d.]/g, "")
       );
@@ -1925,7 +1924,6 @@ app.get("/product/:identifier", async (req, res) => {
         });
       }
 
-      // ✅ strict filter
       const filtered = (sellerListings || []).filter(
         (s) =>
           String(s.seller_id) === String(seller_id) &&
@@ -1939,7 +1937,6 @@ app.get("/product/:identifier", async (req, res) => {
         });
       }
 
-      // ✅ strict merge
       const totalQty = filtered.reduce(
         (sum, i) => sum + Number(i.quantity || 0),
         0
@@ -1955,16 +1952,18 @@ app.get("/product/:identifier", async (req, res) => {
           images,
           type: productType,
 
-          // ❌ NO platform quantity
-          // ❌ NO MRP
-          // ❌ NO platform block
-
           sellers: [
             {
-              product_id: product.id,
+              // ✅ stable merged id
+              sell_id: `${seller_id}_${cleanPrice}`,
+
               seller_id,
               price: cleanPrice,
               quantity_left: totalQty,
+
+              // ✅ REAL DB IDS
+              listing_ids: filtered.map((f) => f.id),
+
               max_resell_price: cleanPrice * 1.5,
             },
           ],
@@ -1973,22 +1972,26 @@ app.get("/product/:identifier", async (req, res) => {
     }
 
     // =========================================================
-    // 🔥 CASE 3 → ALL SELLERS MERGED
+    // 🔥 CASE 3 → ALL SELLERS MERGED (WITH IDS)
     // =========================================================
     const mergedMap = {};
 
     for (const item of sellerListings || []) {
-      const key = `${product.id}_${item.seller_id}_${Number(item.sell_price)}`;
+      const priceNum = Number(item.sell_price);
+      const key = `${item.seller_id}_${priceNum}`;
 
       if (!mergedMap[key]) {
         mergedMap[key] = {
+          sell_id: key, // ✅ stable id
           seller_id: item.seller_id,
-          price: Number(item.sell_price),
+          price: priceNum,
           quantity_left: 0,
+          listing_ids: [],
         };
       }
 
       mergedMap[key].quantity_left += Number(item.quantity || 0);
+      mergedMap[key].listing_ids.push(item.id);
     }
 
     const sellers = Object.values(mergedMap).sort(
