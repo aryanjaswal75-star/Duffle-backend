@@ -1787,12 +1787,10 @@ app.get("/product/:identifier", async (req, res) => {
   try {
     const { identifier } = req.params;
 
-    // ✅ support both seller & seller_id
     const seller_id = req.query.seller_id || req.query.seller;
-    const { price } = req.query;
+    const price = req.query.price;
 
     const id = identifier?.trim();
-
     if (!id) {
       return res.status(400).json({
         success: false,
@@ -1800,9 +1798,6 @@ app.get("/product/:identifier", async (req, res) => {
       });
     }
 
-    // -----------------------
-    // Detect UUID
-    // -----------------------
     const isUUID = /^[0-9a-f-]{36}$/i.test(id);
 
     let product = null;
@@ -1877,10 +1872,17 @@ app.get("/product/:identifier", async (req, res) => {
       .eq("product_type", productType)
       .eq("status", "listed");
 
+    // =======================
+    // SAFE NUMBER HELPER 🔥
+    // =======================
+    const safeNum = (val) => Math.max(0, Number(val) || 0);
+
     // =========================================================
-    // 🔥 CASE 1 → PLATFORM ONLY
+    // ✅ CASE 1 → PLATFORM
     // =========================================================
     if (!seller_id && !price) {
+      const stock = safeNum(product.stock);
+
       return res.json({
         success: true,
         product: {
@@ -1890,20 +1892,22 @@ app.get("/product/:identifier", async (req, res) => {
           description: product.description,
           images,
           type: productType,
-          quantity: product.stock,
-          mrp: product.max_resell_price || product.price,
+
+          quantity: stock, // ✅ ALWAYS SAFE
+
           platform: {
-            price: Number(product.price),
-            quantity: product.stock,
+            price: safeNum(product.price),
+            quantity: stock,
+            quantity_left: stock, // 🔥 ADD THIS
             max_resell_price:
-              product.max_resell_price ?? product.price,
+              safeNum(product.max_resell_price) || safeNum(product.price),
           },
         },
       });
     }
 
     // =========================================================
-    // 🔥 CASE 2 → SELLER MODE ONLY (MERGED + IDS)
+    // ✅ CASE 2 → SINGLE SELLER (MERGED)
     // =========================================================
     if (seller_id || price) {
       if (!seller_id || !price) {
@@ -1913,24 +1917,15 @@ app.get("/product/:identifier", async (req, res) => {
         });
       }
 
-      const cleanPrice = Number(
-        String(price).replace(/[^\d.]/g, "")
-      );
-
-      if (isNaN(cleanPrice)) {
-        return res.status(400).json({
-          success: false,
-          error: "Invalid price",
-        });
-      }
+      const cleanPrice = safeNum(price);
 
       const filtered = (sellerListings || []).filter(
         (s) =>
           String(s.seller_id) === String(seller_id) &&
-          Number(s.sell_price) === cleanPrice
+          safeNum(s.sell_price) === cleanPrice
       );
 
-      if (filtered.length === 0) {
+      if (!filtered.length) {
         return res.status(404).json({
           success: false,
           error: "No matching seller listing found",
@@ -1938,7 +1933,7 @@ app.get("/product/:identifier", async (req, res) => {
       }
 
       const totalQty = filtered.reduce(
-        (sum, i) => sum + Number(i.quantity || 0),
+        (sum, i) => sum + safeNum(i.quantity),
         0
       );
 
@@ -1954,14 +1949,13 @@ app.get("/product/:identifier", async (req, res) => {
 
           sellers: [
             {
-              // ✅ stable merged id
               sell_id: `${seller_id}_${cleanPrice}`,
-
               seller_id,
               price: cleanPrice,
-              quantity_left: totalQty,
 
-              // ✅ REAL DB IDS
+              quantity: totalQty,          // 🔥 ADD
+              quantity_left: totalQty,     // 🔥 KEEP BOTH
+
               listing_ids: filtered.map((f) => f.id),
 
               max_resell_price: cleanPrice * 1.5,
@@ -1972,25 +1966,29 @@ app.get("/product/:identifier", async (req, res) => {
     }
 
     // =========================================================
-    // 🔥 CASE 3 → ALL SELLERS MERGED (WITH IDS)
+    // ✅ CASE 3 → ALL SELLERS MERGED
     // =========================================================
     const mergedMap = {};
 
     for (const item of sellerListings || []) {
-      const priceNum = Number(item.sell_price);
+      const priceNum = safeNum(item.sell_price);
       const key = `${item.seller_id}_${priceNum}`;
 
       if (!mergedMap[key]) {
         mergedMap[key] = {
-          sell_id: key, // ✅ stable id
+          sell_id: key,
           seller_id: item.seller_id,
           price: priceNum,
+          quantity: 0,
           quantity_left: 0,
           listing_ids: [],
         };
       }
 
-      mergedMap[key].quantity_left += Number(item.quantity || 0);
+      const qty = safeNum(item.quantity);
+
+      mergedMap[key].quantity += qty;
+      mergedMap[key].quantity_left += qty;
       mergedMap[key].listing_ids.push(item.id);
     }
 
