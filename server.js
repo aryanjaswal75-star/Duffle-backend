@@ -2251,20 +2251,24 @@ app.get("/api/user/products", requireAuth, async (req, res) => {
 });
 
 // Get user's transactions
-app.get("/api/user/transactions", requireAuth, async (req, res) => {
+app.get('/transactions', requireAuth, async (req, res) => {
   try {
-    const { data, error } = await supabase
-      .from("transactions")
-      .select("id, type, amount, currency, status, created_at")
-      .eq("user_id", req.user.id)
-      .order("created_at", { ascending: false });
-      
+    const user_id = req.user.id;
+
+    const { data: transactions, error } = await supabase
+      .from('transactions')
+      .select('*')
+      .eq('user_id', user_id)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false });
 
     if (error) throw error;
-    res.json({ success: true, data });
+
+    res.json({ success: true, transactions });
+
   } catch (err) {
-    console.error("User transactions:", err.message);
-    res.status(500).json({ success: false, error: "Failed to load transactions" });
+    console.error("❌ /transactions error:", err);
+    res.status(400).json({ success: false, error: err.message });
   }
 });
 
