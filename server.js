@@ -2258,6 +2258,7 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
       .select("id, type, amount, currency, status, created_at")
       .eq("user_id", req.user.id)
       .order("created_at", { ascending: false });
+      .order('id', { ascending: false }); 
 
     if (error) throw error;
     res.json({ success: true, data });
