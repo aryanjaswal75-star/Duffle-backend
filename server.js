@@ -2258,7 +2258,7 @@ app.get("/api/user/transactions", requireAuth, async (req, res) => {
       .select("id, type, amount, currency, status, created_at")
       .eq("user_id", req.user.id)
       .order("created_at", { ascending: false });
-      .order('id', { ascending: false }); 
+      
 
     if (error) throw error;
     res.json({ success: true, data });
@@ -5328,9 +5328,9 @@ app.get('/transactions', requireAuth, async (req, res) => {
       .select('*')
       .eq('user_id', user_id)
       .order('created_at', { ascending: false });
-
-    if (error) throw error;
-
+      .order('id', { ascending: false }); // ✅ correct
+      if (error) throw error;
+    
     res.json({ success: true, transactions });
   } catch (err) {
     console.error("❌ /transactions error:", err);
