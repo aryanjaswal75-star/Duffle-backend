@@ -572,9 +572,9 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
           }
         }
       );
-      console.log("SETU RESPONSE:", response.data); // ✅ correct
+      console.log("SETU RESPONSE:", res.data);// ✅ correct
 
-    return true;
+      return res.data?.valid === true || res.data?.status === "success";
     });
 
     // ❌ Aadhaar API removed (no Karza)
@@ -1517,6 +1517,7 @@ app.post(
       );
 
       const { error } = await userSupabase.rpc("submit_kyc", {
+        p_user_id: user_id,
         p_full_name: full_name,
         p_dob: dob,
         p_pan_hash: panHash,
