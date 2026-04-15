@@ -43,7 +43,7 @@ app.use("/razorpay/webhook", express.raw({ type: "application/json" }));
 app.use(express.json());
 
 console.log("SETU:", process.env.SETU_CLIENT_ID);
-console.log("SETU RESPONSE:", res.data);
+
 // Rate limiter for auth & KYC endpoints
 const limiter = rateLimit({
   windowMs: 1 * 60 * 1000, // 1 minute
@@ -558,6 +558,7 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
           }
         }
       );
+      console.log("SETU RESPONSE:", response.data);
       return !!res.data;
     });
 
