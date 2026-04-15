@@ -1536,6 +1536,8 @@ app.post(
 
     } catch (err) {
       console.error("[KYC] Submission error:", err.message);
+      console.error("❌ FULL ERROR:", err);
+
       res.status(500).json({ success: false, error: "Failed to submit KYC" });
     }
   }
