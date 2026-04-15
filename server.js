@@ -1527,7 +1527,23 @@ app.post(
         p_aadhaar_url: adharPath
       });
 
-      if (error) throw error;
+      if (error) {
+      console.error("KYC ERROR:", error);
+    
+      if (error.message.includes("unique_pan_hash")) {
+        return res.status(400).json({ error: "PAN already used" });
+      }
+    
+      if (error.message.includes("unique_aadhaar_hash")) {
+        return res.status(400).json({ error: "Aadhaar already used" });
+      }
+    
+      if (error.message.includes("KYC already approved")) {
+        return res.status(400).json({ error: "KYC already approved" });
+      }
+    
+      return res.status(400).json({ error: error.message });
+    }
 
       res.json({
         success: true,
