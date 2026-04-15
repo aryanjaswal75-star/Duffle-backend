@@ -1400,36 +1400,62 @@ app.post(
   async (req, res) => {
     const user_id = req.user.id;
 
-    /* ============================
-       INTERNAL HELPERS (SCOPED)
-       ============================ */
+    console.log("🚀 [KYC] Request started for user:", user_id);
 
-    async function resizeKycImage(buffer) {
-      return sharp(buffer)
-        .resize({
-          width: 1200,
-          height: 1200,
-          fit: "inside",
-          withoutEnlargement: true
-        })
-        .jpeg({ quality: 85 })
-        .toBuffer();
+    /* ============================
+       INTERNAL HELPERS
+    ============================ */
+
+    async function resizeKycImage(buffer, label) {
+      console.log(`🖼️ [KYC] Resizing ${label} image...`);
+
+      try {
+        const output = await sharp(buffer)
+          .resize({
+            width: 1200,
+            height: 1200,
+            fit: "inside",
+            withoutEnlargement: true
+          })
+          .jpeg({ quality: 85 })
+          .toBuffer();
+
+        const sizeMB = output.length / (1024 * 1024);
+        console.log(`📦 [KYC] ${label} resized size: ${sizeMB.toFixed(2)} MB`);
+
+        if (sizeMB > 2) {
+          console.log("❌ [KYC] Image too large after compression");
+          throw new Error("RESIZED_IMAGE_TOO_LARGE");
+        }
+
+        return output;
+      } catch (err) {
+        console.error(`❌ [KYC] resize error (${label}):`, err.message);
+        throw err;
+      }
     }
 
     async function deleteUserKycFiles(userId) {
+      console.log("🧹 [KYC] Deleting old KYC files for:", userId);
+
       const { data } = await supabaseAdmin
         .from("user_kyc")
         .select("pan_url, aadhaar_url")
         .eq("user_id", userId)
         .single();
 
-      if (!data) return;
+      if (!data) {
+        console.log("⚠️ [KYC] No old KYC data found");
+        return;
+      }
 
       const files = [];
       if (data.pan_url) files.push(data.pan_url);
       if (data.aadhaar_url) files.push(data.aadhaar_url);
 
       if (files.length > 0) {
+        console.log("🗑️ [KYC] Removing files:", files);
+
         await supabaseAdmin
           .storage
           .from("kyc-documents")
@@ -1439,13 +1465,16 @@ app.post(
 
     /* ============================
        ROUTE LOGIC
-       ============================ */
+    ============================ */
 
     try {
       const { full_name, dob, pan_number, adhar_number } = req.body;
 
+      console.log("📩 [KYC] Body received:", { full_name, dob });
+
       // 1️⃣ Required fields
       if (!full_name || !dob || !pan_number || !adhar_number) {
+        console.log("❌ [KYC] Missing fields");
         return res.status(400).json({ success: false, error: "Missing required fields" });
       }
 
@@ -1453,19 +1482,33 @@ app.post(
       const panFile = req.files?.pan_document?.[0];
       const adharFile = req.files?.adhar_document?.[0];
 
+      console.log("📎 [KYC] Files received:", {
+        pan: !!panFile,
+        aadhaar: !!adharFile
+      });
+
       if (!panFile || !adharFile) {
+        console.log("❌ [KYC] Missing documents");
         return res.status(400).json({ success: false, error: "PAN & Aadhaar documents are required" });
       }
 
       if (!allowedTypes.includes(panFile.mimetype) || !allowedTypes.includes(adharFile.mimetype)) {
+        console.log("❌ [KYC] Invalid file type");
         return res.status(400).json({ success: false, error: "Only JPG / PNG images are allowed" });
       }
 
-      // 3️⃣ OCR Pre-Validation (original buffer – NO resize here)
+      // 3️⃣ OCR Validation
+      console.log("🔍 [KYC] Starting OCR validation...");
+
       const panValid = await validateDocument(panFile.buffer, pan_number, full_name, "PAN");
       const adharValid = await validateDocument(adharFile.buffer, adhar_number, full_name, "AADHAAR");
 
+      console.log("🧾 [KYC] PAN result:", panValid);
+      console.log("🧾 [KYC] Aadhaar result:", adharValid);
+
       if (!panValid.valid || !adharValid.valid) {
+        console.log("❌ [KYC] OCR failed → rejecting user");
+
         await supabaseAdmin.rpc("review_kyc", {
           p_user_id: user_id,
           p_status: "rejected",
@@ -1484,17 +1527,19 @@ app.post(
         });
       }
 
-      // 🔥 4️⃣ AUTO-DELETE OLD FILES ON RESUBMIT
+      // 4️⃣ Delete old files
       await deleteUserKycFiles(user_id);
 
-      // 5️⃣ Resize images for storage
-      const resizedPan = await resizeKycImage(panFile.buffer);
-      const resizedAadhaar = await resizeKycImage(adharFile.buffer);
+      // 5️⃣ Resize
+      const resizedPan = await resizeKycImage(panFile.buffer, "PAN");
+      const resizedAadhaar = await resizeKycImage(adharFile.buffer, "AADHAAR");
 
-      // 6️⃣ Upload resized images
+      // 6️⃣ Upload
       const bucket = "kyc-documents";
       const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
       const adharPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
+
+      console.log("☁️ [KYC] Uploading files...");
 
       await Promise.all([
         supabaseAdmin.storage.from(bucket).upload(panPath, resizedPan, {
@@ -1505,11 +1550,17 @@ app.post(
         })
       ]);
 
-      // 7️⃣ Hash sensitive numbers
+      console.log("✅ [KYC] Upload successful");
+
+      // 7️⃣ Hashing
       const panHash = crypto.createHash("sha256").update(pan_number).digest("hex");
       const adharHash = crypto.createHash("sha256").update(adhar_number).digest("hex");
 
-      // 8️⃣ Save to DB
+      console.log("🔐 [KYC] Hashing completed");
+
+      // 8️⃣ DB insert
+      console.log("💾 [KYC] Saving to DB...");
+
       const userSupabase = createClient(
         process.env.SUPABASE_URL,
         process.env.SUPABASE_ANON_KEY,
@@ -1517,7 +1568,7 @@ app.post(
       );
 
       const { error } = await userSupabase.rpc("submit_kyc", {
-        p_user_id: user_id, // ✅ ADD THIS
+        p_user_id: user_id,
         p_full_name: full_name,
         p_dob: dob,
         p_pan_hash: panHash,
@@ -1529,44 +1580,40 @@ app.post(
       });
 
       if (error) {
-      console.error("KYC ERROR:", error);
-    
-      if (error.message.includes("unique_pan_hash")) {
-        return res.status(400).json({ error: "PAN already used" });
+        console.error("❌ [KYC] DB ERROR:", error);
+
+        return res.status(400).json({
+          error: error.message
+        });
       }
-    
-      if (error.message.includes("unique_aadhaar_hash")) {
-        return res.status(400).json({ error: "Aadhaar already used" });
-      }
-    
-      if (error.message.includes("KYC already approved")) {
-        return res.status(400).json({ error: "KYC already approved" });
-      }
-    
-      return res.status(400).json({ error: error.message });
-    }
+
+      console.log("🎉 [KYC] Submission successful");
 
       res.json({
         success: true,
         status: "pending",
         message: "KYC submitted successfully"
       });
-    // 🚀 Trigger auto verification in background
-          
-      // run safely in background
+
+      // 9️⃣ Background auto verify
+      console.log("⚡ [KYC] Triggering auto verification...");
+
       setImmediate(() => {
         autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number)
-          .catch(err => console.error("[KYC BG ERROR]", err.message));
+          .then(() => console.log("✅ [KYC] Auto verify finished"))
+          .catch(err => console.error("❌ [KYC BG ERROR]", err.message));
       });
-    } catch (err) {
-      console.error("[KYC] Submission error:", err.message);
-      console.error("❌ FULL ERROR:", err);
 
-      res.status(500).json({ success: false, error: "Failed to submit KYC" });
+    } catch (err) {
+      console.error("💥 [KYC] Fatal error:", err);
+
+      return res.status(500).json({
+        success: false,
+        error: err.message || "Failed to submit KYC"
+      });
     }
   }
 );
-
 /* =======================
    GET KYC STATUS (USER)
 ======================= */
