@@ -542,7 +542,6 @@ async function deleteUserKycFiles(user_id) {
     console.error(`[KYC] Delete failed for user ${user_id}:`, err.message);
   }
 }
-
 // ---------------------------
 // 2️⃣ AUTO VERIFY KYC (Immediate approval/rejection)
 // ---------------------------
@@ -559,25 +558,25 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
       }
     };
 
+    // ✅ PAN verify via Setu (replaces Karza PAN)
     const panOK = await retryVerify(async () => {
       const res = await axios.post(
-        "https://api.karza.in/pan/verify",
-        { pan_number, full_name, dob },
-        { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
+        "https://sandbox.setu.co/api/verify/pan",
+        { pan: pan_number },
+        {
+          headers: {
+            "x-client-id": process.env.SETU_CLIENT_ID,
+            "x-client-secret": process.env.SETU_CLIENT_SECRET,
+            "x-product-instance-id": process.env.SETU_PRODUCT_ID,
+            "Content-Type": "application/json"
+          }
+        }
       );
-      return res.data?.match === true;
+      return !!res.data;
     });
 
-    const adharOK = await retryVerify(async () => {
-      const res = await axios.post(
-        "https://api.karza.in/aadhaar/verify",
-        { aadhaar_number: adhar_number, full_name, dob },
-        { headers: { Authorization: `Bearer ${process.env.KARZA_KEY}` } }
-      );
-      return res.data?.match === true;
-    });
-
-    const finalStatus = panOK && adharOK ? "approved" : "rejected";
+    // ❌ Aadhaar API removed (no Karza)
+    const finalStatus = panOK ? "approved" : "rejected";
 
     // Update KYC status
     await supabaseAdmin.rpc("review_kyc", {
@@ -595,7 +594,7 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
       await deleteUserKycFiles(user_id);
     }
 
-    console.log(`[KYC] Auto-${finalStatus} for user ${user_id}`);
+    console.log(`[KYC] Auto-${finalStatus} (Setu PAN) for user ${user_id}`);
   } catch (err) {
     console.error(`[KYC] Auto verify failed for user ${user_id}:`, err.message);
   }
