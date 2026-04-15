@@ -1517,7 +1517,6 @@ app.post(
       );
 
       const { error } = await userSupabase.rpc("submit_kyc", {
-        p_user_id: user_id,
         p_full_name: full_name,
         p_dob: dob,
         p_pan_hash: panHash,
