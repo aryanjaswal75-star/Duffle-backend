@@ -547,19 +547,22 @@ async function deleteUserKycFiles(user_id) {
 // ---------------------------
 async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) {
   try {
-    const retryVerify = async (fn, retries = 3) => {
+    const retry = async (fn, retries = 3) => {
       for (let i = 0; i < retries; i++) {
         try {
           return await fn();
-        } catch {
-          if (i === retries - 1) return false;
+        } catch (err) {
+          console.error(`[Setu Retry ${i + 1}]`, err.message);
+          if (i === retries - 1) return null;
           await new Promise(r => setTimeout(r, 1000 * (i + 1)));
         }
       }
     };
 
-    // ✅ PAN verify via Setu (replaces Karza PAN)
-    const panOK = await retryVerify(async () => {
+    // =========================
+    // 1️⃣ PAN VERIFY (SETU)
+    // =========================
+    const panResult = await retry(async () => {
       const res = await axios.post(
         "https://sandbox.setu.co/api/verify/pan",
         { pan: pan_number },
@@ -569,22 +572,29 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
             "x-client-secret": process.env.SETU_CLIENT_SECRET,
             "x-product-instance-id": process.env.SETU_PRODUCT_ID,
             "Content-Type": "application/json"
-          }
+          },
+          timeout: 10000
         }
       );
-      console.log("SETU RESPONSE:", res.data);// ✅ correct
 
-      return res.data?.valid === true || res.data?.status === "success";
+      console.log("🔍 SETU PAN RESPONSE:", res.data);
+      return res.data;
     });
 
-    // ❌ Aadhaar API removed (no Karza)
+    const panOK =
+      panResult?.valid === true ||
+      panResult?.status === "ACTIVE" ||
+      panResult?.message?.toLowerCase().includes("valid");
+
+    // =========================
+    // 2️⃣ FINAL DECISION
+    // =========================
     const finalStatus = panOK ? "approved" : "rejected";
 
-    // Update KYC status
     await supabaseAdmin.rpc("review_kyc", {
       p_user_id: user_id,
       p_status: finalStatus,
-      p_review_source: "auto"
+      p_review_source: "setu_auto"
     });
 
     if (finalStatus === "approved") {
@@ -596,12 +606,23 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
       await deleteUserKycFiles(user_id);
     }
 
-    console.log(`[KYC] Auto-${finalStatus} (Setu PAN) for user ${user_id}`);
+    console.log(`[KYC] AUTO ${finalStatus.toUpperCase()} for ${user_id}`);
+
+    return { success: true, status: finalStatus };
+
   } catch (err) {
-    console.error(`[KYC] Auto verify failed for user ${user_id}:`, err.message);
+    console.error("[KYC AUTO VERIFY ERROR]", err.message);
+
+    // fallback: mark pending (IMPORTANT)
+    await supabaseAdmin.rpc("review_kyc", {
+      p_user_id: user_id,
+      p_status: "pending",
+      p_review_source: "error_fallback"
+    });
+
+    return { success: false };
   }
 }
-
 // ---------------------------
 // 3️⃣ DAILY CRON CLEANUP FOR 7-DAY PENDING KYC
 // ---------------------------
@@ -1395,68 +1416,88 @@ app.post("/reset-password", async (req, res) => {
 app.post(
   "/api/kyc/submit",
   requireAuth,
-  rateLimit({
-    windowMs: 24 * 60 * 60 * 1000,
-    max: 3,
-    keyGenerator: (req) => `kyc:${req.user?.id || req.ip}`,
-  }),
+  kycResubmitLimiter,
   uploadKyc,
-
   async (req, res) => {
+    const user_id = req.user.id;
+
     try {
-      const user_id = req.user.id;
       const { full_name, dob, pan_number, adhar_number } = req.body;
 
+      // ======================
+      // 1️⃣ VALIDATION
+      // ======================
       if (!full_name || !dob || !pan_number || !adhar_number) {
-        return res.status(400).json({ success: false, error: "Missing fields" });
+        return res.status(400).json({
+          success: false,
+          error: "Missing required fields",
+        });
       }
 
       const panFile = req.files?.pan_document?.[0];
-      const adharFile = req.files?.adhar_document?.[0];
+      const aadhaarFile = req.files?.adhar_document?.[0];
 
-      if (!panFile || !adharFile) {
-        return res.status(400).json({ success: false, error: "Documents required" });
+      if (!panFile || !aadhaarFile) {
+        return res.status(400).json({
+          success: false,
+          error: "PAN & Aadhaar required",
+        });
       }
 
-      /* =========================
-         1️⃣ IMMEDIATE UPLOAD (NO OCR)
-      ========================= */
+      if (
+        !allowedTypes.includes(panFile.mimetype) ||
+        !allowedTypes.includes(aadhaarFile.mimetype)
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: "Only JPG/PNG allowed",
+        });
+      }
 
+      // ======================
+      // 2️⃣ QUICK IMAGE COMPRESSION (FAST)
+      // ======================
+      const compress = (buffer, size = 1200, quality = 80) =>
+        sharp(buffer)
+          .resize({ width: size, height: size, fit: "inside" })
+          .jpeg({ quality })
+          .toBuffer();
+
+      const [panSmall, aadhaarSmall] = await Promise.all([
+        compress(panFile.buffer),
+        compress(aadhaarFile.buffer),
+      ]);
+
+      // ======================
+      // 3️⃣ UPLOAD TO STORAGE (FAST)
+      // ======================
       const bucket = "kyc-documents";
 
       const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
       const aadhaarPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
 
-      const compress = (buf) =>
-        sharp(buf)
-          .resize(1200, 1200, { fit: "inside" })
-          .jpeg({ quality: 80 })
-          .toBuffer();
-
-      const [panResized, aadhaarResized] = await Promise.all([
-        compress(panFile.buffer),
-        compress(adharFile.buffer),
-      ]);
-
       await Promise.all([
-        supabaseAdmin.storage.from(bucket).upload(panPath, panResized, {
+        supabaseAdmin.storage.from(bucket).upload(panPath, panSmall, {
           contentType: "image/jpeg",
           upsert: true,
         }),
-        supabaseAdmin.storage.from(bucket).upload(aadhaarPath, aadhaarResized, {
+        supabaseAdmin.storage.from(bucket).upload(aadhaarPath, aadhaarSmall, {
           contentType: "image/jpeg",
           upsert: true,
         }),
       ]);
 
-      /* =========================
-         2️⃣ SAVE PENDING KYC
-      ========================= */
-
+      // ======================
+      // 4️⃣ SAVE PENDING KYC (DB)
+      // ======================
       const userSupabase = createClient(
         process.env.SUPABASE_URL,
         process.env.SUPABASE_ANON_KEY,
-        { global: { headers: { Authorization: req.headers.authorization } } }
+        {
+          global: {
+            headers: { Authorization: req.headers.authorization },
+          },
+        }
       );
 
       const { error } = await userSupabase.rpc("submit_kyc", {
@@ -1472,63 +1513,94 @@ app.post(
       });
 
       if (error) {
-        return res.status(400).json({ success: false, error: error.message });
+        return res.status(400).json({
+          success: false,
+          error: error.message,
+        });
       }
 
-      /* =========================
-         3️⃣ RESPONSE FIRST (FAST ⚡)
-      ========================= */
-
+      // ======================
+      // 5️⃣ RESPONSE FAST ⚡
+      // ======================
       res.json({
         success: true,
         status: "pending",
         message: "KYC submitted. Verification in progress.",
       });
 
-      /* =========================
-         4️⃣ OCR BACKGROUND JOB
-      ========================= */
-
+      // ======================
+      // 6️⃣ BACKGROUND JOB (OCR + SETU)
+      // ======================
       setImmediate(async () => {
         try {
-          console.log("🔍 [OCR BG] running for:", user_id);
+          console.log("🔍 [KYC BG] processing:", user_id);
 
-          const [panValid, adharValid] = await Promise.all([
+          // 1️⃣ OCR (runs in background)
+          const [panOCR, aadhaarOCR] = await Promise.all([
             validateDocument(panFile.buffer, pan_number, full_name, "PAN"),
-            validateDocument(adharFile.buffer, adhar_number, full_name, "AADHAAR"),
+            validateDocument(aadhaarFile.buffer, adhar_number, full_name, "AADHAAR"),
           ]);
 
-          if (!panValid.valid || !adharValid.valid) {
-            console.log("❌ OCR FAILED (BG)");
+          if (!panOCR.valid || !aadhaarOCR.valid) {
+            console.log("❌ OCR FAILED");
 
             await supabaseAdmin.rpc("review_kyc", {
               p_user_id: user_id,
               p_status: "rejected",
-              p_review_source: "auto",
+              p_review_source: "ocr_auto",
             });
 
+            await deleteUserKycFiles(user_id);
             return;
           }
 
+          // 2️⃣ SETU PAN VERIFY
+          const panResult = await axios.post(
+            "https://sandbox.setu.co/api/verify/pan",
+            { pan: pan_number },
+            {
+              headers: {
+                "x-client-id": process.env.SETU_CLIENT_ID,
+                "x-client-secret": process.env.SETU_CLIENT_SECRET,
+                "x-product-instance-id": process.env.SETU_PRODUCT_ID,
+                "Content-Type": "application/json",
+              },
+            }
+          );
+
+          const panOK =
+            panResult?.data?.valid === true ||
+            panResult?.data?.status === "ACTIVE";
+
+          const finalStatus = panOK ? "approved" : "rejected";
+
           await supabaseAdmin.rpc("review_kyc", {
             p_user_id: user_id,
-            p_status: "approved",
-            p_review_source: "auto",
+            p_status: finalStatus,
+            p_review_source: "ocr_setu_auto",
           });
 
-          await supabaseAdmin
-            .from("users")
-            .update({ kyc_verified: true })
-            .eq("id", user_id);
+          if (finalStatus === "approved") {
+            await supabaseAdmin
+              .from("users")
+              .update({ kyc_verified: true })
+              .eq("id", user_id);
+          } else {
+            await deleteUserKycFiles(user_id);
+          }
 
-          console.log("✅ OCR PASSED (BG)");
+          console.log(`✅ KYC FINAL: ${finalStatus.toUpperCase()} → ${user_id}`);
         } catch (err) {
-          console.error("❌ OCR BG ERROR:", err.message);
+          console.error("❌ BG KYC ERROR:", err.message);
         }
       });
     } catch (err) {
-      console.error("KYC ERROR:", err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error("💥 KYC ERROR:", err);
+
+      return res.status(500).json({
+        success: false,
+        error: err.message || "KYC failed",
+      });
     }
   }
 );
