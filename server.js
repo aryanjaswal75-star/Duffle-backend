@@ -1436,17 +1436,35 @@ app.post(
       }
 
       /* =======================
-         2️⃣ OCR VALIDATION FIRST (IMPORTANT)
+         2️⃣ COMPRESS FIRST (IMPORTANT FIX)
+      ======================= */
+      const compressForOCR = async (buffer) => {
+        return await sharp(buffer)
+          .resize({
+            width: 1600,
+            height: 1600,
+            fit: "inside",
+            withoutEnlargement: true
+          })
+          .jpeg({ quality: 75, mozjpeg: true })
+          .toBuffer();
+      };
+
+      const panSmall = await compressForOCR(panFile.buffer);
+      const aadhaarSmall = await compressForOCR(adharFile.buffer);
+
+      /* =======================
+         3️⃣ OCR VALIDATION (ON COMPRESSED IMAGE)
       ======================= */
       console.log("🔍 OCR running...");
 
       const [panValid, adharValid] = await Promise.all([
-        validateDocument(panFile.buffer, pan_number, full_name, "PAN"),
-        validateDocument(adharFile.buffer, adhar_number, full_name, "AADHAAR")
+        validateDocument(panSmall, pan_number, full_name, "PAN"),
+        validateDocument(aadhaarSmall, adhar_number, full_name, "AADHAAR")
       ]);
 
       if (!panValid.valid || !adharValid.valid) {
-        console.log("❌ OCR FAILED");
+        console.log("❌ OCR FAILED → REJECT");
 
         await supabaseAdmin.rpc("review_kyc", {
           p_user_id: user_id,
@@ -1467,27 +1485,32 @@ app.post(
       }
 
       /* =======================
-         3️⃣ IMAGE COMPRESSION
+         4️⃣ FINAL STORAGE COMPRESSION (LIGHTER)
       ======================= */
-      const resize = async (buffer) => {
+      const finalCompress = async (buffer) => {
         return await sharp(buffer)
-          .resize(1200, 1200, { fit: "inside", withoutEnlargement: true })
-          .jpeg({ quality: 80 })
+          .resize({
+            width: 1200,
+            height: 1200,
+            fit: "inside",
+            withoutEnlargement: true
+          })
+          .jpeg({ quality: 70, mozjpeg: true })
           .toBuffer();
       };
 
-      const [panResized, adharResized] = await Promise.all([
-        resize(panFile.buffer),
-        resize(adharFile.buffer)
+      const [panFinal, aadhaarFinal] = await Promise.all([
+        finalCompress(panFile.buffer),
+        finalCompress(adharFile.buffer)
       ]);
 
       /* =======================
-         4️⃣ UPLOAD TO SUPABASE
+         5️⃣ UPLOAD TO SUPABASE
       ======================= */
       const bucket = "kyc-documents";
 
       const panPath = `kyc/${user_id}/pan_${Date.now()}.jpg`;
-      const adharPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
+      const aadhaarPath = `kyc/${user_id}/aadhaar_${Date.now()}.jpg`;
 
       const upload = async (path, buffer) => {
         const { error } = await supabaseAdmin.storage
@@ -1501,18 +1524,18 @@ app.post(
       };
 
       await Promise.all([
-        upload(panPath, panResized),
-        upload(adharPath, adharResized)
+        upload(panPath, panFinal),
+        upload(aadhaarPath, aadhaarFinal)
       ]);
 
       /* =======================
-         5️⃣ HASHING (SECURE STORAGE)
+         6️⃣ HASH DATA
       ======================= */
       const panHash = crypto.createHash("sha256").update(pan_number).digest("hex");
-      const adharHash = crypto.createHash("sha256").update(adhar_number).digest("hex");
+      const aadhaarHash = crypto.createHash("sha256").update(adhar_number).digest("hex");
 
       /* =======================
-         6️⃣ SAVE TO DB
+         7️⃣ SAVE TO DB
       ======================= */
       const userSupabase = createClient(
         process.env.SUPABASE_URL,
@@ -1527,9 +1550,9 @@ app.post(
         p_pan_hash: panHash,
         p_pan_last4: pan_number.slice(-4),
         p_pan_url: panPath,
-        p_aadhaar_hash: adharHash,
+        p_aadhaar_hash: aadhaarHash,
         p_aadhaar_last4: adhar_number.slice(-4),
-        p_aadhaar_url: adharPath
+        p_aadhaar_url: aadhaarPath
       });
 
       if (error) {
@@ -1540,7 +1563,7 @@ app.post(
       }
 
       /* =======================
-         7️⃣ RESPONSE FIRST
+         8️⃣ RESPONSE
       ======================= */
       res.json({
         success: true,
@@ -1549,10 +1572,10 @@ app.post(
       });
 
       /* =======================
-         8️⃣ BACKGROUND VERIFY
+         9️⃣ BACKGROUND AUTO VERIFY
       ======================= */
       setImmediate(() => {
-        autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number)
+        autoVerifyKyc(full_name, dob, pan_number, adhar_number)
           .then(() => console.log("✅ Auto KYC done"))
           .catch(err => console.error("❌ Auto KYC error:", err.message));
       });
