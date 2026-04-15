@@ -51,21 +51,7 @@ const limiter = rateLimit({
   message: { success: false, error: 'Too many requests, try again later.' },
 });
 app.use(['/login', '/api/kyc/submit'], limiter);
-const kycResubmitLimiter = rateLimit({
-  windowMs: 24 * 60 * 60 * 1000, // 24 hours
-  max: 3,
-  standardHeaders: true,
-  legacyHeaders: false,
 
-  keyGenerator: (req) => {
-    return `kyc:${req.user.id}`;
-  },
-
-  message: {
-    success: false,
-    error: 'KYC resubmission limit reached. Try again after 24 hours.'
-  }
-});
 // 1️⃣ Allowed MIME types (must be **global**)
 const allowedTypes = ['image/jpeg', 'image/png', 'image/jpg'];
 // Trust proxy for correct client IP
