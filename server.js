@@ -1517,6 +1517,7 @@ app.post(
       );
 
       const { error } = await userSupabase.rpc("submit_kyc", {
+        p_user_id: user_id, // ✅ ADD THIS
         p_full_name: full_name,
         p_dob: dob,
         p_pan_hash: panHash,
@@ -1550,7 +1551,13 @@ app.post(
         status: "pending",
         message: "KYC submitted successfully"
       });
-
+    // 🚀 Trigger auto verification in background
+          
+      // run safely in background
+      setImmediate(() => {
+        autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number)
+          .catch(err => console.error("[KYC BG ERROR]", err.message));
+      });
     } catch (err) {
       console.error("[KYC] Submission error:", err.message);
       console.error("❌ FULL ERROR:", err);
