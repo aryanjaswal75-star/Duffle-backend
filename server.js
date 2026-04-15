@@ -42,7 +42,7 @@ app.use(cors({
 app.use("/razorpay/webhook", express.raw({ type: "application/json" }));
 app.use(express.json());
 
-
+console.log("SETU:", process.env.SETU_CLIENT_ID);
 
 // Rate limiter for auth & KYC endpoints
 const limiter = rateLimit({
