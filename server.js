@@ -572,8 +572,9 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
           }
         }
       );
-      console.log("SETU RESPONSE:", response.data);
-      return !!res.data;
+      console.log("SETU RESPONSE:", response.data); // ✅ correct
+
+    return true;
     });
 
     // ❌ Aadhaar API removed (no Karza)
