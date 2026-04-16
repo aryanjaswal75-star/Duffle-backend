@@ -1560,29 +1560,46 @@ app.get(
         .trim()
         .toLowerCase();
 
-      // ✅ Correct query (NO NON-EXISTING COLUMNS)
-      const { data, error } = await supabaseAdmin
+      // 1️⃣ Fetch KYC
+      const { data: kycs, error } = await supabaseAdmin
         .from('user_kyc')
         .select(`
           user_id,
           full_name,
           dob,
-          submitted_at,
-          users:users!user_kyc_user_id_fkey (
-            email
-          )
+          submitted_at
         `)
         .eq('status', 'pending')
         .order('submitted_at', { ascending: false });
 
       if (error) throw error;
 
-      let result = data || [];
+      if (!kycs || kycs.length === 0) {
+        return res.json({ success: true, kycs: [] });
+      }
 
-      // ✅ Manual email filter (REQUIRED)
+      // 2️⃣ Fetch ALL users (admin API)
+      const { data: usersList, error: usersError } =
+        await supabaseAdmin.auth.admin.listUsers();
+
+      if (usersError) throw usersError;
+
+      // 3️⃣ Map emails
+      const emailMap = {};
+      usersList.users.forEach(u => {
+        emailMap[u.id] = u.email;
+      });
+
+      // 4️⃣ Merge
+      let result = kycs.map(k => ({
+        ...k,
+        email: emailMap[k.user_id] || null
+      }));
+
+      // 5️⃣ Filter
       if (searchEmail) {
         result = result.filter(item =>
-          item.users?.email?.toLowerCase().includes(searchEmail)
+          item.email?.toLowerCase().includes(searchEmail)
         );
       }
 
