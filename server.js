@@ -1421,12 +1421,15 @@ app.post(
     const user_id = req.user.id;
 
     try {
+      // ✅ Safe destructure
       const {
         full_name,
         dob,
         pan_number,
         aadhaar_number
-      } = req.body;
+      } = req.body || {};
+
+      console.log("BODY:", req.body); // debug
 
       // ======================
       // 1️⃣ VALIDATION
@@ -1446,7 +1449,7 @@ app.post(
       }
 
       // ======================
-      // 2️⃣ HASHING (NO RAW STORAGE)
+      // 2️⃣ HASHING
       // ======================
       const pan_hash = crypto
         .createHash("sha256")
@@ -1462,18 +1465,19 @@ app.post(
       const aadhaar_last4 = aadhaar_number.slice(-4);
 
       // ======================
-      // 3️⃣ SAVE TO DB (PENDING KYC)
+      // 3️⃣ SAVE TO DB
       // ======================
       const { error } = await supabaseAdmin.rpc("submit_kyc", {
         p_full_name: full_name,
         p_dob: dob,
-        p_pan_hash,
-        p_pan_last4,
-        p_aadhaar_hash,
-        p_aadhaar_last4
+        p_pan_hash: pan_hash,
+        p_pan_last4: pan_last4,
+        p_aadhaar_hash: aadhaar_hash,
+        p_aadhaar_last4: aadhaar_last4
       });
 
       if (error) {
+        console.error("DB ERROR:", error);
         return res.status(400).json({
           success: false,
           error: error.message
@@ -1481,7 +1485,7 @@ app.post(
       }
 
       // ======================
-      // 4️⃣ CALL EXTERNAL SETU FUNCTION (BACKGROUND)
+      // 4️⃣ BACKGROUND VERIFY (SETU)
       // ======================
       setImmediate(() => {
         autoVerifyKyc(
@@ -1494,7 +1498,7 @@ app.post(
       });
 
       // ======================
-      // 5️⃣ RESPONSE (FAST)
+      // 5️⃣ FAST RESPONSE
       // ======================
       return res.json({
         success: true,
