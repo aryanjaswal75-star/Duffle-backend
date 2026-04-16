@@ -545,7 +545,7 @@ async function deleteUserKycFiles(user_id) {
 // ---------------------------
 // 2️⃣ AUTO VERIFY KYC (Immediate approval/rejection)
 // ---------------------------
-async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) {
+async function autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number) {
   try {
     const retry = async (fn, retries = 3) => {
       for (let i = 0; i < retries; i++) {
@@ -581,13 +581,18 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
       return res.data;
     });
 
+    // =========================
+    // 2️⃣ STRICT VALIDATION
+    // =========================
     const panOK =
-      panResult?.valid === true ||
-      panResult?.status === "ACTIVE" ||
-      panResult?.message?.toLowerCase().includes("valid");
+      panResult &&
+      (
+        panResult.valid === true ||
+        panResult.status === "ACTIVE"
+      );
 
     // =========================
-    // 2️⃣ FINAL DECISION
+    // 3️⃣ FINAL DECISION
     // =========================
     const finalStatus = panOK ? "approved" : "rejected";
 
@@ -597,10 +602,15 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
       p_review_source: "setu_auto"
     });
 
+    // =========================
+    // 4️⃣ OPTIONAL USER FLAG
+    // =========================
     if (finalStatus === "approved") {
       await supabaseAdmin
         .from("users")
-        .update({ kyc_verified: true })
+        .update({
+          is_kyc_verified: true   // ✅ use correct column (or remove)
+        })
         .eq("id", user_id);
     } else {
       await deleteUserKycFiles(user_id);
@@ -613,10 +623,10 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, adhar_number) 
   } catch (err) {
     console.error("[KYC AUTO VERIFY ERROR]", err.message);
 
-    // fallback: mark pending (IMPORTANT)
+    // ⚠️ DO NOT overwrite to "pending" if already rejected
     await supabaseAdmin.rpc("review_kyc", {
       p_user_id: user_id,
-      p_status: "pending",
+      p_status: "rejected",
       p_review_source: "error_fallback"
     });
 
