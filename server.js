@@ -1418,10 +1418,9 @@ app.post(
   requireAuth,
   kycResubmitLimiter,
   async (req, res) => {
-    const user_id = req.user.id;
-
     try {
-      // ✅ Safe destructure
+      const user_id = req.user.id;
+
       const {
         full_name,
         dob,
@@ -1429,11 +1428,6 @@ app.post(
         aadhaar_number
       } = req.body || {};
 
-      console.log("BODY:", req.body); // debug
-
-      // ======================
-      // 1️⃣ VALIDATION
-      // ======================
       if (!full_name || !dob || !pan_number || !aadhaar_number) {
         return res.status(400).json({
           success: false,
@@ -1448,9 +1442,7 @@ app.post(
         });
       }
 
-      // ======================
-      // 2️⃣ HASHING
-      // ======================
+      // ✅ HASH
       const pan_hash = crypto
         .createHash("sha256")
         .update(pan_number)
@@ -1464,10 +1456,10 @@ app.post(
       const pan_last4 = pan_number.slice(-4);
       const aadhaar_last4 = aadhaar_number.slice(-4);
 
-      // ======================
-      // 3️⃣ SAVE TO DB
-      // ======================
-      const { error } = await supabaseAdmin.rpc("submit_kyc", {
+      // ✅ IMPORTANT FIX
+      const userClient = getUserClient(req.headers.authorization);
+
+      const { error } = await userClient.rpc("submit_kyc", {
         p_full_name: full_name,
         p_dob: dob,
         p_pan_hash: pan_hash,
@@ -1484,9 +1476,7 @@ app.post(
         });
       }
 
-      // ======================
-      // 4️⃣ BACKGROUND VERIFY (SETU)
-      // ======================
+      // Background verification
       setImmediate(() => {
         autoVerifyKyc(
           user_id,
@@ -1497,18 +1487,13 @@ app.post(
         );
       });
 
-      // ======================
-      // 5️⃣ FAST RESPONSE
-      // ======================
       return res.json({
         success: true,
-        status: "pending",
-        message: "KYC submitted successfully"
+        status: "pending"
       });
 
     } catch (err) {
       console.error("KYC ERROR:", err);
-
       return res.status(500).json({
         success: false,
         error: err.message
