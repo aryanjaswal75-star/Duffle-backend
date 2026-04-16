@@ -1549,37 +1549,58 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
-app.get('/api/admin/kyc/pending', requireAuth,
-  requireAdminHierarchy(['admin']), async (req, res) => {
-  try {
-    // Convert email to string safely in plain JS
-    const searchEmail = (req.query.email || "").toString().trim().toLowerCase();
+app.get(
+  '/api/admin/kyc/pending',
+  requireAuth,
+  requireAdminHierarchy(['admin']),
+  async (req, res) => {
+    try {
+      const searchEmail = (req.query.email || "")
+        .toString()
+        .trim()
+        .toLowerCase();
 
-    // Fetch pending KYCs
-    let query = supabaseAdmin
-      .from('user_kyc')
-      .select('user_id, full_name, dob, pan_url, aadhaar_url, submitted_at, users(email)')
-      .eq('status', 'pending')
-      .order('submitted_at', { ascending: false });
+      // ✅ Correct query (NO NON-EXISTING COLUMNS)
+      const { data, error } = await supabaseAdmin
+        .from('user_kyc')
+        .select(`
+          user_id,
+          full_name,
+          dob,
+          submitted_at,
+          users:users!user_kyc_user_id_fkey (
+            email
+          )
+        `)
+        .eq('status', 'pending')
+        .order('submitted_at', { ascending: false });
 
-    // If search query provided, filter by email
-    if (searchEmail) {
-      query = query.ilike('users.email', `%${searchEmail}%`);
+      if (error) throw error;
+
+      let result = data || [];
+
+      // ✅ Manual email filter (REQUIRED)
+      if (searchEmail) {
+        result = result.filter(item =>
+          item.users?.email?.toLowerCase().includes(searchEmail)
+        );
+      }
+
+      return res.json({
+        success: true,
+        kycs: result
+      });
+
+    } catch (err) {
+      console.error('❌ /api/admin/kyc/pending error:', err.message);
+
+      return res.status(500).json({
+        success: false,
+        error: 'Unable to fetch pending KYCs'
+      });
     }
-
-    const { data, error } = await query;
-
-    if (error) throw error;
-
-    res.json({
-      success: true,
-      kycs: data || []
-    });
-  } catch (err) {
-    console.error('❌ /api/admin/kyc/pending error:', err.message);
-    res.status(500).json({ success: false, error: 'Unable to fetch pending KYCs' });
   }
-});
+);
 
 /* =======================
    REVIEW KYC (ADMIN)
