@@ -576,7 +576,7 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number
       console.log("📡 Calling SETU PAN API...");
 
       const res = await axios.post(
-        "https://sandbox.setu.co/api/verify/pan",
+        "https://dg-sandbox.setu.co/api/verify/pan",
         { pan: pan_number },
         {
           headers: {
