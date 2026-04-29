@@ -795,7 +795,7 @@ app.post(
         const type = notes.type || null;
 
         // =====================================================
-        // 🔒 UPSERT PAYMENT RECORD
+        // 🔒 UPSERT PAYMENT RECORD (FIXED)
         // =====================================================
         await supabaseAdmin.from("razorpay_payments").upsert(
           {
@@ -806,7 +806,10 @@ app.post(
             items,
             product_symbol,
             raw_event: event,
-            status: "created",
+        
+            // ⚠️ IMPORTANT FIX:
+            // store ONLY razorpay status, NOT business logic status
+            status: entity.status, // "created" | "captured" | "failed"
           },
           { onConflict: "razorpay_order_id" }
         );
@@ -814,22 +817,26 @@ app.post(
         // =====================================================
         // 🔒 LOCK ROW (IDEMPOTENT)
         // =====================================================
-        const { data: locked } = await supabaseAdmin
+        const { data: locked, error } = await supabaseAdmin
           .from("razorpay_payments")
           .update({
             status: "processing",
             razorpay_payment_id: paymentId,
           })
           .eq("razorpay_order_id", orderId)
-          .in("status", ["created", "error"])
+          .in("status", ["created", "failed", "error"]) // ✅ FIX: allow retry from failed
           .select()
           .maybeSingle();
-
-        if (!locked) {
-          console.log("⚠️ Already processed");
+        
+        if (error) {
+          console.error("LOCK ERROR:", error);
           return res.json({ success: true });
         }
-
+        
+        if (!locked) {
+          console.log("⚠️ Already processed or already paid");
+          return res.json({ success: true });
+        }
         try {
           // =====================================================
           // ✅ PAYMENT SUCCESS
