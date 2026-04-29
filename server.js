@@ -3415,7 +3415,7 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
       .from("purchases")
       .select("id, user_id, digital_product_id, status")
       .eq("id", purchaseId)
-      .maybeSingle();
+      .single();
 
     if (!purchase) {
       return res.status(404).json({ error: "Purchase not found" });
@@ -3436,19 +3436,19 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
       .from("products")
       .select("description, image_url, all_images")
       .eq("id", productId)
-      .maybeSingle();
+      .single();
 
     if (!product) {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    // 3️⃣ FIXED STORAGE (ROOT FILES)
+    // 3️⃣ IMPORTANT FIX (ROOT STORAGE ONLY)
     const bucket = "digital_products";
 
     const images = (product.all_images || []).map((fileName) => {
       const { data } = supabase.storage
         .from(bucket)
-        .getPublicUrl(fileName); // 👈 ROOT LEVEL FILE
+        .getPublicUrl(fileName); // 👈 NO PATH, NO FOLDER
 
       return data.publicUrl;
     });
@@ -3460,7 +3460,7 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
     });
 
   } catch (err) {
-    console.error(err);
+    console.error("DOWNLOAD ERROR:", err);
     return res.status(500).json({ error: "Download failed" });
   }
 });
