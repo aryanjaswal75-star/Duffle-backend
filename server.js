@@ -3411,20 +3411,15 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
     const { purchaseId } = req.params;
 
     // =====================================================
-    // 1️⃣ GET PURCHASE (AUTHORITATIVE SOURCE)
+    // 1️⃣ GET PURCHASE (AUTHORITY)
     // =====================================================
-    const { data: purchase, error: purchaseError } = await supabase
+    const { data: purchase, error } = await supabase
       .from("purchases")
       .select("id, user_id, digital_product_id, status")
       .eq("id", purchaseId)
-      .maybeSingle();
+      .single();
 
-    if (purchaseError) {
-      console.error("Purchase error:", purchaseError);
-      return res.status(500).json({ error: "Database error" });
-    }
-
-    if (!purchase) {
+    if (error || !purchase) {
       return res.status(404).json({ error: "Purchase not found" });
     }
 
@@ -3435,83 +3430,45 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
       return res.status(403).json({ error: "Not your purchase" });
     }
 
-    // =====================================================
-    // 3️⃣ STATUS CHECK
-    // =====================================================
     if (purchase.status !== "purchased") {
-      return res.status(403).json({ error: "Invalid purchase status" });
+      return res.status(403).json({ error: "Invalid status" });
     }
 
     const productId = purchase.digital_product_id;
 
     if (!productId) {
-      return res.status(400).json({ error: "Not a digital product" });
+      return res.status(400).json({ error: "Not digital product" });
     }
 
     // =====================================================
-    // 4️⃣ OPTIONAL RPC CHECK (EXTRA SECURITY)
-    // =====================================================
-    const { data: allowed, error: rpcError } = await supabase.rpc(
-      "can_download_digital_product",
-      {
-        p_user_id: userId,
-        p_product_id: productId,
-      }
-    );
-
-    if (rpcError || !allowed) {
-      return res.status(403).json({ error: "Not allowed" });
-    }
-
-    // =====================================================
-    // 5️⃣ FETCH PRODUCT
+    // 3️⃣ GET PRODUCT
     // =====================================================
     const { data: product } = await supabase
       .from("products")
-      .select("id, all_images, description, image_url")
+      .select("description, image_url, all_images")
       .eq("id", productId)
-      .maybeSingle();
+      .single();
 
     if (!product) {
       return res.status(404).json({ error: "Product not found" });
     }
 
     // =====================================================
-    // 6️⃣ BUILD RESPONSE
-    // =====================================================
-    const result = {
-      description: product.description || "",
-      image_url: product.image_url || null,
-      images: [],
-    };
-
-    // =====================================================
-    // 7️⃣ DOWNLOAD IMAGES
+    // 4️⃣ RETURN URLs ONLY (IMPORTANT FIX)
     // =====================================================
     const images = Array.isArray(product.all_images)
-      ? product.all_images
+      ? product.all_images.map(
+          (img) =>
+            `${process.env.SUPABASE_URL}/storage/v1/object/public/products/images/${productId}/${img}`
+        )
       : [];
 
-    for (const imageName of images) {
-      try {
-        const { data, error } = await supabase.storage
-          .from("products")
-          .download(`images/${productId}/${imageName}`);
+    return res.json({
+      description: product.description || "",
+      image_url: product.image_url || null,
+      images, // ✅ now frontend can download directly
+    });
 
-        if (error || !data) continue;
-
-        const buffer = Buffer.from(await data.arrayBuffer());
-
-        result.images.push({
-          name: imageName,
-          base64: buffer.toString("base64"),
-        });
-      } catch (err) {
-        console.error("Image error:", imageName, err);
-      }
-    }
-
-    return res.json(result);
   } catch (err) {
     console.error("DOWNLOAD ERROR:", err);
     return res.status(500).json({ error: "Download failed" });
