@@ -3398,6 +3398,64 @@ app.get("/purchases/:purchase_id", requireAuth, async (req, res) => {
     return res.status(500).json({ error: "Failed to fetch purchase" });
   }
 });
+const archiver = require("archiver");
+
+app.get("/download-all-images/:productId", requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { productId } = req.params;
+
+    // ✅ 1. Check purchase (digital only)
+    const { data: allowed } = await supabase.rpc("can_download_digital_product", {
+      p_user_id: userId,
+      p_product_id: productId
+    });
+
+    if (!allowed) {
+      return res.status(403).json({ error: "Not allowed" });
+    }
+
+    // ✅ 2. Get image list from DB
+    const { data: product } = await supabase
+      .from("products")
+      .select("all_images, name")
+      .eq("id", productId)
+      .single();
+
+    if (!product || !product.all_images || product.all_images.length === 0) {
+      return res.status(404).json({ error: "No images found" });
+    }
+
+    // ✅ 3. Setup ZIP response
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${product.name || "images"}.zip"`
+    );
+    res.setHeader("Content-Type", "application/zip");
+
+    const archive = archiver("zip", { zlib: { level: 9 } });
+    archive.pipe(res);
+
+    // ✅ 4. Add each image to ZIP
+    for (const imageName of product.all_images) {
+      const { data, error } = await supabase.storage
+        .from("products")
+        .download(`images/${productId}/${imageName}`);
+
+      if (!error && data) {
+        const buffer = Buffer.from(await data.arrayBuffer());
+        archive.append(buffer, { name: imageName });
+      }
+    }
+
+    // ✅ 5. Finalize ZIP
+    await archive.finalize();
+
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Download failed" });
+  }
+});
 // POST /buy - initiate purchase
 // =======================
 // 🛒 BUY API (FINAL FIXED)
