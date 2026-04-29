@@ -3410,14 +3410,14 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
     const userId = req.user.id;
     const { purchaseId } = req.params;
 
-    // 1️⃣ GET PURCHASE
-    const { data: purchase } = await supabase
+    // 1. GET PURCHASE
+    const { data: purchase, error } = await supabase
       .from("purchases")
       .select("id, user_id, digital_product_id, status")
       .eq("id", purchaseId)
       .single();
 
-    if (!purchase) {
+    if (error || !purchase) {
       return res.status(404).json({ error: "Purchase not found" });
     }
 
@@ -3431,7 +3431,7 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
 
     const productId = purchase.digital_product_id;
 
-    // 2️⃣ GET PRODUCT
+    // 2. GET PRODUCT
     const { data: product } = await supabase
       .from("products")
       .select("description, image_url, all_images")
@@ -3442,15 +3442,13 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    // 3️⃣ IMPORTANT FIX (ROOT STORAGE ONLY)
-    const bucket = "digital_products";
+    // 3. RETURN DIRECT URLS (NO STORAGE DOWNLOAD)
+    const images = (product.all_images || []).map((img) => {
+      // if already full URL → return as-is
+      if (img.startsWith("http")) return img;
 
-    const images = (product.all_images || []).map((fileName) => {
-      const { data } = supabase.storage
-        .from(bucket)
-        .getPublicUrl(fileName); // 👈 NO PATH, NO FOLDER
-
-      return data.publicUrl;
+      // fallback (if filename only)
+      return `${process.env.SUPABASE_URL}/storage/v1/object/public/digital_products/products/${productId}/${img}`;
     });
 
     return res.json({
