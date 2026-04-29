@@ -3398,48 +3398,59 @@ app.get("/purchases/:purchase_id", requireAuth, async (req, res) => {
     return res.status(500).json({ error: "Failed to fetch purchase" });
   }
 });
-app.get("/download-image/:productId/:imageName", requireAuth, async (req, res) => {
+app.get("/download-product/:productId", requireAuth, async (req, res) => {
   try {
     const userId = req.user.id;
-    const { productId, imageName } = req.params;
+    const { productId } = req.params;
 
-    // ✅ 1. Check if user purchased this DIGITAL product
-    const { data: allowed } = await supabase.rpc("can_download_digital_product", {
-      p_user_id: userId,
-      p_product_id: productId
-    });
+    // 1. permission check
+    const { data: allowed } = await supabase.rpc(
+      "can_download_digital_product",
+      {
+        p_user_id: userId,
+        p_product_id: productId,
+      }
+    );
 
     if (!allowed) {
       return res.status(403).json({ error: "Not allowed" });
     }
 
-    // ✅ 2. Validate image exists in DB (security)
+    // 2. get product
     const { data: product } = await supabase
       .from("products")
-      .select("all_images")
+      .select("all_images, content")
       .eq("id", productId)
       .single();
 
-    if (!product || !product.all_images.includes(imageName)) {
-      return res.status(403).json({ error: "Invalid image" });
+    if (!product) {
+      return res.status(404).json({ error: "Product not found" });
     }
 
-    // ✅ 3. Download from storage
-    const { data, error } = await supabase.storage
-      .from("products")
-      .download(`images/${productId}/${imageName}`);
+    // 3. response type = JSON (NOT file)
+    const result: any = {
+      content: product.content,
+      images: [],
+    };
 
-    if (error || !data) {
-      return res.status(404).json({ error: "Image not found" });
+    // 4. fetch all images from storage
+    for (const imageName of product.all_images || []) {
+      const { data, error } = await supabase.storage
+        .from("products")
+        .download(`images/${productId}/${imageName}`);
+
+      if (!error && data) {
+        const buffer = Buffer.from(await data.arrayBuffer());
+
+        result.images.push({
+          name: imageName,
+          base64: buffer.toString("base64"),
+        });
+      }
     }
 
-    // ✅ 4. Force download to device
-    res.setHeader("Content-Disposition", `attachment; filename="${imageName}"`);
-    res.setHeader("Content-Type", "image/jpeg");
-
-    const buffer = Buffer.from(await data.arrayBuffer());
-    res.send(buffer);
-
+    // 5. send everything in one response
+    return res.json(result);
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Download failed" });
