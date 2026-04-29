@@ -3405,13 +3405,51 @@ app.get("/purchases/:purchase_id", requireAuth, async (req, res) => {
     return res.status(500).json({ error: "Failed to fetch purchase" });
   }
 });
-app.get("/download-product/:productId", requireAuth, async (req, res) => {
+app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
   try {
     const userId = req.user.id;
-    const { productId } = req.params;
+    const { purchaseId } = req.params;
 
     // =====================================================
-    // 1️⃣ CHECK PERMISSION (RPC)
+    // 1️⃣ GET PURCHASE (AUTHORITATIVE SOURCE)
+    // =====================================================
+    const { data: purchase, error: purchaseError } = await supabase
+      .from("purchases")
+      .select("id, user_id, digital_product_id, status")
+      .eq("id", purchaseId)
+      .maybeSingle();
+
+    if (purchaseError) {
+      console.error("Purchase error:", purchaseError);
+      return res.status(500).json({ error: "Database error" });
+    }
+
+    if (!purchase) {
+      return res.status(404).json({ error: "Purchase not found" });
+    }
+
+    // =====================================================
+    // 2️⃣ OWNERSHIP CHECK
+    // =====================================================
+    if (purchase.user_id !== userId) {
+      return res.status(403).json({ error: "Not your purchase" });
+    }
+
+    // =====================================================
+    // 3️⃣ STATUS CHECK
+    // =====================================================
+    if (purchase.status !== "purchased") {
+      return res.status(403).json({ error: "Invalid purchase status" });
+    }
+
+    const productId = purchase.digital_product_id;
+
+    if (!productId) {
+      return res.status(400).json({ error: "Not a digital product" });
+    }
+
+    // =====================================================
+    // 4️⃣ OPTIONAL RPC CHECK (EXTRA SECURITY)
     // =====================================================
     const { data: allowed, error: rpcError } = await supabase.rpc(
       "can_download_digital_product",
@@ -3421,35 +3459,25 @@ app.get("/download-product/:productId", requireAuth, async (req, res) => {
       }
     );
 
-    if (rpcError) {
-      console.error("RPC error:", rpcError);
-      return res.status(500).json({ error: "Permission check failed" });
-    }
-
-    if (!allowed) {
+    if (rpcError || !allowed) {
       return res.status(403).json({ error: "Not allowed" });
     }
 
     // =====================================================
-    // 2️⃣ FETCH PRODUCT (SAFE)
+    // 5️⃣ FETCH PRODUCT
     // =====================================================
-    const { data: product, error: productError } = await supabase
+    const { data: product } = await supabase
       .from("products")
       .select("id, all_images, description, image_url")
       .eq("id", productId)
       .maybeSingle();
-
-    if (productError) {
-      console.error(productError);
-      return res.status(500).json({ error: "Database error" });
-    }
 
     if (!product) {
       return res.status(404).json({ error: "Product not found" });
     }
 
     // =====================================================
-    // 3️⃣ BUILD RESPONSE
+    // 6️⃣ BUILD RESPONSE
     // =====================================================
     const result = {
       description: product.description || "",
@@ -3458,7 +3486,7 @@ app.get("/download-product/:productId", requireAuth, async (req, res) => {
     };
 
     // =====================================================
-    // 4️⃣ DOWNLOAD IMAGES SAFELY
+    // 7️⃣ DOWNLOAD IMAGES
     // =====================================================
     const images = Array.isArray(product.all_images)
       ? product.all_images
@@ -3479,7 +3507,7 @@ app.get("/download-product/:productId", requireAuth, async (req, res) => {
           base64: buffer.toString("base64"),
         });
       } catch (err) {
-        console.error("Image download failed:", imageName, err);
+        console.error("Image error:", imageName, err);
       }
     }
 
