@@ -3398,14 +3398,12 @@ app.get("/purchases/:purchase_id", requireAuth, async (req, res) => {
     return res.status(500).json({ error: "Failed to fetch purchase" });
   }
 });
-const archiver = require("archiver");
-
-app.get("/download-all-images/:productId", requireAuth, async (req, res) => {
+app.get("/download-image/:productId/:imageName", requireAuth, async (req, res) => {
   try {
     const userId = req.user.id;
-    const { productId } = req.params;
+    const { productId, imageName } = req.params;
 
-    // ✅ 1. Check purchase (digital only)
+    // ✅ 1. Check if user purchased this DIGITAL product
     const { data: allowed } = await supabase.rpc("can_download_digital_product", {
       p_user_id: userId,
       p_product_id: productId
@@ -3415,41 +3413,32 @@ app.get("/download-all-images/:productId", requireAuth, async (req, res) => {
       return res.status(403).json({ error: "Not allowed" });
     }
 
-    // ✅ 2. Get image list from DB
+    // ✅ 2. Validate image exists in DB (security)
     const { data: product } = await supabase
       .from("products")
-      .select("all_images, name")
+      .select("all_images")
       .eq("id", productId)
       .single();
 
-    if (!product || !product.all_images || product.all_images.length === 0) {
-      return res.status(404).json({ error: "No images found" });
+    if (!product || !product.all_images.includes(imageName)) {
+      return res.status(403).json({ error: "Invalid image" });
     }
 
-    // ✅ 3. Setup ZIP response
-    res.setHeader(
-      "Content-Disposition",
-      `attachment; filename="${product.name || "images"}.zip"`
-    );
-    res.setHeader("Content-Type", "application/zip");
+    // ✅ 3. Download from storage
+    const { data, error } = await supabase.storage
+      .from("products")
+      .download(`images/${productId}/${imageName}`);
 
-    const archive = archiver("zip", { zlib: { level: 9 } });
-    archive.pipe(res);
-
-    // ✅ 4. Add each image to ZIP
-    for (const imageName of product.all_images) {
-      const { data, error } = await supabase.storage
-        .from("products")
-        .download(`images/${productId}/${imageName}`);
-
-      if (!error && data) {
-        const buffer = Buffer.from(await data.arrayBuffer());
-        archive.append(buffer, { name: imageName });
-      }
+    if (error || !data) {
+      return res.status(404).json({ error: "Image not found" });
     }
 
-    // ✅ 5. Finalize ZIP
-    await archive.finalize();
+    // ✅ 4. Force download to device
+    res.setHeader("Content-Disposition", `attachment; filename="${imageName}"`);
+    res.setHeader("Content-Type", "image/jpeg");
+
+    const buffer = Buffer.from(await data.arrayBuffer());
+    res.send(buffer);
 
   } catch (err) {
     console.error(err);
