@@ -3427,13 +3427,13 @@ app.get("/download-product/:productId", requireAuth, async (req, res) => {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    // 3. response type = JSON (NOT file)
-    const result: any = {
+    // 3. FIXED (no TS type here)
+    const result = {
       content: product.content,
       images: [],
     };
 
-    // 4. fetch all images from storage
+    // 4. fetch images
     for (const imageName of product.all_images || []) {
       const { data, error } = await supabase.storage
         .from("products")
@@ -3449,7 +3449,6 @@ app.get("/download-product/:productId", requireAuth, async (req, res) => {
       }
     }
 
-    // 5. send everything in one response
     return res.json(result);
   } catch (err) {
     console.error(err);
