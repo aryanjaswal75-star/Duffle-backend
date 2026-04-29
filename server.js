@@ -3410,8 +3410,10 @@ app.get("/download-product/:productId", requireAuth, async (req, res) => {
     const userId = req.user.id;
     const { productId } = req.params;
 
-    // 1. permission check
-    const { data: allowed } = await supabase.rpc(
+    // =====================================================
+    // 1️⃣ CHECK PERMISSION (RPC)
+    // =====================================================
+    const { data: allowed, error: rpcError } = await supabase.rpc(
       "can_download_digital_product",
       {
         p_user_id: userId,
@@ -3419,47 +3421,72 @@ app.get("/download-product/:productId", requireAuth, async (req, res) => {
       }
     );
 
+    if (rpcError) {
+      console.error("RPC error:", rpcError);
+      return res.status(500).json({ error: "Permission check failed" });
+    }
+
     if (!allowed) {
       return res.status(403).json({ error: "Not allowed" });
     }
 
-    // 2. get product
-    const { data: product } = await supabase
+    // =====================================================
+    // 2️⃣ FETCH PRODUCT (SAFE)
+    // =====================================================
+    const { data: product, error: productError } = await supabase
       .from("products")
-      .select("all_images, content")
+      .select("id, all_images, description, image_url")
       .eq("id", productId)
-      .single();
+      .maybeSingle();
+
+    if (productError) {
+      console.error(productError);
+      return res.status(500).json({ error: "Database error" });
+    }
 
     if (!product) {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    // 3. FIXED (no TS type here)
+    // =====================================================
+    // 3️⃣ BUILD RESPONSE
+    // =====================================================
     const result = {
-      content: product.content,
+      description: product.description || "",
+      image_url: product.image_url || null,
       images: [],
     };
 
-    // 4. fetch images
-    for (const imageName of product.all_images || []) {
-      const { data, error } = await supabase.storage
-        .from("products")
-        .download(`images/${productId}/${imageName}`);
+    // =====================================================
+    // 4️⃣ DOWNLOAD IMAGES SAFELY
+    // =====================================================
+    const images = Array.isArray(product.all_images)
+      ? product.all_images
+      : [];
 
-      if (!error && data) {
+    for (const imageName of images) {
+      try {
+        const { data, error } = await supabase.storage
+          .from("products")
+          .download(`images/${productId}/${imageName}`);
+
+        if (error || !data) continue;
+
         const buffer = Buffer.from(await data.arrayBuffer());
 
         result.images.push({
           name: imageName,
           base64: buffer.toString("base64"),
         });
+      } catch (err) {
+        console.error("Image download failed:", imageName, err);
       }
     }
 
     return res.json(result);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: "Download failed" });
+    console.error("DOWNLOAD ERROR:", err);
+    return res.status(500).json({ error: "Download failed" });
   }
 });
 // POST /buy - initiate purchase
