@@ -3410,82 +3410,57 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
     const userId = req.user.id;
     const { purchaseId } = req.params;
 
-    // =====================================================
     // 1️⃣ GET PURCHASE
-    // =====================================================
-    const { data: purchase, error: purchaseError } = await supabase
+    const { data: purchase } = await supabase
       .from("purchases")
       .select("id, user_id, digital_product_id, status")
       .eq("id", purchaseId)
       .maybeSingle();
 
-    if (purchaseError) {
-      console.error("Purchase error:", purchaseError);
-      return res.status(500).json({ error: "Database error" });
-    }
-
     if (!purchase) {
       return res.status(404).json({ error: "Purchase not found" });
     }
 
-    // =====================================================
-    // 2️⃣ OWNERSHIP CHECK
-    // =====================================================
     if (purchase.user_id !== userId) {
       return res.status(403).json({ error: "Not your purchase" });
     }
 
     if (purchase.status !== "purchased") {
-      return res.status(403).json({ error: "Invalid purchase status" });
+      return res.status(403).json({ error: "Invalid status" });
     }
 
     const productId = purchase.digital_product_id;
 
-    if (!productId) {
-      return res.status(400).json({ error: "Not a digital product" });
-    }
-
-    // =====================================================
-    // 3️⃣ GET PRODUCT
-    // =====================================================
-    const { data: product, error: productError } = await supabase
+    // 2️⃣ GET PRODUCT
+    const { data: product } = await supabase
       .from("products")
       .select("description, image_url, all_images")
       .eq("id", productId)
       .maybeSingle();
 
-    if (productError) {
-      console.error("Product error:", productError);
-      return res.status(500).json({ error: "Product fetch failed" });
-    }
-
     if (!product) {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    // =====================================================
-    // 4️⃣ BUILD IMAGE URLS (FIXED BUCKET)
-    // =====================================================
+    // 3️⃣ FIXED STORAGE (ROOT FILES)
     const bucket = "digital_products";
 
-    const images = Array.isArray(product.all_images)
-      ? product.all_images.map((img) => {
-          return `${process.env.SUPABASE_URL}/storage/v1/object/public/${bucket}/images/${productId}/${img}`;
-        })
-      : [];
+    const images = (product.all_images || []).map((fileName) => {
+      const { data } = supabase.storage
+        .from(bucket)
+        .getPublicUrl(fileName); // 👈 ROOT LEVEL FILE
 
-    // =====================================================
-    // 5️⃣ RESPONSE
-    // =====================================================
+      return data.publicUrl;
+    });
+
     return res.json({
-      success: true,
       description: product.description || "",
       image_url: product.image_url || null,
       images,
     });
 
   } catch (err) {
-    console.error("DOWNLOAD ERROR:", err);
+    console.error(err);
     return res.status(500).json({ error: "Download failed" });
   }
 });
