@@ -3410,10 +3410,9 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
     const userId = req.user.id;
     const { purchaseId } = req.params;
 
-    // 1. GET PURCHASE
     const { data: purchase, error } = await supabase
       .from("purchases")
-      .select("id, user_id, digital_product_id, status")
+      .select("*")
       .eq("id", purchaseId)
       .single();
 
@@ -3429,11 +3428,19 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
       return res.status(403).json({ error: "Invalid status" });
     }
 
-    const productId = purchase.digital_product_id;
+    const productId =
+      purchase.digital_product_id || purchase.physical_product_id;
 
-    // 2. GET PRODUCT
+    if (!productId) {
+      return res.status(400).json({ error: "No product linked" });
+    }
+
+    const table = purchase.digital_product_id
+      ? "products"
+      : "physical_products";
+
     const { data: product } = await supabase
-      .from("products")
+      .from(table)
       .select("description, image_url, all_images")
       .eq("id", productId)
       .single();
@@ -3442,14 +3449,16 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
       return res.status(404).json({ error: "Product not found" });
     }
 
-    // 3. RETURN DIRECT URLS (NO STORAGE DOWNLOAD)
+    // IMPORTANT FIX: handle both formats
     const images = (product.all_images || []).map((img) => {
-      // if already full URL → return as-is
+      if (!img) return null;
+
+      // already full URL
       if (img.startsWith("http")) return img;
 
-      // fallback (if filename only)
+      // fallback
       return `${process.env.SUPABASE_URL}/storage/v1/object/public/digital_products/products/${productId}/${img}`;
-    });
+    }).filter(Boolean);
 
     return res.json({
       description: product.description || "",
