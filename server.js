@@ -1372,7 +1372,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
     // Fetch user profile from database
     const { data: profile, error: profileError } = await supabaseAdmin
       .from("users")
-      .select("name, is_premium, profile_image_url,premium_expiry, referral_code, email")
+      .select("name, is_premium, profile_image_url,premium_expiry, referral_code, referral_used, email")
       .eq("id", userId)
       .single();
 
@@ -1400,6 +1400,7 @@ app.get("/users/profile", requireAuth, async (req, res) => {
         name: profile.name,
         is_premium: profile.is_premium,
         premium_expiry: profile.premium_expiry,  
+        referral_used: profile.referral_used || null, // ✅ FIXED
         profile_image_url: profileImageUrl, // signed URL or null
         referral_code: profile.referral_code || null,
       },
