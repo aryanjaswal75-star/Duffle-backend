@@ -1481,13 +1481,18 @@ app.post(
     try {
       const user_id = req.user.id;
 
-      const {
+      let {
         full_name,
         dob,
         pan_number,
         aadhaar_number
       } = req.body || {};
 
+      // ✅ CLEAN INPUT
+      pan_number = pan_number?.toUpperCase().trim();
+      aadhaar_number = aadhaar_number?.replace(/\D/g, "");
+
+      // ✅ REQUIRED CHECK
       if (!full_name || !dob || !pan_number || !aadhaar_number) {
         return res.status(400).json({
           success: false,
@@ -1495,10 +1500,21 @@ app.post(
         });
       }
 
-      if (pan_number.length !== 10 || aadhaar_number.length !== 12) {
+      // ✅ STRICT VALIDATION (BETTER)
+      const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
+      const aadhaarRegex = /^[0-9]{12}$/;
+
+      if (!panRegex.test(pan_number)) {
         return res.status(400).json({
           success: false,
-          error: "Invalid PAN or Aadhaar format"
+          error: "Invalid PAN format"
+        });
+      }
+
+      if (!aadhaarRegex.test(aadhaar_number)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid Aadhaar format"
         });
       }
 
@@ -1516,12 +1532,19 @@ app.post(
       const pan_last4 = pan_number.slice(-4);
       const aadhaar_last4 = aadhaar_number.slice(-4);
 
-      // ✅ IMPORTANT FIX
+      // ✅ USER CLIENT
       const userClient = getUserClient(req.headers.authorization);
 
+      // ✅ FIXED RPC CALL (IMPORTANT)
       const { error } = await userClient.rpc("submit_kyc", {
         p_full_name: full_name,
         p_dob: dob,
+
+        // 🔥 NEW (FULL VALUES)
+        p_pan_number: pan_number,
+        p_aadhaar_number: aadhaar_number,
+
+        // 🔐 HASH VALUES
         p_pan_hash: pan_hash,
         p_pan_last4: pan_last4,
         p_aadhaar_hash: aadhaar_hash,
@@ -1536,7 +1559,7 @@ app.post(
         });
       }
 
-      // Background verification
+      // ✅ BACKGROUND VERIFY
       setImmediate(() => {
         autoVerifyKyc(
           user_id,
@@ -1610,9 +1633,9 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
    GET PENDING KYCS (ADMIN)
 ======================= */
 app.get(
-  '/api/admin/kyc/pending',
+  "/api/admin/kyc/pending",
   requireAuth,
-  requireAdminHierarchy(['admin']),
+  requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
       const searchEmail = (req.query.email || "")
@@ -1620,17 +1643,22 @@ app.get(
         .trim()
         .toLowerCase();
 
-      // 1️⃣ Fetch KYC
+      // =========================
+      // 1️⃣ FETCH KYC (UPDATED)
+      // =========================
       const { data: kycs, error } = await supabaseAdmin
-        .from('user_kyc')
+        .from("user_kyc")
         .select(`
           user_id,
           full_name,
           dob,
+          pan_number,
+          aadhaar_number,
+          status,
           submitted_at
         `)
-        .eq('status', 'pending')
-        .order('submitted_at', { ascending: false });
+        .eq("status", "pending")
+        .order("submitted_at", { ascending: false });
 
       if (error) throw error;
 
@@ -1638,27 +1666,37 @@ app.get(
         return res.json({ success: true, kycs: [] });
       }
 
-      // 2️⃣ Fetch ALL users (admin API)
+      // =========================
+      // 2️⃣ FETCH USERS (OPTIMIZED)
+      // =========================
       const { data: usersList, error: usersError } =
-        await supabaseAdmin.auth.admin.listUsers();
+        await supabaseAdmin.auth.admin.listUsers({
+          perPage: 1000 // ⚡ avoid pagination issues
+        });
 
       if (usersError) throw usersError;
 
-      // 3️⃣ Map emails
+      // =========================
+      // 3️⃣ MAP EMAILS
+      // =========================
       const emailMap = {};
-      usersList.users.forEach(u => {
+      usersList.users.forEach((u) => {
         emailMap[u.id] = u.email;
       });
 
-      // 4️⃣ Merge
-      let result = kycs.map(k => ({
+      // =========================
+      // 4️⃣ MERGE
+      // =========================
+      let result = kycs.map((k) => ({
         ...k,
         email: emailMap[k.user_id] || null
       }));
 
-      // 5️⃣ Filter
+      // =========================
+      // 5️⃣ FILTER BY EMAIL
+      // =========================
       if (searchEmail) {
-        result = result.filter(item =>
+        result = result.filter((item) =>
           item.email?.toLowerCase().includes(searchEmail)
         );
       }
@@ -1669,11 +1707,11 @@ app.get(
       });
 
     } catch (err) {
-      console.error('❌ /api/admin/kyc/pending error:', err.message);
+      console.error("❌ /api/admin/kyc/pending error:", err.message);
 
       return res.status(500).json({
         success: false,
-        error: 'Unable to fetch pending KYCs'
+        error: "Unable to fetch pending KYCs"
       });
     }
   }
