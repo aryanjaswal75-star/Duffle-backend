@@ -12,7 +12,7 @@ const MEMORY_LIMIT = 1000;
 const REQUEST_TIMEOUT = 8000;
 
 // ==========================================
-// REDIS CONNECTION (SAFE FOR RENDER)
+// REDIS CONNECTION
 // ==========================================
 let redis = null;
 
@@ -34,7 +34,7 @@ if (process.env.REDIS_URL) {
 }
 
 // ==========================================
-// SAFE REDIS WRAPPER
+// SAFE REDIS
 // ==========================================
 const safeRedis = async (fn) => {
   if (!redis) return null;
@@ -46,45 +46,79 @@ const safeRedis = async (fn) => {
 };
 
 // ==========================================
-// L1 MEMORY CACHE
+// L1 CACHE (RAM)
 // ==========================================
 const L1 = new Map();
 
 function setL1(k, v, ttl = CACHE_TTL) {
   if (L1.size > MEMORY_LIMIT) {
-    L1.delete(L1.keys().next().value);
+    const firstKey = L1.keys().next().value;
+    L1.delete(firstKey);
   }
-  L1.set(k, { v, e: Date.now() + ttl * 1000 });
+
+  L1.set(k, {
+    v,
+    e: Date.now() + ttl * 1000,
+  });
 }
 
 function getL1(k) {
   const d = L1.get(k);
   if (!d) return null;
-  if (Date.now() > d.e) return null;
+  if (Date.now() > d.e) {
+    L1.delete(k);
+    return null;
+  }
   return d.v;
 }
 
 // ==========================================
-// KEY GENERATOR
+// CACHE KEY (IMPROVED)
 // ==========================================
 const key = (req) =>
-  crypto.createHash("md5").update(req.method + req.originalUrl).digest("hex");
+  crypto
+    .createHash("md5")
+    .update(
+      req.method +
+      req.originalUrl +
+      JSON.stringify(req.query || {})
+    )
+    .digest("hex");
 
 // ==========================================
-// PATCH FUNCTION (MAIN OPTIMIZER)
+// RATE LIMIT CLEAN MAP
+// ==========================================
+const rate = new Map();
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, r] of rate) {
+    if (now - r.t > 5 * 60 * 1000) {
+      rate.delete(ip);
+    }
+  }
+}, 60000);
+
+// ==========================================
+// WORKER STATE
+// ==========================================
+let workersStarted = false;
+
+// ==========================================
+// PATCH MIDDLEWARE
 // ==========================================
 export function patch(app) {
   // SECURITY
   app.use(helmet());
 
-  // SPEED BOOST
+  // SPEED
   app.use(compression());
 
-  // PROXY SUPPORT (Render/VPS)
+  // TRUST PROXY
   app.set("trust proxy", 1);
 
   // ======================================
-  // REQUEST TIMEOUT
+  // TIMEOUT
   // ======================================
   app.use((req, res, next) => {
     res.setTimeout(REQUEST_TIMEOUT, () => {
@@ -94,10 +128,8 @@ export function patch(app) {
   });
 
   // ======================================
-  // RATE LIMIT (LIGHTWEIGHT)
+  // RATE LIMIT
   // ======================================
-  const rate = new Map();
-
   app.use((req, res, next) => {
     const ip = req.ip;
     const now = Date.now();
@@ -120,7 +152,7 @@ export function patch(app) {
   });
 
   // ======================================
-  // REQUEST DEDUP (ANTI-SPAM)
+  // REQUEST DEDUP (SAFE)
   // ======================================
   const inflight = new Map();
 
@@ -128,35 +160,44 @@ export function patch(app) {
     const k = key(req);
 
     if (inflight.has(k)) {
-      return res.status(429).json({ cached: true });
+      return res.json({ deduped: true });
     }
 
     inflight.set(k, true);
+
     res.on("finish", () => inflight.delete(k));
 
     next();
   });
 
   // ======================================
-  // CACHE SYSTEM (L1 + REDIS HYBRID)
+  // CACHE SYSTEM
   // ======================================
   app.use(async (req, res, next) => {
     if (req.method !== "GET") return next();
 
     const k = key(req);
 
-    // 1. MEMORY CACHE
+    // 1. L1 CACHE
     const mem = getL1(k);
     if (mem) return res.json(mem);
 
-    // 2. REDIS CACHE (API ONLY)
+    // 2. REDIS CACHE
     if (redis && req.originalUrl.includes("/api/")) {
       const cached = await safeRedis(() => redis.get(`cache:${k}`));
 
       if (cached) {
-        const parsed = JSON.parse(cached);
-        setL1(k, parsed);
-        return res.json(parsed);
+        let parsed = null;
+        try {
+          parsed = JSON.parse(cached);
+        } catch {
+          parsed = null;
+        }
+
+        if (parsed) {
+          setL1(k, parsed);
+          return res.json(parsed);
+        }
       }
     }
 
@@ -180,10 +221,8 @@ export function patch(app) {
 }
 
 // ==========================================
-// WORKERS (SAFE SINGLE INSTANCE)
+// WORKERS
 // ==========================================
-let workersStarted = false;
-
 export function startWorkers() {
   if (!redis || workersStarted) return;
   workersStarted = true;
@@ -192,7 +231,7 @@ export function startWorkers() {
     "kyc",
     async (job) => {
       try {
-        if (global.autoVerifyKyc) {
+        if (typeof global.autoVerifyKyc === "function") {
           await global.autoVerifyKyc(...job.data.args);
         }
       } catch (e) {
@@ -218,5 +257,5 @@ export function startWorkers() {
     { connection: redis }
   );
 
-  console.log("🚀 Workers started (safe mode)");
+  console.log("🚀 Workers started (stable mode)");
 }
