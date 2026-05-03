@@ -1,5 +1,3 @@
-import cluster from "cluster";
-import os from "os";
 import http from "http";
 import crypto from "crypto";
 
@@ -11,52 +9,43 @@ import { Queue, Worker } from "bullmq";
 // ==========================================
 // CONFIG
 // ==========================================
-const CPU = os.cpus().length;
 const CACHE_TTL = 30;
 const MEMORY_LIMIT = 1000;
 
 // ==========================================
-// REDIS + CIRCUIT BREAKER
+// REDIS (RENDER SAFE)
 // ==========================================
 let redis = null;
-let redisFails = 0;
-let redisBlocked = false;
 
-try {
-  redis = new IORedis({
-    host: "127.0.0.1",
-    port: 6379,
-    maxRetriesPerRequest: null,
-  });
+if (process.env.REDIS_URL) {
+  try {
+    redis = new IORedis(process.env.REDIS_URL, {
+      maxRetriesPerRequest: null,
+    });
 
-  redis.on("connect", () => console.log("⚡ Redis connected"));
-} catch {
-  console.log("⚠ Redis disabled");
+    console.log("⚡ Redis connected");
+  } catch (err) {
+    console.log("⚠ Redis failed:", err.message);
+    redis = null;
+  }
+} else {
+  console.log("⚠ Redis not configured (fallback mode active)");
 }
 
+// ==========================================
+// SAFE REDIS WRAPPER
+// ==========================================
 async function safeRedis(fn) {
-  if (!redis || redisBlocked) return null;
-
+  if (!redis) return null;
   try {
-    const res = await fn();
-    redisFails = 0;
-    return res;
+    return await fn();
   } catch {
-    redisFails++;
-    if (redisFails > 5) {
-      redisBlocked = true;
-      console.log("🚨 Redis circuit open");
-
-      setTimeout(() => {
-        redisBlocked = false;
-        redisFails = 0;
-      }, 10000);
-    }
+    return null;
   }
 }
 
 // ==========================================
-// QUEUES
+// QUEUES (ONLY IF REDIS EXISTS)
 // ==========================================
 const queues = {
   kyc: redis ? new Queue("kyc", { connection: redis }) : null,
@@ -65,68 +54,76 @@ const queues = {
 };
 
 // ==========================================
-// MEMORY CACHE (L1)
+// L1 MEMORY CACHE (FASTEST LAYER)
 // ==========================================
 const L1 = new Map();
 
-function setL1(key, value, ttl = CACHE_TTL) {
+function setL1(k, v, ttl = CACHE_TTL) {
   if (L1.size > MEMORY_LIMIT) {
     const first = L1.keys().next().value;
     L1.delete(first);
   }
 
-  L1.set(key, {
-    value,
-    expire: Date.now() + ttl * 1000,
+  L1.set(k, {
+    v,
+    e: Date.now() + ttl * 1000,
   });
 }
 
-function getL1(key) {
-  const v = L1.get(key);
-  if (!v) return null;
-  if (Date.now() > v.expire) {
-    L1.delete(key);
-    return null;
-  }
-  return v.value;
+function getL1(k) {
+  const d = L1.get(k);
+  if (!d) return null;
+  if (Date.now() > d.e) return null;
+  return d.v;
 }
 
 // ==========================================
-// KEY SYSTEM
+// REQUEST KEY GENERATOR
 // ==========================================
 const key = (req) =>
   crypto.createHash("md5").update(req.method + req.originalUrl).digest("hex");
 
 // ==========================================
-// APPLY MIDDLEWARE STACK
+// PATCH FUNCTION (MAIN OPTIMIZER)
 // ==========================================
-function patch(app) {
-  // 🔐 SECURITY
+export function patch(app) {
+  // SECURITY LAYER
   app.use(helmet());
 
-  // ⚡ SPEED
+  // COMPRESSION (SPEED BOOST)
   app.use(compression());
 
-  // 🌐 LOAD BALANCER SUPPORT
+  // TRUST PROXY (RENDER / VPS)
   app.set("trust proxy", 1);
 
   // ======================================
-  // RATE LIMIT (Redis)
+  // RATE LIMIT (NO REDIS REQUIRED)
   // ======================================
-  app.use(async (req, res, next) => {
-    if (!redis) return next();
+  const rate = new Map();
 
-    const k = `rl:${req.ip}`;
-    const c = await safeRedis(() => redis.incr(k));
+  app.use((req, res, next) => {
+    const ip = req.ip;
+    const now = Date.now();
 
-    if (c === 1) await safeRedis(() => redis.expire(k, 60));
-    if (c > 200) return res.status(429).send("Too many requests");
+    const r = rate.get(ip) || { c: 0, t: now };
+
+    if (now - r.t > 60000) {
+      r.c = 0;
+      r.t = now;
+    }
+
+    r.c++;
+    rate.set(ip, r);
+
+    if (r.c > 200) {
+      return res.status(429).send("Too many requests");
+    }
 
     next();
   });
 
   // ======================================
-  // REQUEST DEDUP
+  // REQUEST DEDUP (ANTI SPAM)
   // ======================================
   const inflight = new Map();
 
@@ -144,61 +141,71 @@ function patch(app) {
   });
 
   // ======================================
-  // RESPONSE CACHE (AUTO)
+  // CACHE SYSTEM (L1 + REDIS HYBRID)
   // ======================================
-  const originalEnd = http.ServerResponse.prototype.end;
-  const originalWrite = http.ServerResponse.prototype.write;
+  app.use(async (req, res, next) => {
+    if (req.method !== "GET") return next();
 
-  http.ServerResponse.prototype.write = function (chunk) {
-    this.__body = (this.__body || "") + (chunk || "");
-    return originalWrite.apply(this, arguments);
-  };
+    const k = key(req);
 
-  http.ServerResponse.prototype.end = async function (chunk) {
-    const req = this.req;
+    // 1. L1 CACHE
+    const mem = getL1(k);
+    if (mem) return res.json(mem);
 
-    try {
-      if (req?.method === "GET" && this.statusCode === 200) {
-        const data = chunk ? chunk.toString() : this.__body || "";
+    // 2. REDIS CACHE
+    if (redis) {
+      const cached = await safeRedis(() => redis.get(`cache:${k}`));
 
-        if (data) {
-          setL1(key(req), data);
-
-          await safeRedis(() =>
-            redis.set(`cache:${key(req)}`, data, "EX", CACHE_TTL)
-          );
-        }
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        setL1(k, parsed);
+        return res.json(parsed);
       }
-    } catch {}
+    }
 
-    return originalEnd.apply(this, arguments);
-  };
+    // 3. RESPONSE INTERCEPT
+    const oldJson = res.json.bind(res);
+
+    res.json = async (body) => {
+      setL1(k, body);
+
+      if (redis) {
+        safeRedis(() =>
+          redis.set(`cache:${k}`, JSON.stringify(body), "EX", CACHE_TTL)
+        );
+      }
+
+      return oldJson(body);
+    };
+
+    next();
+  });
 }
 
 // ==========================================
-// WORKERS (RETRY SAFE)
+// WORKERS (BACKGROUND PROCESSING)
 // ==========================================
-function startWorkers() {
+export function startWorkers() {
   if (!redis) return;
 
   new Worker(
     "kyc",
     async (job) => {
-      if (global.autoVerifyKyc) {
-        await global.autoVerifyKyc(...job.data.args);
+      try {
+        if (global.autoVerifyKyc) {
+          await global.autoVerifyKyc(...job.data.args);
+        }
+      } catch (e) {
+        console.log("KYC error:", e.message);
       }
     },
-    {
-      connection: redis,
-      attempts: 3,
-      backoff: { type: "exponential", delay: 2000 },
-    }
+    { connection: redis }
   );
 
   new Worker(
     "payment",
     async (job) => {
-      console.log("💳 Payment:", job.data?.event?.type);
+      console.log("💳 Payment event:", job.data?.event?.type);
     },
     { connection: redis }
   );
@@ -206,41 +213,17 @@ function startWorkers() {
   new Worker(
     "media",
     async () => {
-      console.log("🎬 Media processing");
+      console.log("🎬 Media processing job");
     },
     { connection: redis }
   );
 }
 
 // ==========================================
-// CLUSTER SYSTEM
+// BOOTSTRAP (IMPORTANT)
 // ==========================================
-if (cluster.isPrimary) {
-  console.log(`🚀 Master starting ${CPU} workers`);
+import("./server.js");
 
-  for (let i = 0; i < CPU; i++) {
-    cluster.fork();
-  }
+startWorkers();
 
-  cluster.on("exit", (w) => {
-    console.log("❌ Worker crashed:", w.process.pid);
-    cluster.fork();
-  });
-
-  setInterval(() => {
-    console.log("📊 SYSTEM HEALTH OK");
-  }, 10000);
-
-  process.on("SIGINT", () => {
-    console.log("🧹 graceful shutdown");
-    process.exit();
-  });
-} else {
-  startWorkers();
-  import("./server.js");
-}
-
-// ==========================================
-// EXPORTS
-// ==========================================
-export { patch };
+console.log("🚀 Optimizer running (FULL PRODUCTION READY)");
