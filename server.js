@@ -5230,6 +5230,7 @@ app.post("/content/watch", async (req, res) => {
   }
 });
 // GET /earnings - fetch logged-in user's earnings
+// GET /earnings - fetch logged-in user's earnings
 app.get("/earnings", requireAuth, async (req, res) => {
   try {
     const user_id = req.user.id;
@@ -5244,36 +5245,72 @@ app.get("/earnings", requireAuth, async (req, res) => {
 
     const earnings = {
       total: 0,
+
+      // status based
       withdrawable: 0,
       processing: 0,
       paid: 0,
       failed: 0,
+
+      // source based
+      resell: 0,
+      content: 0,
+      platform_reward: 0,
     };
 
-    payouts.forEach(p => {
+    payouts.forEach((p) => {
       const amount = parseFloat(p.amount || 0);
+
+      // total earnings
       earnings.total += amount;
 
+      // source based earnings
+      switch (p.source) {
+        case "resell":
+          earnings.resell += amount;
+          break;
+
+        case "content":
+          earnings.content += amount;
+          break;
+
+        case "platform_reward":
+          earnings.platform_reward += amount;
+          break;
+      }
+
+      // status based earnings
       switch (p.status) {
-        case "initiated":       // money ready to withdraw
+        case "initiated":
           earnings.withdrawable += amount;
           break;
-        case "processing":      // withdrawal requested
+
+        case "processing":
           earnings.processing += amount;
           break;
-        case "processed":       // already transferred
+
+        case "processed":
           earnings.paid += amount;
           break;
+
         case "failed":
           earnings.failed += amount;
           break;
       }
     });
 
-    res.json({ success: true, earnings, payouts });
+    res.json({
+      success: true,
+      earnings,
+      payouts,
+    });
   } catch (err) {
     console.error("❌ /earnings error:", err);
-    res.status(400).json({ success: false, error: err.message });
+
+    res.status(400).json({
+      success: false,
+      error: err.message,
+    });
   }
 });
 // =======================
