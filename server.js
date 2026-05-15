@@ -3163,10 +3163,21 @@ app.post(
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
-      const { total_amount, product_type } = req.body;
+      const {
+        total_amount,
+        product_type,
+        purchase_mode = "normal" // normal / over_mrp
+      } = req.body;
 
-      // Validate body
-      if (!total_amount || isNaN(total_amount) || total_amount <= 0) {
+      // =====================================================
+      // VALIDATIONS
+      // =====================================================
+
+      if (
+        !total_amount ||
+        isNaN(total_amount) ||
+        Number(total_amount) <= 0
+      ) {
         return res.status(400).json({
           success: false,
           error: "Invalid total_amount"
@@ -3180,16 +3191,33 @@ app.post(
         });
       }
 
-      // Call RPC
+      if (!["normal", "over_mrp"].includes(purchase_mode)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid purchase_mode"
+        });
+      }
+
+      // =====================================================
+      // CALL RPC
+      // =====================================================
+
       const { data, error } = await supabaseAdmin.rpc(
         "admin_purchase_user_listed_products_random",
         {
-          p_total_amount: total_amount,
-          p_product_type: product_type
+          p_total_amount: Number(total_amount),
+          p_product_type: product_type,
+          p_purchase_mode: purchase_mode
         }
       );
 
+      // =====================================================
+      // RPC ERROR
+      // =====================================================
+
       if (error) {
+        console.error("❌ RPC ERROR:", error);
+
         return res.status(500).json({
           success: false,
           error: "Failed to execute admin purchase",
@@ -3197,7 +3225,10 @@ app.post(
         });
       }
 
-      // No row returned (should not happen, but safe guard)
+      // =====================================================
+      // EMPTY RESPONSE
+      // =====================================================
+
       if (!data || data.length === 0) {
         return res.status(500).json({
           success: false,
@@ -3207,24 +3238,52 @@ app.post(
 
       const result = data[0];
 
-      res.json({
+      // =====================================================
+      // RESPONSE
+      // =====================================================
+
+      return res.json({
         success: true,
-        message: `Admin purchase executed for ${product_type}`,
-        remaining_amount: result.remaining_amount,
-        total_spent: result.total_spent,
-        total_products_purchased: result.total_products_purchased,
-        remaining_products_count: result.remaining_products_count,
-        reason: result.reason,
-        purchases: result.purchases
+
+        message:
+          purchase_mode === "over_mrp"
+            ? `Admin OVER-MRP purchase executed for ${product_type}`
+            : `Admin normal purchase executed for ${product_type}`,
+
+        mode: purchase_mode,
+
+        product_type,
+
+        total_budget: Number(total_amount),
+
+        remaining_amount: Number(result.remaining_amount || 0),
+
+        total_spent: Number(result.total_spent || 0),
+
+        total_products_purchased:
+          Number(result.total_products_purchased || 0),
+
+        remaining_products_count:
+          Number(result.remaining_products_count || 0),
+
+        reason: result.reason || null,
+
+        purchases: result.purchases || []
       });
 
     } catch (err) {
-      console.error("❌ Purchase products error:", err);
-      res.status(500).json({
+
+      console.error(
+        "❌ Purchase products error:",
+        err
+      );
+
+      return res.status(500).json({
         success: false,
         error: "Failed to execute admin purchase",
         details: err.message
       });
+
     }
   }
 );
