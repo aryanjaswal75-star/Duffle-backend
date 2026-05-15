@@ -2808,23 +2808,51 @@ app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy
 // Fetch my complaint
 app.get("/api/complaints/my", requireAuth, async (req, res) => {
   try {
-    const { data, error } = await supabase
+    // First get complaint
+    const { data: complaint, error: complaintError } = await supabase
       .from("complaints")
-      .select(`
-        id, message, status, created_at,
-        complaint_messages(id, sender_id, message, created_at)
-      `)
+      .select("id, message, status, created_at")
       .eq("user_id", req.user.id)
       .in("status", ["pending", "in_review"])
       .order("created_at", { ascending: false })
-      .limit(1);
+      .limit(1)
+      .single();
 
-    if (error) throw error;
+    if (complaintError && complaintError.code !== "PGRST116") {
+      throw complaintError;
+    }
 
-    res.json({ success: true, data: data?.[0] || null });
+    // No complaint found
+    if (!complaint) {
+      return res.json({
+        success: true,
+        data: null,
+      });
+    }
+
+    // Fetch messages separately
+    const { data: messages, error: messageError } = await supabase
+      .from("complaint_messages")
+      .select("id, sender_id, message, created_at")
+      .eq("complaint_id", complaint.id)
+      .order("created_at", { ascending: true });
+
+    if (messageError) throw messageError;
+
+    res.json({
+      success: true,
+      data: {
+        ...complaint,
+        complaint_messages: messages || [],
+      },
+    });
   } catch (err) {
     console.error("Fetch my complaint:", err);
-    res.status(500).json({ success: false, error: "Failed to fetch complaint" });
+
+    res.status(500).json({
+      success: false,
+      error: err.message || "Failed to fetch complaint",
+    });
   }
 });
 
