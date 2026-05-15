@@ -2724,32 +2724,65 @@ app.post("/api/complaints/:id/message", requireAuth, async (req, res) => {
 // =======================
 app.delete("/api/complaints/:id/cancel", requireAuth, async (req, res) => {
   try {
-    if (!req.user) return res.status(401).json({ success: false, error: "Unauthorized: no user info" });
-
     const { id } = req.params;
-    if (!isUUID(id)) return res.status(400).json({ success: false, error: "Invalid complaint ID" });
 
-    const { data: complaint, error: fetchError } = await supabase
-      .from("complaints")
-      .select("id, user_id, status")
-      .eq("id", id)
-      .single();
+    if (!isUUID(id)) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid complaint ID",
+      });
+    }
+
+    // USE ADMIN CLIENT (bypasses RLS completely)
+    const { data: complaint, error: fetchError } =
+      await supabaseAdmin
+        .from("complaints")
+        .select("id, user_id, status")
+        .eq("id", id)
+        .single();
 
     if (fetchError) throw fetchError;
-    if (!complaint) return res.status(404).json({ success: false, error: "Complaint not found" });
-    if (complaint.user_id !== req.user.id) return res.status(403).json({ success: false, error: "You cannot cancel this complaint" });
-    if (!["pending", "in_review"].includes(complaint.status)) return res.status(400).json({ success: false, error: "Only pending or in_review complaints can be canceled" });
 
-    const { error: deleteError } = await supabase
+    if (!complaint) {
+      return res.status(404).json({
+        success: false,
+        error: "Complaint not found",
+      });
+    }
+
+    if (complaint.user_id !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        error: "You cannot cancel this complaint",
+      });
+    }
+
+    if (!["pending", "in_review"].includes(complaint.status)) {
+      return res.status(400).json({
+        success: false,
+        error: "Only pending or in_review complaints can be canceled",
+      });
+    }
+
+    const { error: deleteError } = await supabaseAdmin
       .from("complaints")
       .delete()
       .eq("id", id);
 
     if (deleteError) throw deleteError;
-    res.json({ success: true, message: "Complaint canceled successfully" });
+
+    return res.json({
+      success: true,
+      message: "Complaint canceled successfully",
+    });
   } catch (err) {
     console.error("Cancel complaint error:", err);
-    res.status(500).json({ success: false, error: "Failed to cancel complaint", details: err.message });
+
+    return res.status(500).json({
+      success: false,
+      error: "Failed to cancel complaint",
+      details: err.message,
+    });
   }
 });
 
