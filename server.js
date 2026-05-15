@@ -2813,7 +2813,7 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
         .from("complaints")
         .select("id, message, status, created_at")
         .eq("user_id", req.user.id)
-        .in("status", ["pending", "in_review"])
+        .in("status", ["pending", "in_review","resolved","rejected"])
         .order("created_at", { ascending: false })
         .limit(1)
         .single();
