@@ -2807,21 +2807,25 @@ app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy
 });
 app.get("/api/complaints/my", requireAuth, async (req, res) => {
   try {
-    // First get complaint
+    // Fetch latest complaint
     const { data: complaint, error: complaintError } =
       await supabaseAdmin
         .from("complaints")
         .select("id, message, status, created_at")
         .eq("user_id", req.user.id)
-        .in("status", ["pending", "in_review","resolved","rejected"])
+        .in("status", [
+          "pending",
+          "in_review",
+          "resolved",
+          "rejected",
+        ])
         .order("created_at", { ascending: false })
         .limit(1)
-        .single();
+        .maybeSingle();
 
-    if (complaintError && complaintError.code !== "PGRST116") {
-      throw complaintError;
-    }
+    if (complaintError) throw complaintError;
 
+    // No complaint found
     if (!complaint) {
       return res.json({
         success: true,
@@ -2829,7 +2833,7 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
       });
     }
 
-    // Fetch messages
+    // Fetch complaint messages
     const { data: messages, error: messageError } =
       await supabaseAdmin
         .from("complaint_messages")
@@ -2839,7 +2843,7 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
 
     if (messageError) throw messageError;
 
-    res.json({
+    return res.json({
       success: true,
       data: {
         ...complaint,
@@ -2849,13 +2853,12 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
   } catch (err) {
     console.error("Fetch my complaint:", err);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       error: err.message || "Failed to fetch complaint",
     });
   }
 });
-
 
 // =======================
 // 8️⃣ Admin: Get all complaints
