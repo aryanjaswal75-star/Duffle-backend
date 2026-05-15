@@ -2805,24 +2805,23 @@ app.post("/api/complaints/:id/message/admin", requireAuth, requireAdminHierarchy
     res.status(500).json({ success: false, error: "Failed to send admin message", details: err.message });
   }
 });
-// Fetch my complaint
 app.get("/api/complaints/my", requireAuth, async (req, res) => {
   try {
     // First get complaint
-    const { data: complaint, error: complaintError } = await supabase
-      .from("complaints")
-      .select("id, message, status, created_at")
-      .eq("user_id", req.user.id)
-      .in("status", ["pending", "in_review"])
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .single();
+    const { data: complaint, error: complaintError } =
+      await supabaseAdmin
+        .from("complaints")
+        .select("id, message, status, created_at")
+        .eq("user_id", req.user.id)
+        .in("status", ["pending", "in_review"])
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .single();
 
     if (complaintError && complaintError.code !== "PGRST116") {
       throw complaintError;
     }
 
-    // No complaint found
     if (!complaint) {
       return res.json({
         success: true,
@@ -2830,12 +2829,13 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
       });
     }
 
-    // Fetch messages separately
-    const { data: messages, error: messageError } = await supabase
-      .from("complaint_messages")
-      .select("id, sender_id, message, created_at")
-      .eq("complaint_id", complaint.id)
-      .order("created_at", { ascending: true });
+    // Fetch messages
+    const { data: messages, error: messageError } =
+      await supabaseAdmin
+        .from("complaint_messages")
+        .select("id, sender_id, message, created_at")
+        .eq("complaint_id", complaint.id)
+        .order("created_at", { ascending: true });
 
     if (messageError) throw messageError;
 
