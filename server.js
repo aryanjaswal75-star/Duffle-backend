@@ -2816,8 +2816,6 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
         .in("status", [
           "pending",
           "in_review",
-          "resolved",
-          "rejected",
         ])
         .order("created_at", { ascending: false })
         .limit(1)
@@ -2859,7 +2857,61 @@ app.get("/api/complaints/my", requireAuth, async (req, res) => {
     });
   }
 });
+app.get("/api/complaints/allmy", requireAuth, async (req, res) => {
+  try {
+    // Fetch all user complaints
+    const { data: complaints, error: complaintsError } =
+      await supabaseAdmin
+        .from("complaints")
+        .select("id, message, status, created_at")
+        .eq("user_id", req.user.id)
+        .order("created_at", { ascending: false });
 
+    if (complaintsError) throw complaintsError;
+
+    // No complaints
+    if (!complaints || complaints.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+      });
+    }
+
+    // Get all complaint IDs
+    const complaintIds = complaints.map((c) => c.id);
+
+    // Fetch all messages for all complaints
+    const { data: messages, error: messagesError } =
+      await supabaseAdmin
+        .from("complaint_messages")
+        .select("id, complaint_id, sender_id, message, created_at")
+        .in("complaint_id", complaintIds)
+        .order("created_at", { ascending: true });
+
+    if (messagesError) throw messagesError;
+
+    // Attach messages to complaints
+    const complaintsWithMessages = complaints.map((complaint) => ({
+      ...complaint,
+      complaint_messages:
+        messages?.filter(
+          (msg) => msg.complaint_id === complaint.id
+        ) || [],
+    }));
+
+    return res.json({
+      success: true,
+      data: complaintsWithMessages,
+    });
+  } catch (err) {
+    console.error("Fetch my complaints:", err);
+
+    return res.status(500).json({
+      success: false,
+      error: err.message || "Failed to fetch complaints",
+    });
+  }
+});
 // =======================
 // 8️⃣ Admin: Get all complaints
 // =======================
