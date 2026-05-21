@@ -3274,7 +3274,7 @@ app.post(
   }
 );
 // ======================================================
-// ADMIN ONLY - TOTAL OF ALL SELLER PAYOUTS MIXED
+// ADMIN ONLY - TOTAL WITHDRAWABLE SELLER PAYOUT
 // ======================================================
 
 app.get(
@@ -3283,9 +3283,11 @@ app.get(
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
+
+      // ✅ only withdrawable payouts
       const { data, error } = await supabase
         .from("seller_payouts")
-        .select("amount");
+        .select("withdrawable_amount");
 
       if (error) {
         return res.status(400).json({
@@ -3294,18 +3296,23 @@ app.get(
         });
       }
 
-      const total = (data || []).reduce(
-        (sum, row) => sum + Number(row.amount || 0),
+      const totalWithdrawable = (data || []).reduce(
+        (sum, row) =>
+          sum + Number(row.withdrawable_amount || 0),
         0
       );
 
       return res.json({
         success: true,
-        total_seller_payout: total,
+        total_withdrawable_payout: totalWithdrawable,
       });
 
     } catch (err) {
-      console.error("[TOTAL SELLER PAYOUT ERROR]", err);
+
+      console.error(
+        "[TOTAL WITHDRAWABLE PAYOUT ERROR]",
+        err
+      );
 
       return res.status(500).json({
         success: false,
