@@ -3279,15 +3279,13 @@ app.post(
 // ======================================================
 // ADMIN ONLY - TOTAL SELLER PAYOUTS
 // ======================================================
-
 app.get(
-  "/api/admin/seller-payouts/total",
+  "/api/admin/seller-payouts/summary",
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
-
-      const { data, error } = await supabase
+      const { data, error } = await supabaseAdmin
         .from("seller_payouts")
         .select("amount, status");
 
@@ -3298,45 +3296,29 @@ app.get(
         });
       }
 
-      // ======================================================
-      // TOTAL OF ALL PAYOUTS
-      // ======================================================
+      const rows = data || [];
 
-      const totalSellerPayout = (data || []).reduce(
-        (sum, row) =>
-          sum + Number(row.amount || 0),
+      // 🔥 TOTAL ALL PAYOUTS (ALL USERS)
+      const totalPayoutAmount = rows.reduce(
+        (sum, row) => sum + Number(row.amount || 0),
         0
       );
 
-      // ======================================================
-      // TOTAL WITHDRAWABLE (processed only)
-      // ======================================================
-
-      const totalWithdrawablePayout = (data || [])
-        .filter((row) => row.status === "processed")
+      // 🔥 TOTAL WITHDRAWN ONLY (processed)
+      const totalWithdrawAmount = rows
+        .filter((row) => row.status === "initiated")
         .reduce(
-          (sum, row) =>
-            sum + Number(row.amount || 0),
+          (sum, row) => sum + Number(row.amount || 0),
           0
         );
 
       return res.json({
         success: true,
-
-        // all payouts mixed
-        total_seller_payout: totalSellerPayout,
-
-        // only processed payouts
-        total_withdrawable_payout:
-          totalWithdrawablePayout,
+        total_payout_amount: totalPayoutAmount,
+        total_withdraw_amount: totalWithdrawAmount,
       });
-
     } catch (err) {
-
-      console.error(
-        "[TOTAL SELLER PAYOUT ERROR]",
-        err
-      );
+      console.error("[SELLER PAYOUT SUMMARY ERROR]", err);
 
       return res.status(500).json({
         success: false,
