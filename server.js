@@ -3280,7 +3280,7 @@ app.post(
 // ADMIN ONLY - TOTAL SELLER PAYOUTS
 // ======================================================
 app.get(
-  "/api/admin/seller-payouts/summary",
+  "/api/admin/seller-payouts/total",
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
