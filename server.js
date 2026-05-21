@@ -3276,6 +3276,9 @@ app.post(
 // ======================================================
 // ADMIN ONLY - TOTAL WITHDRAWABLE SELLER PAYOUT
 // ======================================================
+// ======================================================
+// ADMIN ONLY - TOTAL SELLER PAYOUTS
+// ======================================================
 
 app.get(
   "/api/admin/seller-payouts/total",
@@ -3284,10 +3287,9 @@ app.get(
   async (req, res) => {
     try {
 
-      // ✅ only withdrawable payouts
       const { data, error } = await supabase
         .from("seller_payouts")
-        .select("withdrawable_amount");
+        .select("amount, status");
 
       if (error) {
         return res.status(400).json({
@@ -3296,21 +3298,43 @@ app.get(
         });
       }
 
-      const totalWithdrawable = (data || []).reduce(
+      // ======================================================
+      // TOTAL OF ALL PAYOUTS
+      // ======================================================
+
+      const totalSellerPayout = (data || []).reduce(
         (sum, row) =>
-          sum + Number(row.withdrawable_amount || 0),
+          sum + Number(row.amount || 0),
         0
       );
 
+      // ======================================================
+      // TOTAL WITHDRAWABLE (processed only)
+      // ======================================================
+
+      const totalWithdrawablePayout = (data || [])
+        .filter((row) => row.status === "processed")
+        .reduce(
+          (sum, row) =>
+            sum + Number(row.amount || 0),
+          0
+        );
+
       return res.json({
         success: true,
-        total_withdrawable_payout: totalWithdrawable,
+
+        // all payouts mixed
+        total_seller_payout: totalSellerPayout,
+
+        // only processed payouts
+        total_withdrawable_payout:
+          totalWithdrawablePayout,
       });
 
     } catch (err) {
 
       console.error(
-        "[TOTAL WITHDRAWABLE PAYOUT ERROR]",
+        "[TOTAL SELLER PAYOUT ERROR]",
         err
       );
 
