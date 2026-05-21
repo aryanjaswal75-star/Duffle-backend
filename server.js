@@ -3273,6 +3273,47 @@ app.post(
     }
   }
 );
+// ======================================================
+// ADMIN ONLY - TOTAL OF ALL SELLER PAYOUTS MIXED
+// ======================================================
+
+app.get(
+  "/api/admin/seller-payouts/total",
+  requireAuth,
+  requireAdminHierarchy(["admin"]),
+  async (req, res) => {
+    try {
+      const { data, error } = await supabase
+        .from("seller_payouts")
+        .select("amount");
+
+      if (error) {
+        return res.status(400).json({
+          success: false,
+          error: error.message,
+        });
+      }
+
+      const total = (data || []).reduce(
+        (sum, row) => sum + Number(row.amount || 0),
+        0
+      );
+
+      return res.json({
+        success: true,
+        total_seller_payout: total,
+      });
+
+    } catch (err) {
+      console.error("[TOTAL SELLER PAYOUT ERROR]", err);
+
+      return res.status(500).json({
+        success: false,
+        error: err.message,
+      });
+    }
+  }
+);
 app.post(
   "/api/admin/purchase-products",
   requireAuth,
