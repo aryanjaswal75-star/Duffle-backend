@@ -17,8 +17,9 @@ import { fileURLToPath } from 'url';
 import Tesseract from "tesseract.js"; // OCR library
 import ffmpeg from "fluent-ffmpeg"; // for video duration
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
-import pkg from "pg";
-const { Pool } = require("pg");
+import pg from "pg";
+
+const { Pool } = pg;
 
 const pool = new Pool({
   connectionString: process.env.SUPABASE_DB_URL,
