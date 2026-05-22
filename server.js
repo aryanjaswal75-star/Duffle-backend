@@ -1643,6 +1643,10 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
+/* =======================
+   GET PENDING KYCS (ADMIN)
+======================= */
+
 app.get(
   "/api/admin/kyc/pending",
   requireAuth,
@@ -1655,18 +1659,22 @@ app.get(
         .trim()
         .toLowerCase();
 
+      // =========================================
+      // FETCH + DECRYPT DIRECTLY
+      // =========================================
+
       const query = `
         SELECT
           user_id,
           full_name,
           dob,
 
-          extensions.pgp_sym_decrypt(
+          pgp_sym_decrypt(
             pan_number,
             'my_ultra_secure_kyc_secret_key_2026'
           )::text AS pan_number,
 
-          extensions.pgp_sym_decrypt(
+          pgp_sym_decrypt(
             aadhaar_number,
             'my_ultra_secure_kyc_secret_key_2026'
           )::text AS aadhaar_number,
@@ -1683,20 +1691,20 @@ app.get(
 
       const { rows } = await pool.query(query);
 
-      // =========================
+      // =========================================
       // FETCH USERS
-      // =========================
+      // =========================================
 
       const { data: usersList, error: usersError } =
         await supabaseAdmin.auth.admin.listUsers({
-          perPage: 1000,
+          perPage: 1000
         });
 
       if (usersError) throw usersError;
 
-      // =========================
+      // =========================================
       // EMAIL MAP
-      // =========================
+      // =========================================
 
       const emailMap = {};
 
@@ -1704,18 +1712,18 @@ app.get(
         emailMap[u.id] = u.email;
       });
 
-      // =========================
+      // =========================================
       // MERGE EMAILS
-      // =========================
+      // =========================================
 
       let result = rows.map((k) => ({
         ...k,
-        email: emailMap[k.user_id] || null,
+        email: emailMap[k.user_id] || null
       }));
 
-      // =========================
+      // =========================================
       // FILTER EMAIL
-      // =========================
+      // =========================================
 
       if (searchEmail) {
         result = result.filter((item) =>
@@ -1723,9 +1731,13 @@ app.get(
         );
       }
 
+      // =========================================
+      // RESPONSE
+      // =========================================
+
       return res.json({
         success: true,
-        kycs: result,
+        kycs: result
       });
 
     } catch (err) {
@@ -1737,7 +1749,10 @@ app.get(
 
       return res.status(500).json({
         success: false,
-        error: err?.message || "Unknown error",
+        error:
+          err?.message ||
+          err?.detail ||
+          "Unknown error"
       });
     }
   }
