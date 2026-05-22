@@ -1646,8 +1646,6 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
-
-
 app.get(
   "/api/admin/kyc/pending",
   requireAuth,
@@ -1664,7 +1662,7 @@ app.get(
         "my_ultra_secure_kyc_secret_key_2026";
 
       // =========================================
-      // GET ORIGINAL DECRYPTED DATA
+      // DECRYPT DATA
       // =========================================
 
       const query = `
@@ -1673,15 +1671,15 @@ app.get(
           full_name,
           dob,
 
-          extensions.pgp_sym_decrypt(
+          pgp_sym_decrypt(
             pan_number,
             $1
-          )::text AS pan_number,
+          ) AS pan_number,
 
-          extensions.pgp_sym_decrypt(
+          pgp_sym_decrypt(
             aadhaar_number,
             $1
-          )::text AS aadhaar_number,
+          ) AS aadhaar_number,
 
           status,
           submitted_at
@@ -1694,7 +1692,7 @@ app.get(
       `;
 
       const { rows } = await pool.query(query, [
-        KYC_SECRET,
+        KYC_SECRET
       ]);
 
       // =========================================
@@ -1706,7 +1704,9 @@ app.get(
           perPage: 1000,
         });
 
-      if (usersError) throw usersError;
+      if (usersError) {
+        throw usersError;
+      }
 
       // =========================================
       // EMAIL MAP
@@ -1754,7 +1754,7 @@ app.get(
 
       return res.status(500).json({
         success: false,
-        error: err.message,
+        error: err.message || "Unknown error",
       });
     }
   }
