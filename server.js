@@ -590,6 +590,7 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number
             "x-client-id": process.env.SETU_CLIENT_ID,
             "x-client-secret": process.env.SETU_CLIENT_SECRET,
             "x-product-instance-id": process.env.SETU_PRODUCT_ID,
+            "x-product-instance-id": process.env.SETU_digi_PRODUCT_ID,            
             "Content-Type": "application/json"
           },
           timeout: 10000
