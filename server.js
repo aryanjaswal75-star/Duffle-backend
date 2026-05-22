@@ -1647,6 +1647,7 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
    GET PENDING KYCS (ADMIN)
 ======================= */
 
+
 app.get(
   "/api/admin/kyc/pending",
   requireAuth,
@@ -1663,7 +1664,7 @@ app.get(
         "my_ultra_secure_kyc_secret_key_2026";
 
       // =========================================
-      // DIRECT POSTGRES QUERY
+      // GET ORIGINAL DECRYPTED DATA
       // =========================================
 
       const query = `
@@ -1718,7 +1719,7 @@ app.get(
       });
 
       // =========================================
-      // MERGE
+      // MERGE EMAILS
       // =========================================
 
       let result = rows.map((k) => ({
@@ -1735,6 +1736,10 @@ app.get(
           item.email?.toLowerCase().includes(searchEmail)
         );
       }
+
+      // =========================================
+      // RESPONSE
+      // =========================================
 
       return res.json({
         success: true,
