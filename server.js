@@ -1643,27 +1643,17 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
-/* =======================
-   GET PENDING KYCS (ADMIN)
-======================= */
 app.get(
   "/api/admin/kyc/pending",
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
+
       const searchEmail = (req.query.email || "")
         .toString()
         .trim()
         .toLowerCase();
-
-      const KYC_SECRET =
-        process.env.KYC_SECRET ||
-        "my_ultra_secure_kyc_secret_key_2026";
-
-      // =========================================
-      // DECRYPT DATA
-      // =========================================
 
       const query = `
         SELECT
@@ -1671,15 +1661,15 @@ app.get(
           full_name,
           dob,
 
-          pgp_sym_decrypt(
+          extensions.pgp_sym_decrypt(
             pan_number,
-            $1
-          ) AS pan_number,
+            'my_ultra_secure_kyc_secret_key_2026'
+          )::text AS pan_number,
 
-          pgp_sym_decrypt(
+          extensions.pgp_sym_decrypt(
             aadhaar_number,
-            $1
-          ) AS aadhaar_number,
+            'my_ultra_secure_kyc_secret_key_2026'
+          )::text AS aadhaar_number,
 
           status,
           submitted_at
@@ -1691,26 +1681,22 @@ app.get(
         ORDER BY submitted_at DESC
       `;
 
-      const { rows } = await pool.query(query, [
-        KYC_SECRET
-      ]);
+      const { rows } = await pool.query(query);
 
-      // =========================================
+      // =========================
       // FETCH USERS
-      // =========================================
+      // =========================
 
       const { data: usersList, error: usersError } =
         await supabaseAdmin.auth.admin.listUsers({
           perPage: 1000,
         });
 
-      if (usersError) {
-        throw usersError;
-      }
+      if (usersError) throw usersError;
 
-      // =========================================
+      // =========================
       // EMAIL MAP
-      // =========================================
+      // =========================
 
       const emailMap = {};
 
@@ -1718,18 +1704,18 @@ app.get(
         emailMap[u.id] = u.email;
       });
 
-      // =========================================
+      // =========================
       // MERGE EMAILS
-      // =========================================
+      // =========================
 
       let result = rows.map((k) => ({
         ...k,
         email: emailMap[k.user_id] || null,
       }));
 
-      // =========================================
+      // =========================
       // FILTER EMAIL
-      // =========================================
+      // =========================
 
       if (searchEmail) {
         result = result.filter((item) =>
@@ -1737,16 +1723,13 @@ app.get(
         );
       }
 
-      // =========================================
-      // RESPONSE
-      // =========================================
-
       return res.json({
         success: true,
         kycs: result,
       });
 
     } catch (err) {
+
       console.error(
         "❌ /api/admin/kyc/pending error:",
         err
@@ -1754,7 +1737,7 @@ app.get(
 
       return res.status(500).json({
         success: false,
-        error: err.message || "Unknown error",
+        error: err?.message || "Unknown error",
       });
     }
   }
