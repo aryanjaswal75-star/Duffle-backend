@@ -1640,101 +1640,57 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
   }
 });
 
-/* =======================
-   GET PENDING KYCS (ADMIN)
-======================= */
-/* =======================
-   GET PENDING KYCS (ADMIN)
-======================= */
+// ======================================================
+// GET PENDING KYCS (ADMIN)
+// ======================================================
+
 app.get(
   "/api/admin/kyc/pending",
   requireAuth,
   requireAdminHierarchy(["admin"]),
-  async (req, res) => {
 
+  async (req, res) => {
     try {
 
-      console.log("START KYC API");
+      // ================================================
+      // CALL RPC
+      // ================================================
 
-      // =========================
-      // TEST DB CONNECTION
-      // =========================
+      const { data, error } = await supabaseAdmin
+        .rpc("get_pending_kyc_full");
 
-      const test = await pool.query("SELECT NOW()");
-      console.log("DB CONNECTED:", test.rows);
+      if (error) {
+        console.error(
+          "[GET_PENDING_KYC_ERROR]",
+          error
+        );
 
-      // =========================
-      // TEST PGP FUNCTION
-      // =========================
+        return res.status(500).json({
+          success: false,
+          error: error.message
+        });
+      }
 
-      const testDecrypt = await pool.query(`
-        SELECT pgp_sym_decrypt(
-          pgp_sym_encrypt(
-            
-            'my_ultra_secure_kyc_secret_key_2026'
-          ),
-          'my_ultra_secure_kyc_secret_key_2026'
-        ) AS value
-      `);
-
-      console.log("PGP TEST:", testDecrypt.rows);
-
-      // =========================
-      // REAL QUERY
-      // =========================
-
-      const query = `
-        SELECT
-          user_id,
-          full_name,
-          dob,
-
-          pgp_sym_decrypt(
-            pan_number,
-            'my_ultra_secure_kyc_secret_key_2026'
-          )::text AS pan_number,
-
-          pgp_sym_decrypt(
-            aadhaar_number,
-            'my_ultra_secure_kyc_secret_key_2026'
-          )::text AS aadhaar_number,
-
-          status,
-          submitted_at
-
-        FROM public.user_kyc
-
-        WHERE status = 'pending'
-
-        ORDER BY submitted_at DESC
-      `;
-
-      const { rows } = await pool.query(query);
-
-      console.log("ROWS:", rows);
+      // ================================================
+      // SUCCESS
+      // ================================================
 
       return res.json({
         success: true,
-        kycs: rows
+        count: data?.length || 0,
+        kycs: data || []
       });
 
     } catch (err) {
 
-      console.log("========== ERROR ==========");
-      console.log(err);
-      console.log("MESSAGE:", err?.message);
-      console.log("DETAIL:", err?.detail);
-      console.log("HINT:", err?.hint);
-      console.log("STACK:", err?.stack);
-      console.log("===========================");
+      console.error(
+        "[GET_PENDING_KYC_CATCH]",
+        err
+      );
 
       return res.status(500).json({
         success: false,
-        error:
-          err?.message ||
-          err?.detail ||
-          err?.hint ||
-          "Unknown error"
+        error: "Unknown error"
       });
     }
   }
