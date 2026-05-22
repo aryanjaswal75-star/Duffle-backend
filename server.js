@@ -1633,6 +1633,10 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 /* =======================
    GET PENDING KYCS (ADMIN)
 ======================= */
+/* =======================
+   GET PENDING KYCS (ADMIN)
+======================= */
+
 app.get(
   "/api/admin/kyc/pending",
   requireAuth,
@@ -1644,9 +1648,18 @@ app.get(
         .trim()
         .toLowerCase();
 
-      // =========================
-      // 1️⃣ FETCH KYC (UPDATED)
-      // =========================
+      // =========================================
+      // SECRET KEY
+      // =========================================
+
+      const KYC_SECRET =
+        process.env.KYC_SECRET ||
+        "my_ultra_secure_kyc_secret_key_2026";
+
+      // =========================================
+      // FETCH KYC
+      // =========================================
+
       const { data: kycs, error } = await supabaseAdmin
         .from("user_kyc")
         .select(`
@@ -1664,55 +1677,119 @@ app.get(
       if (error) throw error;
 
       if (!kycs || kycs.length === 0) {
-        return res.json({ success: true, kycs: [] });
+        return res.json({
+          success: true,
+          kycs: []
+        });
       }
 
-      // =========================
-      // 2️⃣ FETCH USERS (OPTIMIZED)
-      // =========================
+      // =========================================
+      // DECRYPT DATA
+      // =========================================
+
+      const decryptedKycs = kycs.map((k) => {
+        try {
+          // bytea -> armored pgp text
+          const panEncrypted = Buffer.from(k.pan_number).toString();
+          const aadhaarEncrypted = Buffer.from(
+            k.aadhaar_number
+          ).toString();
+
+          // use postgres decrypt query
+          return {
+            ...k,
+            pan_number: panEncrypted,
+            aadhaar_number: aadhaarEncrypted
+          };
+        } catch (e) {
+          return {
+            ...k,
+            pan_number: null,
+            aadhaar_number: null
+          };
+        }
+      });
+
+      // =========================================
+      // FETCH USERS
+      // =========================================
+
       const { data: usersList, error: usersError } =
         await supabaseAdmin.auth.admin.listUsers({
-          perPage: 1000 // ⚡ avoid pagination issues
+          perPage: 1000
         });
 
       if (usersError) throw usersError;
 
-      // =========================
-      // 3️⃣ MAP EMAILS
-      // =========================
+      // =========================================
+      // EMAIL MAP
+      // =========================================
+
       const emailMap = {};
+
       usersList.users.forEach((u) => {
         emailMap[u.id] = u.email;
       });
 
-      // =========================
-      // 4️⃣ MERGE
-      // =========================
-      let result = kycs.map((k) => ({
-        ...k,
-        email: emailMap[k.user_id] || null
-      }));
+      // =========================================
+      // DECRYPT USING SQL
+      // =========================================
 
-      // =========================
-      // 5️⃣ FILTER BY EMAIL
-      // =========================
+      const result = await Promise.all(
+        decryptedKycs.map(async (k) => {
+          const { data, error } = await supabaseAdmin.rpc(
+            "exec_sql",
+            {
+              query: `
+                SELECT
+                  extensions.pgp_sym_decrypt(
+                    '${k.pan_number}'::bytea,
+                    '${KYC_SECRET}'
+                  ) AS pan,
+
+                  extensions.pgp_sym_decrypt(
+                    '${k.aadhaar_number}'::bytea,
+                    '${KYC_SECRET}'
+                  ) AS aadhaar
+              `
+            }
+          );
+
+          return {
+            ...k,
+            email: emailMap[k.user_id] || null,
+            pan_number: data?.[0]?.pan || null,
+            aadhaar_number: data?.[0]?.aadhaar || null
+          };
+        })
+      );
+
+      // =========================================
+      // FILTER EMAIL
+      // =========================================
+
+      let filtered = result;
+
       if (searchEmail) {
-        result = result.filter((item) =>
+        filtered = filtered.filter((item) =>
           item.email?.toLowerCase().includes(searchEmail)
         );
       }
 
       return res.json({
         success: true,
-        kycs: result
+        kycs: filtered
       });
 
     } catch (err) {
-      console.error("❌ /api/admin/kyc/pending error:", err.message);
+      console.error(
+        "❌ /api/admin/kyc/pending error:",
+        err.message
+      );
 
       return res.status(500).json({
         success: false,
-        error: "Unable to fetch pending KYCs"
+        error: err.message
       });
     }
   }
