@@ -554,28 +554,59 @@ async function deleteUserKycFiles(user_id) {
 // ---------------------------
 // 2️⃣ AUTO VERIFY KYC (Immediate approval/rejection)
 // ---------------------------
-async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
-  console.log("🚀 KYC START", { user_id, pan: pan_number });
+async function autoVerifyKyc(
+  user_id,
+  full_name,
+  dob,
+  pan_number
+) {
+
+  console.log("🚀 KYC START", {
+    user_id,
+    pan: pan_number
+  });
 
   const retry = async (fn, retries = 3) => {
-    for (let i = 0; i < retries; i++) {
-      try {
-        return await fn();
-      } catch (err) {
-        console.log(`❌ Attempt ${i + 1}:`, err.response?.status);
 
-        if (i === retries - 1) return null;
-        await new Promise(r => setTimeout(r, 1000 * (i + 1)));
+    for (let i = 0; i < retries; i++) {
+
+      try {
+
+        console.log(`🔁 Attempt ${i + 1}`);
+
+        return await fn();
+
+      } catch (err) {
+
+        console.log(`❌ Attempt ${i + 1}:`, {
+          status: err.response?.status,
+          data: err.response?.data,
+          message: err.message
+        });
+
+        if (i === retries - 1) {
+          return null;
+        }
+
+        await new Promise(r =>
+          setTimeout(r, 1000 * (i + 1))
+        );
       }
     }
   };
 
   try {
-    // =========================
-    // SETU CALL
-    // =========================
+
+    // ===================================
+    // SETU VERIFY
+    // ===================================
     const panResult = await retry(async () => {
-      const url = "https://dg-sandbox.setu.co/api/kyc/pan/verify";
+
+      const url =
+        `${process.env.SETU_BASE_URL}/api/verify/pan`;
+
+      console.log("🌐 URL:", url);
+      console.log("📦 PAN:", pan_number);
 
       const res = await axios.post(
         url,
@@ -586,78 +617,141 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
         },
         {
           headers: {
-            "x-client-id": process.env.SETU_CLIENT_ID,
-            "x-client-secret": process.env.SETU_CLIENT_SECRET,
-            "x-product-instance-id": process.env.SETU_PRODUCT_ID,
-            "Content-Type": "application/json"
-          }
+            "x-client-id":
+              process.env.SETU_CLIENT_ID,
+
+            "x-client-secret":
+              process.env.SETU_CLIENT_SECRET,
+
+            "x-product-instance-id":
+              process.env.SETU_PAN_PRODUCT_ID,
+
+            "Content-Type":
+              "application/json"
+          },
+
+          timeout: 15000
         }
       );
 
-      console.log("SETU RESPONSE:", res.data);
+      console.log("✅ SETU RESPONSE");
+      console.log(
+        JSON.stringify(res.data, null, 2)
+      );
+
       return res.data;
     });
 
-    // =========================
-    // FAILURE CASE
-    // =========================
+    // ===================================
+    // SETU FAILED
+    // ===================================
     if (!panResult) {
-      console.log("SETU FAILED → pending");
 
-      await supabaseAdmin.rpc("review_kyc", {
-        p_user_id: user_id,
-        p_status: "pending",
-        p_review_source: "setu_unavailable"
-      });
+      console.log(
+        "⚠️ SETU FAILED → pending"
+      );
 
-      return { success: false, status: "pending" };
+      await supabaseAdmin
+        .from("user_kyc")
+        .update({
+          status: "pending",
+          verification_checked: false,
+          verification_attempts:
+            supabase.raw(
+              "verification_attempts + 1"
+            ),
+          last_verification_attempt:
+            new Date().toISOString()
+        })
+        .eq("user_id", user_id);
+
+      return {
+        success: false,
+        status: "pending"
+      };
     }
 
-    // =========================
+    // ===================================
     // VALIDATION
-    // =========================
+    // ===================================
     const panOK =
       panResult?.valid === true ||
       panResult?.status === "ACTIVE";
 
-    const finalStatus = panOK ? "approved" : "rejected";
+    const finalStatus =
+      panOK ? "approved" : "rejected";
 
-    console.log("FINAL STATUS:", finalStatus);
+    console.log(
+      "🔍 FINAL STATUS:",
+      finalStatus
+    );
 
-    // =========================
-    // UPDATE DB
-    // =========================
-    await supabaseAdmin.rpc("review_kyc", {
-      p_user_id: user_id,
-      p_status: finalStatus,
-      p_review_source: "setu_auto"
-    });
+    // ===================================
+    // UPDATE KYC
+    // ===================================
+    await supabaseAdmin
+      .from("user_kyc")
+      .update({
+        status: finalStatus,
+        verification_checked: true,
+        verification_attempts:
+          supabase.raw(
+            "verification_attempts + 1"
+          ),
+        last_verification_attempt:
+          new Date().toISOString(),
+        reviewed_at:
+          new Date().toISOString(),
+        review_source: "setu_auto"
+      })
+      .eq("user_id", user_id);
 
+    // ===================================
+    // USER VERIFIED
+    // ===================================
     if (finalStatus === "approved") {
+
       await supabaseAdmin
         .from("users")
-        .update({ is_kyc_verified: true })
+        .update({
+          is_kyc_verified: true
+        })
         .eq("id", user_id);
 
       console.log("✅ USER VERIFIED");
     }
 
     console.log("🎉 KYC COMPLETED");
-    return { success: true, status: finalStatus };
+
+    return {
+      success: true,
+      status: finalStatus
+    };
 
   } catch (err) {
-    console.log("🔥 CRITICAL ERROR");
-    console.log("STATUS:", err.response?.status);
-    console.log("DATA:", err.response?.data);
-    console.log("MESSAGE:", err.message);
 
-    await supabaseAdmin.rpc("review_kyc", {
-      p_user_id: user_id,
-      p_status: "pending",
-      p_review_source: "error_fallback"
+    console.log("🔥 CRITICAL ERROR");
+
+    console.log({
+      status: err.response?.status,
+      data: err.response?.data,
+      message: err.message
     });
 
-    return { success: false, status: "pending" };
+    await supabaseAdmin
+      .from("user_kyc")
+      .update({
+        status: "pending",
+        verification_checked: false,
+        last_verification_attempt:
+          new Date().toISOString()
+      })
+      .eq("user_id", user_id);
+
+    return {
+      success: false,
+      status: "pending"
+    };
   }
 }
 // ---------------------------
