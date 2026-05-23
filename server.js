@@ -551,14 +551,13 @@ async function deleteUserKycFiles(user_id) {
     console.error(`[KYC] Delete failed for user ${user_id}:`, err.message);
   }
 }
-// ---------------------------
-// 2️⃣ AUTO VERIFY KYC
-// ---------------------------
-// ---------------------------
-// AUTO VERIFY KYC
-// ---------------------------
+// ===========================
+// 2️⃣ AUTO VERIFY KYC (PAN)
+// ===========================
 async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
-  console.log("🚀 PAN START");
+  console.log("\n🚀 ===== PAN START =====");
+  console.log("USER:", user_id);
+  console.log("PAN:", pan_number);
 
   try {
     const response = await axios.post(
@@ -566,45 +565,51 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
       {
         pan: pan_number,
         consent: "Y",
-        reason: "KYC verification"
+        reason: "KYC verification",
       },
       {
         headers: {
           "x-client-id": process.env.SETU_CLIENT_ID,
           "x-client-secret": process.env.SETU_CLIENT_SECRET,
-          "x-product-instance-id": process.env.SETU_PRODUCT_ID
-        }
+          "x-product-instance-id": process.env.SETU_PRODUCT_ID,
+        },
       }
     );
 
-    const panOK =
-      response.data?.verification === "SUCCESS";
+    console.log("\n✅ PAN RESPONSE:");
+    console.log(JSON.stringify(response.data, null, 2));
 
-    console.log("PAN RESULT:", panOK);
+    const panOK = response.data?.verification === "SUCCESS";
 
-    // 🔥 STORE PAN STATE ONLY
+    console.log("👉 PAN RESULT:", panOK);
+
     await supabaseAdmin
       .from("user_kyc")
       .update({
-        review_source: panOK ? "pan_done" : "pan_failed"
+        review_source: panOK ? "pan_done" : "pan_failed",
       })
       .eq("user_id", user_id);
 
-    // 🔥 CHECK FINAL
     await checkFinalKyc(user_id);
 
     return { success: true, panOK };
   } catch (err) {
-    console.log("PAN ERROR:", err.message);
+    console.log("\n❌ ===== PAN ERROR =====");
+    console.log("STATUS:", err?.response?.status);
+    console.log("DATA:", JSON.stringify(err?.response?.data, null, 2));
+    console.log("MESSAGE:", err.message);
 
     await supabaseAdmin
       .from("user_kyc")
       .update({
-        review_source: "pan_failed"
+        review_source: "pan_failed",
       })
       .eq("user_id", user_id);
 
-    return { success: false };
+    return {
+      success: false,
+      error: err?.response?.data || err.message,
+    };
   }
 }
 app.post("/api/kyc/digilocker", requireAuth, async (req, res) => {
@@ -612,32 +617,41 @@ app.post("/api/kyc/digilocker", requireAuth, async (req, res) => {
     const userId = req.user.id;
     const { requestId } = req.body;
 
+    console.log("\n🚀 DIGILOCKER START");
+    console.log("USER:", userId);
+
+    // ===========================
     // STEP 1: CREATE SESSION
+    // ===========================
     if (!requestId) {
       const start = await axios.post(
         `${process.env.SETU_BASE_URL}/api/digilocker`,
         {
           redirectUrl: `${process.env.FRONTEND_URL}/kyc/digilocker`,
-          organizationName: "AEAVEN"
+          organizationName: "AEAVEN",
         },
         {
           headers: {
             "x-client-id": process.env.SETU_CLIENT_ID,
             "x-client-secret": process.env.SETU_CLIENT_SECRET,
             "x-product-instance-id":
-              process.env.SETU_DIGILOCKER_PRODUCT_ID
-          }
+              process.env.SETU_DIGILOCKER_PRODUCT_ID,
+          },
         }
       );
+
+      console.log("DIGI SESSION:", start.data);
 
       return res.json({
         success: true,
         requestId: start.data?.id,
-        url: start.data?.url
+        url: start.data?.url,
       });
     }
 
+    // ===========================
     // STEP 2: VERIFY AADHAAR
+    // ===========================
     const verify = await axios.get(
       `${process.env.SETU_BASE_URL}/api/digilocker/${requestId}/aadhaar`,
       {
@@ -645,10 +659,13 @@ app.post("/api/kyc/digilocker", requireAuth, async (req, res) => {
           "x-client-id": process.env.SETU_CLIENT_ID,
           "x-client-secret": process.env.SETU_CLIENT_SECRET,
           "x-product-instance-id":
-            process.env.SETU_DIGILOCKER_PRODUCT_ID
-        }
+            process.env.SETU_DIGILOCKER_PRODUCT_ID,
+        },
       }
     );
+
+    console.log("\n📦 DIGI RESPONSE:");
+    console.log(JSON.stringify(verify.data, null, 2));
 
     const aadhaarOK =
       verify.data &&
@@ -656,73 +673,73 @@ app.post("/api/kyc/digilocker", requireAuth, async (req, res) => {
       (verify.data.status === "SUCCESS" ||
         verify.data.verification === "SUCCESS");
 
-    console.log("AADHAAR RESULT:", aadhaarOK);
+    console.log("👉 AADHAAR RESULT:", aadhaarOK);
 
-    // 🔥 STORE DIGI STATE ONLY
     await supabaseAdmin
       .from("user_kyc")
       .update({
-        review_source: aadhaarOK
-          ? "digi_done"
-          : "digi_failed"
+        review_source: aadhaarOK ? "digi_done" : "digi_failed",
       })
       .eq("user_id", userId);
 
-    // 🔥 CHECK FINAL
     await checkFinalKyc(userId);
 
     return res.json({
       success: true,
-      status: "stored"
+      status: "stored",
     });
   } catch (err) {
+    console.log("\n❌ DIGI ERROR:");
+    console.log("STATUS:", err?.response?.status);
+    console.log("DATA:", JSON.stringify(err?.response?.data, null, 2));
+
     return res.status(500).json({
       success: false,
-      error: err.message
+      error: err?.response?.data || err.message,
     });
   }
 });
 async function checkFinalKyc(user_id) {
-  const { data } = await supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from("user_kyc")
     .select("review_source")
     .eq("user_id", user_id)
     .single();
 
+  if (error) {
+    console.log("❌ DB ERROR:", error);
+    return;
+  }
+
   const state = data?.review_source;
 
-  console.log("CURRENT STATE:", state);
+  console.log("\n📌 CURRENT STATE:", state);
 
-  // CHECK BOTH CONDITIONS
-  const panDone = state === "pan_done" || state === "digi_done"
-    ? state.includes("pan_done")
-    : false;
+  const isPanDone = state === "pan_done";
+  const isDigiDone = state === "digi_done";
 
-  const digiDone = state === "digi_done" || state === "pan_done"
-    ? state.includes("digi_done")
-    : false;
-
-  // SIMPLE SAFE CHECK (BEST VERSION)
-  const isPanDone = state?.includes("pan_done");
-  const isDigiDone = state?.includes("digi_done");
+  console.log("👉 PAN DONE:", isPanDone);
+  console.log("👉 DIGI DONE:", isDigiDone);
 
   if (isPanDone && isDigiDone) {
-    console.log("🔥 BOTH VERIFIED → APPROVING USER");
+    console.log("\n🔥 BOTH VERIFIED → APPROVING USER");
 
     await supabaseAdmin.rpc("review_kyc", {
       p_user_id: user_id,
       p_status: "approved",
-      p_review_source: "auto"
+      p_review_source: "auto",
     });
 
     await supabaseAdmin
       .from("users")
       .update({
-        is_kyc_verified: true
+        is_kyc_verified: true,
       })
       .eq("id", user_id);
+
+    console.log("✅ USER KYC APPROVED");
   } else {
-    console.log("⏳ STILL PENDING");
+    console.log("⏳ STILL PENDING KYC");
   }
 }
 cron.schedule("0 0 * * *", async () => {
