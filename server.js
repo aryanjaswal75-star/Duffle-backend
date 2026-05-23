@@ -554,35 +554,91 @@ async function deleteUserKycFiles(user_id) {
 // ---------------------------
 // 2️⃣ AUTO VERIFY KYC (Immediate approval/rejection)
 // ---------------------------
-async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
-  console.log("🚀 KYC START", { user_id, pan: pan_number });
+// ---------------------------
+// 2️⃣ AUTO VERIFY KYC
+// ---------------------------
+async function autoVerifyKyc(
+  user_id,
+  full_name,
+  dob,
+  pan_number
+) {
+  console.log("\n========================================");
+  console.log("🚀 KYC START");
+  console.log("USER:", user_id);
+  console.log("PAN:", pan_number);
+  console.log("========================================\n");
 
   try {
+    // =========================
+    // ENV DEBUG
+    // =========================
+    console.log("🛠️ ENV DEBUG");
+    console.log({
+      SETU_BASE_URL: process.env.SETU_BASE_URL,
+      SETU_CLIENT_ID: process.env.SETU_CLIENT_ID,
+      SETU_PRODUCT_ID: process.env.SETU_PRODUCT_ID,
+      HAS_SECRET: !!process.env.SETU_CLIENT_SECRET
+    });
+
+    // =========================
+    // URL
+    // =========================
     const url = `${process.env.SETU_BASE_URL}/api/verify/pan`;
 
-    console.log("🌐 URL:", url);
-    console.log("📦 PAN:", pan_number);
+    console.log("\n🌐 REQUEST URL:");
+    console.log(url);
 
-    // ONLY ONE CALL
+    // =========================
+    // REQUEST BODY
+    // =========================
+    const payload = {
+      pan: pan_number,
+      consent: "Y",
+      reason: "KYC verification"
+    };
+
+    console.log("\n📦 REQUEST PAYLOAD:");
+    console.log(JSON.stringify(payload, null, 2));
+
+    // =========================
+    // REQUEST HEADERS
+    // =========================
+    const headers = {
+      "x-client-id": process.env.SETU_CLIENT_ID,
+      "x-client-secret": process.env.SETU_CLIENT_SECRET,
+      "x-product-instance-id": process.env.SETU_PRODUCT_ID,
+      "Content-Type": "application/json"
+    };
+
+    console.log("\n📨 REQUEST HEADERS:");
+    console.log({
+      "x-client-id": headers["x-client-id"],
+      "x-product-instance-id":
+        headers["x-product-instance-id"],
+      "Content-Type": headers["Content-Type"],
+      HAS_SECRET: !!headers["x-client-secret"]
+    });
+
+    // =========================
+    // API CALL
+    // =========================
+    console.log("\n📡 CALLING SETU API...\n");
+
     const res = await axios.post(
       url,
+      payload,
       {
-        pan: pan_number,
-        consent: "Y",
-        reason: "KYC verification"
-      },
-      {
-        headers: {
-          "x-client-id": process.env.SETU_CLIENT_ID,
-          "x-client-secret": process.env.SETU_CLIENT_SECRET,
-          "x-product-instance-id": process.env.SETU_PRODUCT_ID,
-          "Content-Type": "application/json"
-        },
+        headers,
         timeout: 15000
       }
     );
 
-    console.log("✅ SETU RESPONSE:", res.data);
+    // =========================
+    // RESPONSE
+    // =========================
+    console.log("\n✅ SETU RESPONSE RECEIVED");
+    console.log(JSON.stringify(res.data, null, 2));
 
     const panResult = res.data;
 
@@ -590,39 +646,67 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
     // VALIDATION
     // =========================
     const panOK =
-      panResult?.valid === true ||
-      panResult?.status === "ACTIVE";
+      panResult?.verification === "SUCCESS";
 
-    const finalStatus = panOK
-      ? "approved"
-      : "rejected";
-
-    console.log("📌 FINAL STATUS:", finalStatus);
-
-    // =========================
-    // UPDATE DB
-    // =========================
-    await supabaseAdmin.rpc("review_kyc", {
-      p_user_id: user_id,
-      p_status: finalStatus,
-      p_review_source: "setu_auto"
+    console.log("\n🔍 VALIDATION RESULT");
+    console.log({
+      verification: panResult?.verification,
+      message: panResult?.message,
+      panOK
     });
+
+    const finalStatus =
+      panOK ? "approved" : "rejected";
+
+    console.log("\n📌 FINAL STATUS:");
+    console.log(finalStatus);
+
+    // =========================
+    // UPDATE KYC
+    // =========================
+    console.log("\n💾 Updating KYC DB...");
+
+    const { error: reviewError } =
+      await supabaseAdmin.rpc(
+        "review_kyc",
+        {
+          p_user_id: user_id,
+          p_status: finalStatus,
+          p_review_source: "setu_auto"
+        }
+      );
+
+    if (reviewError) {
+      console.log("\n❌ review_kyc ERROR");
+      console.log(reviewError);
+    } else {
+      console.log("✅ review_kyc SUCCESS");
+    }
 
     // =========================
     // UPDATE USER VERIFIED
     // =========================
     if (finalStatus === "approved") {
-      await supabaseAdmin
-        .from("users")
-        .update({
-          is_kyc_verified: true
-        })
-        .eq("id", user_id);
+      console.log("\n👤 Updating user verified flag...");
 
-      console.log("✅ USER VERIFIED");
+      const { error: userError } =
+        await supabaseAdmin
+          .from("users")
+          .update({
+            is_kyc_verified: true
+          })
+          .eq("id", user_id);
+
+      if (userError) {
+        console.log("\n❌ USER UPDATE ERROR");
+        console.log(userError);
+      } else {
+        console.log("✅ USER VERIFIED");
+      }
     }
 
-    console.log("🎉 KYC COMPLETE");
+    console.log("\n🎉 KYC COMPLETE SUCCESS");
+    console.log("========================================\n");
 
     return {
       success: true,
@@ -630,18 +714,65 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
     };
 
   } catch (err) {
-    console.log("🔥 SETU ERROR:", {
-      status: err.response?.status,
-      data: err.response?.data,
-      message: err.message
-    });
+    // =========================
+    // FULL ERROR DEBUG
+    // =========================
+    console.log("\n🔥 SETU ERROR");
+    console.log("========================================");
 
+    console.log("\n❌ STATUS:");
+    console.log(err.response?.status);
+
+    console.log("\n❌ STATUS TEXT:");
+    console.log(err.response?.statusText);
+
+    console.log("\n❌ RESPONSE DATA:");
+    console.log(err.response?.data);
+
+    console.log("\n❌ ERROR MESSAGE:");
+    console.log(err.message);
+
+    console.log("\n❌ ERROR CODE:");
+    console.log(err.code);
+
+    console.log("\n❌ REQUEST URL:");
+    console.log(
+      `${process.env.SETU_BASE_URL}/api/verify/pan`
+    );
+
+    console.log("\n❌ CLIENT ID:");
+    console.log(process.env.SETU_CLIENT_ID);
+
+    console.log("\n❌ PRODUCT ID:");
+    console.log(process.env.SETU_PRODUCT_ID);
+
+    console.log("\n❌ HAS SECRET:");
+    console.log(!!process.env.SETU_CLIENT_SECRET);
+
+    console.log("\n========================================");
+
+    // =========================
     // KEEP PENDING
-    await supabaseAdmin.rpc("review_kyc", {
-      p_user_id: user_id,
-      p_status: "pending",
-      p_review_source: "setu_unavailable"
-    });
+    // =========================
+    console.log("\n⚠️ MARKING KYC AS PENDING");
+
+    const { error: pendingError } =
+      await supabaseAdmin.rpc(
+        "review_kyc",
+        {
+          p_user_id: user_id,
+          p_status: "pending",
+          p_review_source: "setu_unavailable"
+        }
+      );
+
+    if (pendingError) {
+      console.log("\n❌ PENDING UPDATE ERROR");
+      console.log(pendingError);
+    }
+
+    console.log("\n⚠️ KYC KEPT PENDING");
+    console.log("========================================\n");
 
     return {
       success: false,
@@ -649,7 +780,6 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
     };
   }
 }
-
 cron.schedule("0 0 * * *", async () => {
   console.log("🕛 RETRYING PENDING KYCs");
 
