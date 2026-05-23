@@ -704,206 +704,128 @@ async function autoVerifyKyc(
 // DIGILOCKER FULL VERIFY API (ONE API)
 // ======================================================
 
-app.post(
-  "/api/kyc/digilocker",
-  requireAuth,
-  async (req, res) => {
+app.post("/api/kyc/digilocker", requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { requestId } = req.body;
 
-    try {
+    console.log("=====================================");
+    console.log("🚀 DIGILOCKER API");
+    console.log("USER:", userId);
 
-      const userId = req.user.id;
+    // ======================================================
+    // STEP 1: CREATE SESSION
+    // ======================================================
+    if (!requestId) {
+      console.log("📡 CREATING DIGILOCKER SESSION");
 
-      const {
-        requestId
-      } = req.body;
-
-      console.log("=====================================");
-      console.log("🚀 DIGILOCKER API");
-      console.log("USER:", userId);
-
-      // ======================================================
-      // STEP 1:
-      // CREATE DIGILOCKER SESSION
-      // ======================================================
-
-      if (!requestId) {
-
-        console.log("📡 CREATING DIGILOCKER SESSION");
-
-        const startUrl =
-          `${process.env.SETU_BASE_URL}/api/digilocker`;
-
-        const startResponse =
-          await axios.post(
-            startUrl,
-            {
-              redirectUrl:
-                `${process.env.FRONTEND_URL}/kyc/digilocker`,
-
-              organizationName:
-                "AEAVEN"
-            },
-            {
-              headers: {
-                "x-client-id":
-                  process.env.SETU_CLIENT_ID,
-
-                "x-client-secret":
-                  process.env.SETU_CLIENT_SECRET,
-
-                "x-product-instance-id":
-                  process.env.SETU_DIGILOCKER_PRODUCT_ID,
-
-                "Content-Type":
-                  "application/json"
-              },
-
-              timeout: 15000
-            }
-          );
-
-        console.log("✅ SESSION CREATED");
-
-        return res.json({
-          success: true,
-
-          step: "redirect",
-
-          requestId:
-            startResponse.data?.id,
-
-          url:
-            startResponse.data?.url
-        });
-      }
-
-      // ======================================================
-      // STEP 2:
-      // VERIFY AADHAAR
-      // ======================================================
-
-      console.log("📡 VERIFYING AADHAAR");
-      console.log("REQUEST ID:", requestId);
-
-      const verifyUrl =
-        `${process.env.SETU_BASE_URL}/api/digilocker/${requestId}/aadhaar`;
-
-      const verifyResponse =
-        await axios.get(
-          verifyUrl,
-          {
-            headers: {
-              "x-client-id":
-                process.env.SETU_CLIENT_ID,
-
-              "x-client-secret":
-                process.env.SETU_CLIENT_SECRET,
-
-              "x-product-instance-id":
-                process.env.SETU_DIGILOCKER_PRODUCT_ID
-            },
-
-            timeout: 15000
+      const startResponse = await axios.post(
+        `${process.env.SETU_BASE_URL}/api/digilocker`,
+        {
+          redirectUrl: `${process.env.FRONTEND_URL}/kyc/digilocker`,
+          organizationName: "AEAVEN"
+        },
+        {
+          headers: {
+            "x-client-id": process.env.SETU_CLIENT_ID,
+            "x-client-secret": process.env.SETU_CLIENT_SECRET,
+            "x-product-instance-id": process.env.SETU_DIGILOCKER_PRODUCT_ID,
+            "Content-Type": "application/json"
           }
-        );
-
-      console.log("✅ AADHAAR VERIFIED");
-      console.log(verifyResponse.data);
-
-      const aadhaarData =
-        verifyResponse.data;
-
-      // ======================================================
-      // FINAL STATUS
-      // ======================================================
-
-      const finalStatus =
-        aadhaarData
-          ? "approved"
-          : "rejected";
-
-      console.log(
-        "📌 FINAL STATUS:",
-        finalStatus
-      );
-
-      // ======================================================
-      // UPDATE KYC
-      // ======================================================
-
-      const { error: reviewError } =
-        await supabaseAdmin.rpc(
-          "review_kyc",
-          {
-            p_user_id: userId,
-            p_status: finalStatus,
-            p_review_source: "auto"
-          }
-        );
-
-      if (reviewError) {
-        console.log("❌ REVIEW ERROR");
-        console.log(reviewError);
-      }
-
-      // ======================================================
-      // USER VERIFIED
-      // ======================================================
-
-      if (finalStatus === "approved") {
-
-        const { error: userError } =
-          await supabaseAdmin
-            .from("users")
-            .update({
-              is_kyc_verified: true
-            })
-            .eq("id", userId);
-
-        if (userError) {
-          console.log("❌ USER UPDATE ERROR");
-          console.log(userError);
-        } else {
-          console.log("✅ USER VERIFIED");
         }
-      }
-
-      console.log("🎉 DIGILOCKER COMPLETE");
+      );
 
       return res.json({
         success: true,
-        step: "verified",
-        status: finalStatus,
-        aadhaar: aadhaarData
-      });
-
-    } catch (err) {
-
-      console.log("=====================================");
-      console.log("🔥 DIGILOCKER ERROR");
-
-      console.log(
-        "STATUS:",
-        err.response?.status
-      );
-
-      console.log(
-        "DATA:",
-        err.response?.data
-      );
-
-      console.log(
-        "MESSAGE:",
-        err.message
-      );
-
-      return res.status(500).json({
-        success: false,
-        error: "DigiLocker verification failed"
+        step: "redirect",
+        requestId: startResponse.data?.id,
+        url: startResponse.data?.url
       });
     }
+
+    // ======================================================
+    // STEP 2: VERIFY AADHAAR
+    // ======================================================
+    console.log("📡 VERIFYING AADHAAR");
+
+    const verifyResponse = await axios.get(
+      `${process.env.SETU_BASE_URL}/api/digilocker/${requestId}/aadhaar`,
+      {
+        headers: {
+          "x-client-id": process.env.SETU_CLIENT_ID,
+          "x-client-secret": process.env.SETU_CLIENT_SECRET,
+          "x-product-instance-id": process.env.SETU_DIGILOCKER_PRODUCT_ID
+        }
+      }
+    );
+
+    console.log("RAW RESPONSE:", verifyResponse.data);
+
+    const data = verifyResponse.data;
+
+    // ======================================================
+    // PROPER VALIDATION
+    // ======================================================
+    const isValid =
+      data &&
+      !data.error &&
+      (data.status === "SUCCESS" ||
+        data.verification === "SUCCESS" ||
+        data.aadhaar_number);
+
+    const finalStatus = isValid ? "approved" : "rejected";
+
+    console.log("📌 FINAL STATUS:", finalStatus);
+
+    // ======================================================
+    // UPDATE DB
+    // ======================================================
+    const { error: reviewError } =
+      await supabaseAdmin.rpc("review_kyc", {
+        p_user_id: userId,
+        p_status: finalStatus,
+        p_review_source: "auto"
+      });
+
+    if (reviewError) {
+      console.log("❌ REVIEW ERROR", reviewError);
+    }
+
+    // ======================================================
+    // USER UPDATE
+    // ======================================================
+    if (finalStatus === "approved") {
+      const { error: userError } =
+        await supabaseAdmin
+          .from("users")
+          .update({ is_kyc_verified: true })
+          .eq("id", userId);
+
+      if (userError) {
+        console.log("❌ USER UPDATE ERROR", userError);
+      }
+    }
+
+    return res.json({
+      success: true,
+      step: "verified",
+      status: finalStatus,
+      aadhaar: data
+    });
+  } catch (err) {
+    console.log("=====================================");
+    console.log("🔥 DIGILOCKER ERROR");
+
+    console.log("STATUS:", err.response?.status);
+    console.log("DATA:", err.response?.data);
+    console.log("MESSAGE:", err.message);
+
+    return res.status(500).json({
+      success: false,
+      error: err.response?.data || err.message
+    });
   }
-);
+});
 cron.schedule("0 0 * * *", async () => {
   console.log("🕛 RETRYING PENDING KYCs");
 
