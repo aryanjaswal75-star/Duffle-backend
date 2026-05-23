@@ -1739,20 +1739,22 @@ app.post(
 app.get('/api/kyc/status', requireAuth, async (req, res) => {
   try {
     const userId = req.user?.id;
+
     if (!userId) {
-      return res.status(401).json({ success: false, error: "Unauthorized" });
+      return res.status(401).json({
+        success: false,
+        error: "Unauthorized"
+      });
     }
 
-    // Fetch only safe fields for the logged-in user
     const { data, error } = await supabase
       .from('user_kyc')
-      .select('status, submitted_at, reviewed_at')
+      .select('status, submitted_at, reviewed_at, review_source')
       .eq('user_id', userId)
       .maybeSingle();
 
     if (error) throw error;
 
-    // Friendly messages for users
     const messages = {
       pending: 'Your KYC is under review.',
       approved: 'Your KYC has been approved.',
@@ -1762,19 +1764,26 @@ app.get('/api/kyc/status', requireAuth, async (req, res) => {
 
     const status = data?.status || 'not_submitted';
 
-    res.json({
+    return res.json({
       success: true,
       kyc: {
         status,
-        message: messages[status],
+        message: messages[status] || '',
         submitted_at: data?.submitted_at || null,
-        reviewed_at: data?.reviewed_at || null
+        reviewed_at: data?.reviewed_at || null,
+
+        // ✅ ONLY ADDITION (as you requested)
+        review_source: data?.review_source || null
       }
     });
 
   } catch (err) {
     console.error('❌ /api/kyc/status error:', err.stack || err);
-    res.status(500).json({ success: false, error: 'Unable to fetch KYC status. Please try again later.' });
+
+    return res.status(500).json({
+      success: false,
+      error: 'Unable to fetch KYC status. Please try again later.'
+    });
   }
 });
 
