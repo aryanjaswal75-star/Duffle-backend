@@ -1583,20 +1583,20 @@ app.post(
       }
 
       // ✅ BACKGROUND VERIFY
-      setImmediate(() => {
-        autoVerifyKyc(
-          user_id,
-          full_name,
-          dob,
-          pan_number,
-          aadhaar_number
-        );
-      });
+      
+      autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number)
+        .then((result) => {
+          console.log("✅ KYC FINISHED:", result);
+        })
+        .catch((err) => {
+          console.log("🔥 KYC CRASH:", err);
+        });
 
       return res.json({
         success: true,
         status: "pending"
       });
+
 
     } catch (err) {
       console.error("KYC ERROR:", err);
