@@ -570,48 +570,63 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
     }
   };
 
-  const panResult = await retry(async () => {
-    const url = "https://dg-sandbox.setu.co/api/kyc/pan/verify";
+  try {
+    // =========================
+    // SETU CALL
+    // =========================
+    const panResult = await retry(async () => {
+      const url = "https://dg-sandbox.setu.co/api/kyc/pan/verify";
 
-    const res = await axios.post(
-      url,
-      {
-        pan: pan_number,
-        consent: "Y",
-        reason: "KYC verification"
-      },
-      {
-        headers: {
-          "x-client-id": process.env.SETU_CLIENT_ID,
-          "x-client-secret": process.env.SETU_CLIENT_SECRET,
-          "x-product-instance-id": process.env.SETU_PRODUCT_ID,
-          "Content-Type": "application/json"
+      const res = await axios.post(
+        url,
+        {
+          pan: pan_number,
+          consent: "Y",
+          reason: "KYC verification"
+        },
+        {
+          headers: {
+            "x-client-id": process.env.SETU_CLIENT_ID,
+            "x-client-secret": process.env.SETU_CLIENT_SECRET,
+            "x-product-instance-id": process.env.SETU_PRODUCT_ID,
+            "Content-Type": "application/json"
+          }
         }
-      }
-    );
+      );
 
-    console.log("SETU RESPONSE:", res.data);
-    return res.data;
-  });
+      console.log("SETU RESPONSE:", res.data);
+      return res.data;
+    });
 
-  if (!panResult) {
-    console.log("SETU FAILED → pending");
-    return { success: false, status: "pending" };
-  }
+    // =========================
+    // FAILURE CASE
+    // =========================
+    if (!panResult) {
+      console.log("SETU FAILED → pending");
 
-  const panOK = panResult?.valid === true || panResult?.status === "ACTIVE";
-  const finalStatus = panOK ? "approved" : "rejected";
+      await supabaseAdmin.rpc("review_kyc", {
+        p_user_id: user_id,
+        p_status: "pending",
+        p_review_source: "setu_unavailable"
+      });
 
-  console.log("FINAL STATUS:", finalStatus);
+      return { success: false, status: "pending" };
+    }
 
-  return { success: true, status: finalStatus };
-}
+    // =========================
+    // VALIDATION
+    // =========================
+    const panOK =
+      panResult?.valid === true ||
+      panResult?.status === "ACTIVE";
+
+    const finalStatus = panOK ? "approved" : "rejected";
+
+    console.log("FINAL STATUS:", finalStatus);
 
     // =========================
     // UPDATE DB
     // =========================
-    console.log("\n💾 Updating KYC:", finalStatus);
-
     await supabaseAdmin.rpc("review_kyc", {
       p_user_id: user_id,
       p_status: finalStatus,
@@ -627,11 +642,11 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
       console.log("✅ USER VERIFIED");
     }
 
-    console.log("\n🎉 KYC COMPLETED");
+    console.log("🎉 KYC COMPLETED");
     return { success: true, status: finalStatus };
 
   } catch (err) {
-    console.log("\n🔥 CRITICAL ERROR (SETU OR SYSTEM)");
+    console.log("🔥 CRITICAL ERROR");
     console.log("STATUS:", err.response?.status);
     console.log("DATA:", err.response?.data);
     console.log("MESSAGE:", err.message);
