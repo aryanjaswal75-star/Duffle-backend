@@ -581,37 +581,45 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number
     // =========================
     console.log("\n📡 Calling SETU PAN API...\n");
 
-    const panResult = await retry(async () => {
-      const auth = Buffer.from(
-        `${process.env.SETU_CLIENT_ID}:${process.env.SETU_CLIENT_SECRET}`
-      ).toString("base64");
+   const panResult = await retry(async () => {
+  const auth = Buffer.from(
+    `${process.env.SETU_CLIENT_ID}:${process.env.SETU_CLIENT_SECRET}`
+  ).toString("base64");
 
-      console.log("🔐 Auth generated (base64)");
+  const url = `${process.env.SETU_BASE_URL}/pan/verify`; // 🔥 FIXED (remove /api/verify)
 
-      const url = `${process.env.SETU_BASE_URL}/api/verify/pan`;
+  console.log("\n================ SETU REQUEST ================");
+  console.log("URL:", url);
+  console.log("PAN:", pan_number);
 
-      console.log("🌐 URL:", url);
-      console.log("📦 Payload:", { pan: pan_number });
+  try {
+    const res = await axios.post(
+      url,
+      { pan: pan_number },
+      {
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": "application/json",
+          "x-product-instance-id": process.env.SETU_PAN_PRODUCT_ID
+        },
+        timeout: 15000
+      }
+    );
 
-      const res = await axios.post(
-        url,
-        { pan: pan_number },
-        {
-          headers: {
-            Authorization: `Basic ${auth}`,
-            "Content-Type": "application/json",
-            "x-product-instance-id": process.env.SETU_PAN_PRODUCT_ID
-          },
-          timeout: 15000
-        }
-      );
+    console.log("\n================ SETU RESPONSE ================");
+    console.log(JSON.stringify(res.data, null, 2));
 
-      console.log("\n✅ SETU RESPONSE RECEIVED");
-      console.log(JSON.stringify(res.data, null, 2));
+    return res.data;
 
-      return res.data;
-    });
+  } catch (err) {
+    console.log("\n================ SETU ERROR ================");
+    console.log("STATUS:", err.response?.status);
+    console.log("DATA:", err.response?.data);
+    console.log("MESSAGE:", err.message);
 
+    throw err;
+  }
+});
     // =========================
     // HANDLE FAILURE
     // =========================
@@ -1584,13 +1592,11 @@ app.post(
 
       // ✅ BACKGROUND VERIFY
       
-      autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number)
-        .then((result) => {
-          console.log("✅ KYC FINISHED:", result);
-        })
-        .catch((err) => {
-          console.log("🔥 KYC CRASH:", err);
-        });
+      setImmediate(() => {
+        autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number)
+          .then((r) => console.log("✅ KYC DONE:", r))
+          .catch((e) => console.log("🔥 KYC FAILED:", e));
+      });
 
       return res.json({
         success: true,
