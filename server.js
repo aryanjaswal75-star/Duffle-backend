@@ -554,24 +554,35 @@ async function deleteUserKycFiles(user_id) {
 // ---------------------------
 // 2️⃣ AUTO VERIFY KYC
 // ---------------------------
+// ---------------------------
+// AUTO VERIFY KYC
+// ---------------------------
+
 async function autoVerifyKyc(
   user_id,
   full_name,
   dob,
   pan_number
 ) {
+  console.log("========================================");
+  console.log("🚀 KYC START");
+  console.log("USER:", user_id);
+  console.log("PAN:", pan_number);
 
   try {
+    const url =
+      `${process.env.SETU_BASE_URL}/api/verify/pan`;
+
+    console.log("📡 CALLING SETU API...");
+    console.log("🌐 URL:", url);
 
     const response = await axios.post(
-      "https://dg-sandbox.setu.co/api/verify/pan",
-
+      url,
       {
         pan: pan_number,
         consent: "Y",
         reason: "KYC verification"
       },
-
       {
         headers: {
           "x-client-id":
@@ -591,35 +602,67 @@ async function autoVerifyKyc(
       }
     );
 
+    console.log("========================================");
+    console.log("✅ SETU SUCCESS");
     console.log(response.data);
 
-    const approved =
-      response.data?.verification === "SUCCESS";
+    const panResult = response.data;
+
+    // =========================
+    // VERIFY RESPONSE
+    // =========================
+
+    const panOK =
+      panResult?.verification === "SUCCESS";
 
     const finalStatus =
-      approved
+      panOK
         ? "approved"
         : "rejected";
 
-    await supabaseAdmin.rpc(
-      "review_kyc",
-      {
-        p_user_id: user_id,
-        p_status: finalStatus,
-        p_review_source: "setu_auto"
-      }
-    );
+    console.log("📌 FINAL STATUS:", finalStatus);
 
-    if (approved) {
+    // =========================
+    // UPDATE KYC
+    // =========================
 
-      await supabaseAdmin
-        .from("users")
-        .update({
-          is_kyc_verified: true
-        })
-        .eq("id", user_id);
+    const { error: reviewError } =
+      await supabaseAdmin.rpc(
+        "review_kyc",
+        {
+          p_user_id: user_id,
+          p_status: finalStatus,
+          p_review_source: "auto"
+        }
+      );
 
+    if (reviewError) {
+      console.log("❌ REVIEW ERROR");
+      console.log(reviewError);
     }
+
+    // =========================
+    // USER VERIFIED
+    // =========================
+
+    if (finalStatus === "approved") {
+      const { error: userError } =
+        await supabaseAdmin
+          .from("users")
+          .update({
+            is_kyc_verified: true
+          })
+          .eq("id", user_id);
+
+      if (userError) {
+        console.log("❌ USER UPDATE ERROR");
+        console.log(userError);
+      } else {
+        console.log("✅ USER VERIFIED");
+      }
+    }
+
+    console.log("🎉 KYC COMPLETE");
 
     return {
       success: true,
@@ -628,17 +671,28 @@ async function autoVerifyKyc(
 
   } catch (err) {
 
-    console.log(err.response?.data);
+    console.log("========================================");
+    console.log("🔥 SETU ERROR");
 
-    await supabaseAdmin.rpc(
-      "review_kyc",
-      {
-        p_user_id: user_id,
-        p_status: "pending",
-        p_review_source:
-          "setu_unavailable"
-      }
+    console.log(
+      "STATUS:",
+      err.response?.status
     );
+
+    console.log(
+      "DATA:",
+      err.response?.data
+    );
+
+    console.log(
+      "MESSAGE:",
+      err.message
+    );
+
+    // DO NOT CALL review_kyc HERE
+    // because your SQL rejects pending
+
+    console.log("⚠️ KEEPING EXISTING STATUS");
 
     return {
       success: false,
