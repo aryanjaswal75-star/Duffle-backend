@@ -649,6 +649,73 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number) {
     };
   }
 }
+
+cron.schedule("0 0 * * *", async () => {
+  console.log("🕛 RETRYING PENDING KYCs");
+
+  try {
+
+    const { data: pendingKycs, error } =
+      await supabaseAdmin
+        .from("user_kyc")
+        .select(`
+          user_id,
+          full_name,
+          dob,
+          pan_number
+        `)
+        .eq("status", "pending");
+
+    if (error) {
+      console.log("❌ FETCH PENDING ERROR", error);
+      return;
+    }
+
+    if (!pendingKycs?.length) {
+      console.log("✅ No pending KYC");
+      return;
+    }
+
+    console.log(
+      `📦 Found ${pendingKycs.length} pending KYCs`
+    );
+
+    for (const kyc of pendingKycs) {
+
+      console.log(
+        "🔁 Retrying:",
+        kyc.user_id
+      );
+
+      try {
+
+        await autoVerifyKyc(
+          kyc.user_id,
+          kyc.full_name,
+          kyc.dob,
+          kyc.pan_number
+        );
+
+      } catch (err) {
+
+        console.log(
+          "❌ Retry failed:",
+          kyc.user_id,
+          err.message
+        );
+      }
+    }
+
+    console.log("🎉 Pending retry completed");
+
+  } catch (err) {
+
+    console.log(
+      "🔥 CRON ERROR:",
+      err.message
+    );
+  }
+});
 // ---------------------------
 // 3️⃣ DAILY CRON CLEANUP FOR 7-DAY PENDING KYC
 // ---------------------------
