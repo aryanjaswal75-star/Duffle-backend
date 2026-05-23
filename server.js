@@ -586,7 +586,7 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number
     `${process.env.SETU_CLIENT_ID}:${process.env.SETU_CLIENT_SECRET}`
   ).toString("base64");
 
-  const url = `${process.env.SETU_BASE_URL}/pan/verify`; // 🔥 FIXED (remove /api/verify)
+  const url = `${process.env.SETU_BASE_URL}/kyc/pan/verify`; // 🔥 FIXED (remove /api/verify)
 
   console.log("\n================ SETU REQUEST ================");
   console.log("URL:", url);
