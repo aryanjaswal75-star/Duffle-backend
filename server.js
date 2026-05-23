@@ -596,12 +596,16 @@ async function autoVerifyKyc(user_id, full_name, dob, pan_number, aadhaar_number
     const res = await axios.post(
       url,
       { pan: pan_number },
+       consent: "Y",
+        reason: "KYC verification"
+      },
       {
-        headers: {
-          Authorization: `Basic ${auth}`,
-          "Content-Type": "application/json",
-          "x-product-instance-id": process.env.SETU_PAN_PRODUCT_ID
-        },
+       headers: {
+        "x-client-id": process.env.SETU_CLIENT_ID,
+        "x-client-secret": process.env.SETU_CLIENT_SECRET,
+        "x-product-instance-id": process.env.SETU_PAN_PRODUCT_ID,
+        "Content-Type": "application/json"
+      },
         timeout: 15000
       }
     );
