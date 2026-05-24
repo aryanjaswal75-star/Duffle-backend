@@ -3451,6 +3451,87 @@ app.get(
     }
   }
 );
+app.get(
+  "/api/admin/purchase-history",
+  requireAuth,
+  requireAdminHierarchy(["admin"]),
+  async (req, res) => {
+    try {
+      const {
+        page = 1,
+        limit = 20,
+        seller_id,
+        product_type,
+        product_id
+      } = req.query;
+
+      const from = (page - 1) * limit;
+      const to = from + Number(limit) - 1;
+
+      // =====================================================
+      // BUILD QUERY
+      // =====================================================
+
+      let query = supabaseAdmin
+        .from("admin_purchase_history")
+        .select("*", { count: "exact" })
+        .order("created_at", { ascending: false })
+        .range(from, to);
+
+      // =====================================================
+      // FILTERS
+      // =====================================================
+
+      if (seller_id) {
+        query = query.eq("seller_id", seller_id);
+      }
+
+      if (product_type) {
+        query = query.eq("product_type", product_type);
+      }
+
+      if (product_id) {
+        query = query.eq("product_id", product_id);
+      }
+
+      // =====================================================
+      // EXECUTE
+      // =====================================================
+
+      const { data, error, count } = await query;
+
+      if (error) {
+        return res.status(500).json({
+          success: false,
+          error: "Failed to fetch admin purchase history",
+          details: error.message
+        });
+      }
+
+      // =====================================================
+      // RESPONSE
+      // =====================================================
+
+      return res.json({
+        success: true,
+        data: data || [],
+        pagination: {
+          page: Number(page),
+          limit: Number(limit),
+          total: count || 0,
+          total_pages: Math.ceil((count || 0) / limit)
+        }
+      });
+
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: "Server error",
+        details: err.message
+      });
+    }
+  }
+);
 app.post(
   "/api/admin/purchase-products",
   requireAuth,
