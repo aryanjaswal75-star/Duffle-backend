@@ -3552,6 +3552,10 @@ app.get(
         product_type
       } = req.query;
 
+      // =========================================
+      // QUERY
+      // =========================================
+
       let query = supabaseAdmin
         .from("admin_purchase_history")
         .select(`
@@ -3569,11 +3573,21 @@ app.get(
         `)
         .order("created_at", { ascending: false });
 
-      if (seller_id) query = query.eq("seller_id", seller_id);
-      if (product_type) query = query.eq("product_type", product_type);
+      if (seller_id) {
+        query = query.eq("seller_id", seller_id);
+      }
 
-      if (from_date) query = query.gte("created_at", from_date);
-      if (to_date) query = query.lte("created_at", to_date);
+      if (product_type) {
+        query = query.eq("product_type", product_type);
+      }
+
+      if (from_date) {
+        query = query.gte("created_at", from_date);
+      }
+
+      if (to_date) {
+        query = query.lte("created_at", to_date);
+      }
 
       const { data, error } = await query;
 
@@ -3585,13 +3599,17 @@ app.get(
         });
       }
 
-      // =========================
+      // =========================================
       // PDF GENERATION
-      // =========================
+      // =========================================
 
-      const doc = new PDFDocument({ margin: 30 });
+      const doc = new PDFDocument({
+        margin: 30,
+        size: "A4"
+      });
 
       res.setHeader("Content-Type", "application/pdf");
+
       res.setHeader(
         "Content-Disposition",
         "attachment; filename=admin-purchase-history.pdf"
@@ -3599,43 +3617,87 @@ app.get(
 
       doc.pipe(res);
 
-      doc.fontSize(18).text("Admin Purchase History Report", {
-        align: "center"
-      });
+      // =========================================
+      // TITLE
+      // =========================================
+
+      doc
+        .fontSize(18)
+        .text("Admin Purchase History Report", {
+          align: "center"
+        });
 
       doc.moveDown();
 
-      doc.fontSize(10).text(
-        `From: ${from_date || "ALL"} | To: ${to_date || "ALL"}`
-      );
+      doc
+        .fontSize(10)
+        .text(
+          `From: ${from_date || "ALL"} | To: ${to_date || "ALL"}`
+        );
 
       doc.moveDown();
+
+      // =========================================
+      // HEADER
+      // =========================================
+
+      doc
+        .fontSize(11)
+        .text(
+          "Date | Seller | Product Type | Qty | Price | Total"
+        );
+
+      doc.moveDown(0.5);
 
       let total = 0;
 
-      data.forEach((item) => {
+      // =========================================
+      // ROWS
+      // =========================================
+
+      for (const item of data || []) {
         total += Number(item.total_amount || 0);
 
-        doc.fontSize(10).text(
+        const line =
           `${new Date(item.created_at).toLocaleString()} | ` +
           `${item.users?.name || "Unknown"} | ` +
           `${item.product_type} | ` +
           `${item.quantity} | ` +
-          `${item.price} | ` +
-          `${item.total_amount}`
-        );
-      });
+          `Rs. ${item.price} | ` +
+          `Rs. ${item.total_amount}`;
+
+        doc.fontSize(10).text(line);
+
+        // Auto new page
+        if (doc.y > 750) {
+          doc.addPage();
+        }
+      }
+
+      // =========================================
+      // TOTAL
+      // =========================================
 
       doc.moveDown();
-      doc.fontSize(12).text(`TOTAL: ₹${total}`);
+
+      doc
+        .fontSize(13)
+        .text(`TOTAL: Rs. ${total}`, {
+          align: "right"
+        });
 
       doc.end();
 
     } catch (err) {
+      console.error(
+        "[EXPORT PURCHASE PDF ERROR]",
+        err?.message || err
+      );
+
       return res.status(500).json({
         success: false,
         error: "PDF generation failed",
-        details: err.message
+        details: err?.message || err
       });
     }
   }
