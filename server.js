@@ -3469,12 +3469,45 @@ app.get(
       const to = from + Number(limit) - 1;
 
       // =====================================================
-      // BUILD QUERY
+      // MAIN QUERY WITH JOINS
       // =====================================================
 
       let query = supabaseAdmin
         .from("admin_purchase_history")
-        .select("*", { count: "exact" })
+        .select(
+          `
+          id,
+          admin_id,
+          seller_id,
+          product_id,
+          product_type,
+          listing_id,
+          quantity,
+          price,
+          total_amount,
+          transaction_id,
+          mrp,
+          created_at,
+
+          -- SELLER INFO
+          users:seller_id (
+            id,
+            name,
+            email,
+            profile_image_url
+          ),
+
+          -- LISTING INFO
+          user_sell_products:listing_id (
+            id,
+            sell_price,
+            quantity,
+            status,
+            created_at
+          )
+        `,
+          { count: "exact" }
+        )
         .order("created_at", { ascending: false })
         .range(from, to);
 
