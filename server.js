@@ -18,6 +18,8 @@ import Tesseract from "tesseract.js"; // OCR library
 import ffmpeg from "fluent-ffmpeg"; // for video duration
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import pg from "pg";
+import PDFDocument from "pdfkit";
+
 
 const { Pool } = pg;
 
@@ -3468,10 +3470,6 @@ app.get(
       const from = (page - 1) * limit;
       const to = from + Number(limit) - 1;
 
-      // =====================================================
-      // MAIN QUERY WITH JOINS
-      // =====================================================
-
       let query = supabaseAdmin
         .from("admin_purchase_history")
         .select(
@@ -3488,17 +3486,13 @@ app.get(
           transaction_id,
           mrp,
           created_at,
-
-          -- SELLER INFO
-          users:seller_id (
+          users:seller_id(
             id,
             name,
             email,
             profile_image_url
           ),
-
-          -- LISTING INFO
-          user_sell_products:listing_id (
+          user_sell_products:listing_id(
             id,
             sell_price,
             quantity,
@@ -3511,25 +3505,9 @@ app.get(
         .order("created_at", { ascending: false })
         .range(from, to);
 
-      // =====================================================
-      // FILTERS
-      // =====================================================
-
-      if (seller_id) {
-        query = query.eq("seller_id", seller_id);
-      }
-
-      if (product_type) {
-        query = query.eq("product_type", product_type);
-      }
-
-      if (product_id) {
-        query = query.eq("product_id", product_id);
-      }
-
-      // =====================================================
-      // EXECUTE
-      // =====================================================
+      if (seller_id) query = query.eq("seller_id", seller_id);
+      if (product_type) query = query.eq("product_type", product_type);
+      if (product_id) query = query.eq("product_id", product_id);
 
       const { data, error, count } = await query;
 
@@ -3540,10 +3518,6 @@ app.get(
           details: error.message
         });
       }
-
-      // =====================================================
-      // RESPONSE
-      // =====================================================
 
       return res.json({
         success: true,
@@ -3560,6 +3534,107 @@ app.get(
       return res.status(500).json({
         success: false,
         error: "Server error",
+        details: err.message
+      });
+    }
+  }
+);
+app.get(
+  "/api/admin/purchase-history/export-pdf",
+  requireAuth,
+  requireAdminHierarchy(["admin"]),
+  async (req, res) => {
+    try {
+      const {
+        from_date,
+        to_date,
+        seller_id,
+        product_type
+      } = req.query;
+
+      let query = supabaseAdmin
+        .from("admin_purchase_history")
+        .select(`
+          id,
+          seller_id,
+          product_type,
+          quantity,
+          price,
+          total_amount,
+          created_at,
+          users:seller_id(
+            name,
+            email
+          )
+        `)
+        .order("created_at", { ascending: false });
+
+      if (seller_id) query = query.eq("seller_id", seller_id);
+      if (product_type) query = query.eq("product_type", product_type);
+
+      if (from_date) query = query.gte("created_at", from_date);
+      if (to_date) query = query.lte("created_at", to_date);
+
+      const { data, error } = await query;
+
+      if (error) {
+        return res.status(500).json({
+          success: false,
+          error: "Failed to generate PDF",
+          details: error.message
+        });
+      }
+
+      // =========================
+      // PDF GENERATION
+      // =========================
+
+      const doc = new PDFDocument({ margin: 30 });
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        "attachment; filename=admin-purchase-history.pdf"
+      );
+
+      doc.pipe(res);
+
+      doc.fontSize(18).text("Admin Purchase History Report", {
+        align: "center"
+      });
+
+      doc.moveDown();
+
+      doc.fontSize(10).text(
+        `From: ${from_date || "ALL"} | To: ${to_date || "ALL"}`
+      );
+
+      doc.moveDown();
+
+      let total = 0;
+
+      data.forEach((item) => {
+        total += Number(item.total_amount || 0);
+
+        doc.fontSize(10).text(
+          `${new Date(item.created_at).toLocaleString()} | ` +
+          `${item.users?.name || "Unknown"} | ` +
+          `${item.product_type} | ` +
+          `${item.quantity} | ` +
+          `${item.price} | ` +
+          `${item.total_amount}`
+        );
+      });
+
+      doc.moveDown();
+      doc.fontSize(12).text(`TOTAL: ₹${total}`);
+
+      doc.end();
+
+    } catch (err) {
+      return res.status(500).json({
+        success: false,
+        error: "PDF generation failed",
         details: err.message
       });
     }
