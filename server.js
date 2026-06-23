@@ -4666,6 +4666,8 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
   const supabaseUser = getUserClient(req.headers.authorization);
   const { items } = req.body || {};
 
+  console.log("BUY WITH PAYOUT BODY:", JSON.stringify(req.body, null, 2));
+
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({
       success: false,
@@ -4678,7 +4680,7 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     const validatedItems = [];
 
     // ======================================================
-    // VALIDATE PRODUCTS
+    // VALIDATE ITEMS
     // ======================================================
     for (const item of items) {
       const {
@@ -4686,7 +4688,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
         product_type,
         quantity,
         buyer_address = null,
-        listed_price = null, // frontend sends selected listing price
       } = item;
 
       let sell_id =
@@ -4708,6 +4709,9 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
           ? "products"
           : "physical_products";
 
+      // ======================================================
+      // GET PRODUCT
+      // ======================================================
       const { data: product, error: productError } =
         await supabaseAdmin
           .from(table)
@@ -4724,24 +4728,84 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       }
 
       // ======================================================
-      // SELLER LISTING PURCHASE
-      // NO DIRECT DB LOOKUP HERE (RLS ISSUE)
+      // LISTING PURCHASE
       // ======================================================
       if (sell_id) {
-        if (!listed_price || Number(listed_price) <= 0) {
+        console.log("Checking listing:", sell_id);
+
+        const { data: listing, error: listingError } =
+          await supabaseAdmin
+            .from("user_sell_products")
+            .select(`
+              id,
+              quantity,
+              sell_price,
+              status,
+              digital_product_id,
+              physical_product_id
+            `)
+            .eq("id", sell_id)
+            .maybeSingle();
+
+        console.log("Listing:", listing);
+        console.log("Listing Error:", listingError);
+
+        if (listingError) {
           return res.status(400).json({
             success: false,
-            message: "Missing listing price",
+            message: "Failed to fetch listing",
           });
         }
 
-        totalAmount += Number(listed_price) * Number(quantity);
+        if (!listing) {
+          return res.status(400).json({
+            success: false,
+            message: `Listing not found: ${sell_id}`,
+          });
+        }
+
+        if (listing.status !== "listed") {
+          return res.status(400).json({
+            success: false,
+            message: "Listing unavailable",
+          });
+        }
+
+        const listingProductId =
+          product_type === "digital"
+            ? listing.digital_product_id
+            : listing.physical_product_id;
+
+        if (String(listingProductId) !== String(product.id)) {
+          return res.status(400).json({
+            success: false,
+            message: "Listing product mismatch",
+          });
+        }
+
+        if (Number(listing.quantity) < Number(quantity)) {
+          return res.status(400).json({
+            success: false,
+            message: "Insufficient listing quantity",
+          });
+        }
+
+        const dbPrice = Number(listing.sell_price);
+
+        if (!dbPrice || dbPrice <= 0) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid listing price",
+          });
+        }
+
+        totalAmount += dbPrice * Number(quantity);
 
         validatedItems.push({
           product_type,
           product_id: product.id,
           quantity: Number(quantity),
-          sell_id,
+          sell_id: listing.id,
           buyer_address,
         });
 
@@ -4780,6 +4844,8 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       });
     }
 
+    console.log("Validated Items:", validatedItems);
+
     // ======================================================
     // CHECK PAYOUT BALANCE
     // ======================================================
@@ -4799,10 +4865,7 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     }
 
     const balance =
-      payouts?.reduce(
-        (sum, p) => sum + Number(p.amount),
-        0
-      ) || 0;
+      payouts?.reduce((sum, p) => sum + Number(p.amount), 0) || 0;
 
     if (balance < totalAmount) {
       return res.status(400).json({
@@ -4815,7 +4878,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
 
     // ======================================================
     // FINALIZE PURCHASE
-    // SQL validates sell_id here
     // ======================================================
     const { error: finalizeError } =
       await supabaseUser.rpc("finalize_purchase", {
@@ -4824,6 +4886,8 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       });
 
     if (finalizeError) {
+      console.log("Finalize Error:", finalizeError);
+
       return res.status(400).json({
         success: false,
         message: finalizeError.message,
@@ -4875,6 +4939,9 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       }
     }
 
+    // ======================================================
+    // LOGS
+    // ======================================================
     await supabaseAdmin.from("money_flow").insert({
       user_id,
       type: "buy",
