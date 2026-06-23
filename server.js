@@ -4677,12 +4677,16 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     let totalAmount = 0;
     const validatedItems = [];
 
+    // ======================================================
+    // VALIDATE PRODUCTS
+    // ======================================================
     for (const item of items) {
       const {
         symbol,
         product_type,
         quantity,
         buyer_address = null,
+        listed_price = null, // frontend sends selected listing price
       } = item;
 
       let sell_id =
@@ -4692,48 +4696,46 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
           ? String(item.sell_id).trim()
           : null;
 
+      if (!symbol || !product_type || !quantity || quantity <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid item ${symbol}`,
+        });
+      }
+
       const table =
         product_type === "digital"
           ? "products"
           : "physical_products";
 
-      const { data: product } = await supabaseAdmin
-        .from(table)
-        .select("id")
-        .eq("symbol", symbol)
-        .eq("is_active", true)
-        .maybeSingle();
+      const { data: product, error: productError } =
+        await supabaseAdmin
+          .from(table)
+          .select("id")
+          .eq("symbol", symbol)
+          .eq("is_active", true)
+          .maybeSingle();
 
-      if (!product) {
+      if (productError || !product) {
         return res.status(404).json({
           success: false,
           message: `${symbol} not found`,
         });
       }
 
+      // ======================================================
       // SELLER LISTING PURCHASE
+      // NO DIRECT DB LOOKUP HERE (RLS ISSUE)
+      // ======================================================
       if (sell_id) {
-        const { data: listing } = await supabaseAdmin
-          .from("user_sell_products")
-          .select("id, quantity, sell_price")
-          .eq("id", sell_id)
-          .maybeSingle();
-
-        if (!listing) {
+        if (!listed_price || Number(listed_price) <= 0) {
           return res.status(400).json({
             success: false,
-            message: `Listing not found: ${sell_id}`,
+            message: "Missing listing price",
           });
         }
 
-        if (Number(listing.quantity) < Number(quantity)) {
-          return res.status(400).json({
-            success: false,
-            message: "Insufficient listing quantity",
-          });
-        }
-
-        totalAmount += Number(listing.sell_price) * Number(quantity);
+        totalAmount += Number(listed_price) * Number(quantity);
 
         validatedItems.push({
           product_type,
@@ -4746,7 +4748,9 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
         continue;
       }
 
+      // ======================================================
       // PLATFORM PURCHASE
+      // ======================================================
       const { data: checkoutData, error: rpcError } =
         await supabaseUser.rpc("pre_checkout_product", {
           p_buyer_id: user_id,
@@ -4776,22 +4780,43 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       });
     }
 
-    const { data: payouts } = await supabaseAdmin
-      .from("seller_payouts")
-      .select("*")
-      .eq("seller_id", user_id)
-      .eq("status", "initiated");
+    // ======================================================
+    // CHECK PAYOUT BALANCE
+    // ======================================================
+    const { data: payouts, error: payoutError } =
+      await supabaseAdmin
+        .from("seller_payouts")
+        .select("*")
+        .eq("seller_id", user_id)
+        .eq("status", "initiated")
+        .order("created_at", { ascending: true });
+
+    if (payoutError) {
+      return res.status(500).json({
+        success: false,
+        message: "Failed to fetch payouts",
+      });
+    }
 
     const balance =
-      payouts?.reduce((sum, p) => sum + Number(p.amount), 0) || 0;
+      payouts?.reduce(
+        (sum, p) => sum + Number(p.amount),
+        0
+      ) || 0;
 
     if (balance < totalAmount) {
       return res.status(400).json({
         success: false,
         message: "Insufficient seller payout balance",
+        balance,
+        required: totalAmount,
       });
     }
 
+    // ======================================================
+    // FINALIZE PURCHASE
+    // SQL validates sell_id here
+    // ======================================================
     const { error: finalizeError } =
       await supabaseUser.rpc("finalize_purchase", {
         p_buyer_id: user_id,
@@ -4805,15 +4830,80 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       });
     }
 
+    // ======================================================
+    // DEDUCT PAYOUT FIFO
+    // ======================================================
+    let remaining = totalAmount;
+
+    for (const payout of payouts) {
+      if (remaining <= 0) break;
+
+      const payoutAmount = Number(payout.amount);
+
+      if (payoutAmount <= remaining) {
+        await supabaseAdmin
+          .from("seller_payouts")
+          .update({
+            status: "processed",
+            razorpay_transfer_id: "USED_FOR_PURCHASE",
+          })
+          .eq("id", payout.id);
+
+        remaining -= payoutAmount;
+      } else {
+        await supabaseAdmin
+          .from("seller_payouts")
+          .insert({
+            seller_id: payout.seller_id,
+            sell_listing_id: payout.sell_listing_id,
+            order_id: payout.order_id,
+            amount: remaining,
+            status: "processed",
+            source: payout.source,
+            related_user_id: payout.related_user_id,
+            razorpay_transfer_id: "USED_FOR_PURCHASE",
+          });
+
+        await supabaseAdmin
+          .from("seller_payouts")
+          .update({
+            amount: payoutAmount - remaining,
+          })
+          .eq("id", payout.id);
+
+        remaining = 0;
+      }
+    }
+
+    await supabaseAdmin.from("money_flow").insert({
+      user_id,
+      type: "buy",
+      amount: totalAmount,
+      currency: "INR",
+      meta: {
+        method: "seller_payout_balance",
+      },
+    });
+
+    await supabaseAdmin.from("transactions").insert({
+      user_id,
+      type: "buy",
+      amount: totalAmount,
+      currency: "INR",
+      status: "success",
+      provider_tx_id: "SELLER_PAYOUT_BALANCE",
+    });
+
     return res.json({
       success: true,
-      message: "Purchase successful",
+      message: "Purchase completed using seller payout balance",
       spent: totalAmount,
       remaining_balance: balance - totalAmount,
     });
 
   } catch (err) {
-    console.error(err);
+    console.error("BUY WITH PAYOUT ERROR:", err);
+
     return res.status(500).json({
       success: false,
       message: "Something went wrong",
