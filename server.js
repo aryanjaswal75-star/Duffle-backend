@@ -4690,35 +4690,43 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
         buyer_address = null,
       } = item;
 
-      let sell_id =
+      let sell_id = null;
+
+      if (
         item.sell_id &&
         item.sell_id !== "null" &&
-        item.sell_id !== "undefined"
-          ? String(item.sell_id).trim()
-          : null;
+        item.sell_id !== "undefined" &&
+        String(item.sell_id).trim() !== ""
+      ) {
+        sell_id = String(item.sell_id).trim();
+      }
 
-      if (!symbol || !product_type || !quantity || quantity <= 0) {
+      if (!symbol || !product_type || !quantity || Number(quantity) <= 0) {
         return res.status(400).json({
           success: false,
-          message: `Invalid item ${symbol}`,
+          message: `Invalid item: ${symbol || "unknown"}`,
+        });
+      }
+
+      if (!["digital", "physical"].includes(product_type)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid product type for ${symbol}`,
         });
       }
 
       const table =
-        product_type === "digital"
-          ? "products"
-          : "physical_products";
+        product_type === "digital" ? "products" : "physical_products";
 
       // ======================================================
       // GET PRODUCT
       // ======================================================
-      const { data: product, error: productError } =
-        await supabaseAdmin
-          .from(table)
-          .select("id")
-          .eq("symbol", symbol)
-          .eq("is_active", true)
-          .maybeSingle();
+      const { data: product, error: productError } = await supabaseAdmin
+        .from(table)
+        .select("id")
+        .eq("symbol", symbol)
+        .eq("is_active", true)
+        .maybeSingle();
 
       if (productError || !product) {
         return res.status(404).json({
@@ -4728,29 +4736,26 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       }
 
       // ======================================================
-      // LISTING PURCHASE
+      // DIRECT LISTING PURCHASE
       // ======================================================
       if (sell_id) {
         console.log("Checking listing:", sell_id);
 
-        const { data: listing, error: listingError } =
-          await supabaseAdmin
-            .from("user_sell_products")
-            .select(`
-              id,
-              quantity,
-              sell_price,
-              status,
-              digital_product_id,
-              physical_product_id
-            `)
-            .eq("id", sell_id)
-            .maybeSingle();
-
-        console.log("Listing:", listing);
-        console.log("Listing Error:", listingError);
+        const { data: listing, error: listingError } = await supabaseAdmin
+          .from("user_sell_products")
+          .select(`
+            id,
+            quantity,
+            sell_price,
+            status,
+            digital_product_id,
+            physical_product_id
+          `)
+          .eq("id", sell_id)
+          .maybeSingle();
 
         if (listingError) {
+          console.error("Listing fetch error:", listingError);
           return res.status(400).json({
             success: false,
             message: "Failed to fetch listing",
@@ -4827,9 +4832,7 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       if (rpcError || !checkoutData?.length) {
         return res.status(400).json({
           success: false,
-          message:
-            rpcError?.message ||
-            `Checkout failed for ${symbol}`,
+          message: rpcError?.message || `Checkout failed for ${symbol}`,
         });
       }
 
@@ -4849,15 +4852,15 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     // ======================================================
     // CHECK PAYOUT BALANCE
     // ======================================================
-    const { data: payouts, error: payoutError } =
-      await supabaseAdmin
-        .from("seller_payouts")
-        .select("*")
-        .eq("seller_id", user_id)
-        .eq("status", "initiated")
-        .order("created_at", { ascending: true });
+    const { data: payouts, error: payoutError } = await supabaseAdmin
+      .from("seller_payouts")
+      .select("*")
+      .eq("seller_id", user_id)
+      .eq("status", "initiated")
+      .order("created_at", { ascending: true });
 
     if (payoutError) {
+      console.error("Payout fetch error:", payoutError);
       return res.status(500).json({
         success: false,
         message: "Failed to fetch payouts",
@@ -4877,17 +4880,45 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     }
 
     // ======================================================
+    // FINAL REVALIDATION BEFORE PURCHASE
+    // ======================================================
+    for (const item of validatedItems) {
+      if (!item.sell_id) continue;
+
+      const { data: listing } = await supabaseAdmin
+        .from("user_sell_products")
+        .select("quantity,status")
+        .eq("id", item.sell_id)
+        .maybeSingle();
+
+      if (!listing || listing.status !== "listed") {
+        return res.status(400).json({
+          success: false,
+          message: `Listing became unavailable: ${item.sell_id}`,
+        });
+      }
+
+      if (Number(listing.quantity) < Number(item.quantity)) {
+        return res.status(400).json({
+          success: false,
+          message: `Listing quantity changed: ${item.sell_id}`,
+        });
+      }
+    }
+
+    // ======================================================
     // FINALIZE PURCHASE
     // ======================================================
-    const { error: finalizeError } =
-      await supabaseUser.rpc("finalize_purchase", {
+    const { error: finalizeError } = await supabaseUser.rpc(
+      "finalize_purchase",
+      {
         p_buyer_id: user_id,
         p_items: validatedItems,
-      });
+      }
+    );
 
     if (finalizeError) {
-      console.log("Finalize Error:", finalizeError);
-
+      console.error("Finalize Error:", finalizeError);
       return res.status(400).json({
         success: false,
         message: finalizeError.message,
@@ -4905,7 +4936,7 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       const payoutAmount = Number(payout.amount);
 
       if (payoutAmount <= remaining) {
-        await supabaseAdmin
+        const { error } = await supabaseAdmin
           .from("seller_payouts")
           .update({
             status: "processed",
@@ -4913,9 +4944,11 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
           })
           .eq("id", payout.id);
 
+        if (error) throw error;
+
         remaining -= payoutAmount;
       } else {
-        await supabaseAdmin
+        const { error: insertError } = await supabaseAdmin
           .from("seller_payouts")
           .insert({
             seller_id: payout.seller_id,
@@ -4928,12 +4961,16 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
             razorpay_transfer_id: "USED_FOR_PURCHASE",
           });
 
-        await supabaseAdmin
+        if (insertError) throw insertError;
+
+        const { error: updateError } = await supabaseAdmin
           .from("seller_payouts")
           .update({
             amount: payoutAmount - remaining,
           })
           .eq("id", payout.id);
+
+        if (updateError) throw updateError;
 
         remaining = 0;
       }
@@ -4949,6 +4986,7 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       currency: "INR",
       meta: {
         method: "seller_payout_balance",
+        items_count: validatedItems.length,
       },
     });
 
@@ -4967,13 +5005,12 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       spent: totalAmount,
       remaining_balance: balance - totalAmount,
     });
-
   } catch (err) {
     console.error("BUY WITH PAYOUT ERROR:", err);
 
     return res.status(500).json({
       success: false,
-      message: "Something went wrong",
+      message: err.message || "Something went wrong",
     });
   }
 });
