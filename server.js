@@ -4683,229 +4683,118 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     // VALIDATE PRODUCTS
     // ======================================================
     for (const item of items) {
-      const {
-        symbol,
-        product_type,
-        quantity,
-        sell_id = null,
-        buyer_address = null,
-      } = item;
+  const {
+    symbol,
+    product_type,
+    quantity,
+    buyer_address = null,
+  } = item;
 
-      if (!symbol || !product_type || !quantity || quantity <= 0) {
-        return res.status(400).json({
-          success: false,
-          message: `Invalid item ${symbol}`,
-        });
-      }
+  let sell_id = item.sell_id || null;
 
-      const table =
-        product_type === "digital"
-          ? "products"
-          : "physical_products";
-
-      const { data: product, error: productError } =
-        await supabaseAdmin
-          .from(table)
-          .select("id, price")
-          .eq("symbol", symbol)
-          .eq("is_active", true)
-          .maybeSingle();
-
-      if (productError || !product) {
-        return res.status(404).json({
-          success: false,
-          message: `${symbol} not found`,
-        });
-      }
-
-      // ==========================================
-      // SERVER SIDE PRICE CHECK
-      // ==========================================
-      const { data: checkoutData, error: rpcError } =
-        await supabaseUser.rpc("pre_checkout_product", {
-          p_buyer_id: user_id,
-          p_product_type: product_type,
-          p_product_id: product.id,
-          p_quantity: quantity,
-          p_sell_id: sell_id,
-        });
-
-      if (rpcError || !checkoutData?.length) {
-        return res.status(400).json({
-          success: false,
-          message:
-            rpcError?.message ||
-            `Checkout failed for ${symbol}`,
-        });
-      }
-
-      const itemAmount = Number(checkoutData[0].total_amount);
-
-      totalAmount += itemAmount;
-
-      validatedItems.push({
-        product_type,
-        product_id: product.id,
-        quantity,
-        sell_id,
-        buyer_address,
-      });
-    }
-
-    // ======================================================
-    // CHECK seller_payouts BALANCE
-    // ======================================================
-
-    const { data: payouts, error: payoutError } =
-      await supabaseAdmin
-        .from("seller_payouts")
-        .select("*")
-        .eq("seller_id", user_id)
-        .eq("status", "initiated")
-        .order("created_at", { ascending: true });
-
-    if (payoutError) {
-      return res.status(500).json({
-        success: false,
-        message: "Failed to fetch payouts",
-      });
-    }
-
-    const balance =
-      payouts?.reduce(
-        (sum, p) => sum + Number(p.amount),
-        0
-      ) || 0;
-
-    if (balance < totalAmount) {
-      return res.status(400).json({
-        success: false,
-        message: "Insufficient seller payout balance",
-        balance,
-        required: totalAmount,
-      });
-    }
-
-    // ======================================================
-    // FINALIZE PURCHASE
-    // ======================================================
-
-    const { error: finalizeError } =
-      await supabaseUser.rpc("finalize_purchase", {
-        p_buyer_id: user_id,
-        p_items: validatedItems,
-      });
-
-    if (finalizeError) {
-      return res.status(400).json({
-        success: false,
-        message: finalizeError.message,
-      });
-    }
-
-    // ======================================================
-    // DEDUCT seller_payouts FIFO
-    // ======================================================
-
-    let remaining = totalAmount;
-
-    for (const payout of payouts) {
-      if (remaining <= 0) break;
-
-      const payoutAmount = Number(payout.amount);
-
-      // ======================================
-      // FULLY USED
-      // ======================================
-      if (payoutAmount <= remaining) {
-        await supabaseAdmin
-          .from("seller_payouts")
-          .update({
-            status: "processed",
-            razorpay_transfer_id: "USED_FOR_PURCHASE",
-          })
-          .eq("id", payout.id);
-
-        remaining -= payoutAmount;
-      }
-
-      // ======================================
-      // PARTIAL USE
-      // ======================================
-      else {
-        // used part
-        await supabaseAdmin
-          .from("seller_payouts")
-          .insert({
-            seller_id: payout.seller_id,
-            sell_listing_id: payout.sell_listing_id,
-            order_id: payout.order_id,
-            amount: remaining,
-            status: "processed",
-            source: payout.source,
-            related_user_id: payout.related_user_id,
-            razorpay_transfer_id: "USED_FOR_PURCHASE",
-          });
-
-        // remaining balance
-        await supabaseAdmin
-          .from("seller_payouts")
-          .update({
-            amount: payoutAmount - remaining,
-          })
-          .eq("id", payout.id);
-
-        remaining = 0;
-      }
-    }
-
-    // ======================================================
-    // MONEY FLOW
-    // ======================================================
-
-    await supabaseAdmin.from("money_flow").insert({
-      user_id,
-      type: "buy",
-      amount: totalAmount,
-      currency: "INR",
-      meta: {
-        method: "seller_payout_balance",
-      },
-    });
-
-    // ======================================================
-    // TRANSACTION
-    // ======================================================
-
-    await supabaseAdmin.from("transactions").insert({
-      user_id,
-      type: "buy",
-      amount: totalAmount,
-      currency: "INR",
-      status: "success",
-      provider_tx_id: "SELLER_PAYOUT_BALANCE",
-    });
-
-    // ======================================================
-    // RESPONSE
-    // ======================================================
-
-    return res.json({
-      success: true,
-      message: "Purchase completed using seller payout balance",
-      spent: totalAmount,
-      remaining_balance: balance - totalAmount,
-    });
-  } catch (err) {
-    console.error("BUY WITH PAYOUT ERROR:", err);
-
-    return res.status(500).json({
+  if (!symbol || !product_type || !quantity || quantity <= 0) {
+    return res.status(400).json({
       success: false,
-      message: "Something went wrong",
+      message: `Invalid item ${symbol}`,
     });
   }
-});
 
+  const table =
+    product_type === "digital"
+      ? "products"
+      : "physical_products";
+
+  const { data: product, error: productError } =
+    await supabaseAdmin
+      .from(table)
+      .select("id, price")
+      .eq("symbol", symbol)
+      .eq("is_active", true)
+      .maybeSingle();
+
+  if (productError || !product) {
+    return res.status(404).json({
+      success: false,
+      message: `${symbol} not found`,
+    });
+  }
+
+  // ==========================================
+  // FORCE SELECTED LISTING
+  // ==========================================
+  if (sell_id) {
+    const { data: listing, error: listingError } =
+      await supabaseAdmin
+        .from("user_sell_products")
+        .select("*")
+        .eq("id", sell_id)
+        .eq("status", "listed")
+        .maybeSingle();
+
+    if (listingError || !listing) {
+      return res.status(400).json({
+        success: false,
+        message: "Selected listing unavailable",
+      });
+    }
+
+    if (Number(listing.quantity) < quantity) {
+      return res.status(400).json({
+        success: false,
+        message: "Selected listing insufficient quantity",
+      });
+    }
+
+    // USER PAYS EXACT SELECTED LISTING PRICE
+    const itemAmount =
+      Number(listing.sell_price) * quantity;
+
+    totalAmount += itemAmount;
+
+    validatedItems.push({
+      product_type,
+      product_id: product.id,
+      quantity,
+      sell_id, // force direct listing path in finalize_purchase
+      buyer_address,
+    });
+
+    continue;
+  }
+
+  // ==========================================
+  // PLATFORM PURCHASE ONLY
+  // ==========================================
+  const { data: checkoutData, error: rpcError } =
+    await supabaseUser.rpc("pre_checkout_product", {
+      p_buyer_id: user_id,
+      p_product_type: product_type,
+      p_product_id: product.id,
+      p_quantity: quantity,
+      p_sell_id: null,
+    });
+
+  if (rpcError || !checkoutData?.length) {
+    return res.status(400).json({
+      success: false,
+      message:
+        rpcError?.message ||
+        `Checkout failed for ${symbol}`,
+    });
+  }
+
+  const itemAmount = Number(checkoutData[0].total_amount);
+
+  totalAmount += itemAmount;
+
+  validatedItems.push({
+    product_type,
+    product_id: product.id,
+    quantity,
+    sell_id: null,
+    buyer_address,
+  });
+}
 
 // ======================================================
 // BUY PREMIUM USING seller_payouts
