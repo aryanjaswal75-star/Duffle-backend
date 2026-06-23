@@ -872,6 +872,7 @@ app.get("/", (req, res) => res.send("🚀 Server is running!"));
 app.get("/razorpay/webhook", (req, res) => {
   res.send("Webhook endpoint is live! Use POST to test.");
 });
+
 app.post(
   "/razorpay/webhook",
   express.raw({ type: "application/json" }),
@@ -949,22 +950,14 @@ app.post(
         // =====================================================
         // 🔒 UPSERT PAYMENT RECORD (FIXED)
         // =====================================================
-        await supabaseAdmin.from("razorpay_payments").upsert(
-          {
-            razorpay_order_id: orderId,
-            razorpay_payment_id: paymentId,
-            user_id,
-            amount: entity.amount / 100,
-            items,
-            product_symbol,
-            raw_event: event,
-        
-            // ⚠️ IMPORTANT FIX:
-            // store ONLY razorpay status, NOT business logic status
-            status: entity.status, // "created" | "captured" | "failed"
-          },
-          { onConflict: "razorpay_order_id" }
-        );
+       await supabaseAdmin
+      .from("razorpay_payments")
+      .update({
+        razorpay_payment_id: paymentId,
+        status: "processing"
+      })
+      .eq("razorpay_order_id", orderId)
+      .eq("status", "created");
 
         // =====================================================
         // 🔒 LOCK ROW (IDEMPOTENT)
@@ -986,7 +979,6 @@ app.post(
         }
         
         if (!locked) {
-          console.log("⚠️ Already processed or already paid");
           return res.json({ success: true });
         }
         try {
@@ -996,13 +988,18 @@ app.post(
           if (status === "captured") {
             if (!locked.user_id) throw new Error("Missing user_id");
 
-            const expectedAmount = entity.amount / 100;
+           
 
             // 🔒 AMOUNT VALIDATION
-            if (locked.amount !== expectedAmount) {
-              throw new Error("Amount mismatch");
-            }
+            const razorpayAmount = entity.amount; // paise
+            const dbAmount = Number(locked.amount) * 100;
 
+            // strict check (no float tolerance needed if DB is clean)
+            if (dbAmount !== razorpayAmount) {
+              throw new Error(
+                `Amount mismatch DB=${dbAmount} Razor=${razorpayAmount}`
+              );
+            }
             // =====================================================
             // 🌟 PREMIUM
             // =====================================================
@@ -1044,7 +1041,12 @@ app.post(
             else {
               console.log("🛒 Processing purchase");
 
-              if (!locked.items || locked.items.length === 0) {
+              const items =
+                typeof locked.items === "string"
+                  ? JSON.parse(locked.items)
+                  : locked.items || [];
+              
+              if (!items.length) {
                 throw new Error("No items found");
               }
 
@@ -1191,7 +1193,6 @@ app.post(
     }
   }
 );
-
 // POST /api/verify-admin-key
 app.post("/api/verify-admin-key", async (req, res) => {
   try {
