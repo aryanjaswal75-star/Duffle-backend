@@ -4683,7 +4683,7 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
         digital_product_id,
         physical_product_id
       `)
-      .eq("seller_id", sell_id);
+      .eq("id", sell_id);
 
     if (error) throw new Error(error.message);
 
