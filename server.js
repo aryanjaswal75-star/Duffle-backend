@@ -4666,6 +4666,34 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
   const supabaseUser = getUserClient(req.headers.authorization);
   const { items } = req.body || {};
 
+  const isUUID = (v) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      String(v)
+    );
+
+  async function fetchListing(sell_id) {
+    const { data, error } = await supabaseAdmin
+      .from("user_sell_products")
+      .select(`
+        id,
+        seller_id,
+        quantity,
+        sell_price,
+        status,
+        digital_product_id,
+        physical_product_id
+      `)
+      .eq("id", sell_id);
+
+    if (error) throw new Error(error.message);
+
+    if (!data || data.length === 0) {
+      throw new Error(`Listing not found: ${sell_id}`);
+    }
+
+    return data[0];
+  }
+
   console.log("BUY WITH PAYOUT BODY:", JSON.stringify(req.body, null, 2));
 
   if (!Array.isArray(items) || items.length === 0) {
@@ -4679,9 +4707,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     let totalAmount = 0;
     const validatedItems = [];
 
-    // ======================================================
-    // VALIDATE ITEMS
-    // ======================================================
     for (const item of items) {
       const {
         symbol,
@@ -4715,12 +4740,16 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
         });
       }
 
+      if (sell_id && !isUUID(sell_id)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid sell_id format: ${sell_id}`,
+        });
+      }
+
       const table =
         product_type === "digital" ? "products" : "physical_products";
 
-      // ======================================================
-      // GET PRODUCT
-      // ======================================================
       const { data: product, error: productError } = await supabaseAdmin
         .from(table)
         .select("id")
@@ -4735,37 +4764,19 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
         });
       }
 
-      // ======================================================
-      // DIRECT LISTING PURCHASE
-      // ======================================================
+      // =========================
+      // DIRECT LISTING BUY
+      // =========================
       if (sell_id) {
         console.log("Checking listing:", sell_id);
 
-        const { data: listing, error: listingError } = await supabaseAdmin
-          .from("user_sell_products")
-          .select(`
-            id,
-            quantity,
-            sell_price,
-            status,
-            digital_product_id,
-            physical_product_id
-          `)
-          .eq("id", sell_id)
-          .maybeSingle();
-
-        if (listingError) {
-          console.error("Listing fetch error:", listingError);
+        let listing;
+        try {
+          listing = await fetchListing(sell_id);
+        } catch (err) {
           return res.status(400).json({
             success: false,
-            message: "Failed to fetch listing",
-          });
-        }
-
-        if (!listing) {
-          return res.status(400).json({
-            success: false,
-            message: `Listing not found: ${sell_id}`,
+            message: err.message,
           });
         }
 
@@ -4817,9 +4828,9 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
         continue;
       }
 
-      // ======================================================
-      // PLATFORM PURCHASE
-      // ======================================================
+      // =========================
+      // PLATFORM BUY
+      // =========================
       const { data: checkoutData, error: rpcError } =
         await supabaseUser.rpc("pre_checkout_product", {
           p_buyer_id: user_id,
@@ -4847,11 +4858,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       });
     }
 
-    console.log("Validated Items:", validatedItems);
-
-    // ======================================================
-    // CHECK PAYOUT BALANCE
-    // ======================================================
     const { data: payouts, error: payoutError } = await supabaseAdmin
       .from("seller_payouts")
       .select("*")
@@ -4860,7 +4866,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       .order("created_at", { ascending: true });
 
     if (payoutError) {
-      console.error("Payout fetch error:", payoutError);
       return res.status(500).json({
         success: false,
         message: "Failed to fetch payouts",
@@ -4879,22 +4884,16 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       });
     }
 
-    // ======================================================
-    // FINAL REVALIDATION BEFORE PURCHASE
-    // ======================================================
+    // Revalidate listings
     for (const item of validatedItems) {
       if (!item.sell_id) continue;
 
-      const { data: listing } = await supabaseAdmin
-        .from("user_sell_products")
-        .select("quantity,status")
-        .eq("id", item.sell_id)
-        .maybeSingle();
+      const listing = await fetchListing(item.sell_id);
 
-      if (!listing || listing.status !== "listed") {
+      if (listing.status !== "listed") {
         return res.status(400).json({
           success: false,
-          message: `Listing became unavailable: ${item.sell_id}`,
+          message: `Listing unavailable: ${item.sell_id}`,
         });
       }
 
@@ -4906,9 +4905,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       }
     }
 
-    // ======================================================
-    // FINALIZE PURCHASE
-    // ======================================================
     const { error: finalizeError } = await supabaseUser.rpc(
       "finalize_purchase",
       {
@@ -4918,16 +4914,12 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
     );
 
     if (finalizeError) {
-      console.error("Finalize Error:", finalizeError);
       return res.status(400).json({
         success: false,
         message: finalizeError.message,
       });
     }
 
-    // ======================================================
-    // DEDUCT PAYOUT FIFO
-    // ======================================================
     let remaining = totalAmount;
 
     for (const payout of payouts) {
@@ -4945,7 +4937,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
           .eq("id", payout.id);
 
         if (error) throw error;
-
         remaining -= payoutAmount;
       } else {
         const { error: insertError } = await supabaseAdmin
@@ -4976,9 +4967,6 @@ app.post("/buy-with-payout", requireAuth, async (req, res) => {
       }
     }
 
-    // ======================================================
-    // LOGS
-    // ======================================================
     await supabaseAdmin.from("money_flow").insert({
       user_id,
       type: "buy",
