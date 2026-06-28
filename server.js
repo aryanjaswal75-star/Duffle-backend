@@ -1052,7 +1052,7 @@ app.post(
 
               await supabaseAdmin.rpc("finalize_purchase", {
                 p_buyer_id: locked.user_id,
-                p_items: locked.items,
+                p_checkout_id: locked.checkout_id,
               });
             }
 
