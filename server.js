@@ -1055,8 +1055,7 @@ app.post(
                 p_checkout_id: locked.checkout_id,
               });
             }
-            console.log("DATA:", data);
-            console.log("ERROR:", error);
+         
 
             // TRANSACTION
             await supabaseAdmin.from("transactions").insert({
