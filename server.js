@@ -4099,11 +4099,7 @@ app.get("/download-product/:purchaseId", requireAuth, async (req, res) => {
 });
 // POST /buy - initiate purchase
 // =======================
-// 🛒 BUY API (FINAL FIXED)
-// =======================
-// POST /buy - initiate purchase
-// =======================
-// 🛒 BUapp.post("/buy", requireAuth, async (req, res) => {
+app.post("/buy", requireAuth, async (req, res) => {
   const user_id = req.user.id;
   const supabaseUser = getUserClient(req.headers.authorization);
   const { items } = req.body || {};
