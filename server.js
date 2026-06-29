@@ -1044,83 +1044,136 @@ app.post(
               });
             }
 
-            // PURCHASE
-            else {
-              if (!locked.items?.length) {
-                throw new Error("No items");
-              }
+           // =====================================================
+    // PURCHASE
+    // =====================================================
+    else {
+      if (!locked.items?.length) {
+        throw new Error("No items");
+      }
 
-              await supabaseAdmin.rpc("finalize_purchase", {
-                p_buyer_id: locked.user_id,
-                p_checkout_id: locked.checkout_id,
-              });
-              console.log("RPC data:", data);
-              console.log("RPC error:", error);
-            }
-         
+      console.log("BEFORE FINALIZE PURCHASE");
 
-            // TRANSACTION
-            const { error: txError } = await supabaseAdmin
-              .from("transactions")
-              .insert({
-                user_id: locked.user_id,
-                type: "buy",
-                amount: locked.amount,
-                status: "completed",
-                provider_tx_id: paymentId,
-              });
-            
-            console.log("TX ERROR:", txError);
-            
-            if (txError) throw txError;
+      const {
+        data: purchaseData,
+        error: purchaseError,
+      } = await supabaseAdmin.rpc("finalize_purchase", {
+        p_buyer_id: locked.user_id,
+        p_checkout_id: locked.checkout_id,
+      });
 
-            // MONEY FLOW
-            await supabaseAdmin.from("money_flow").insert({
-              user_id: locked.user_id,
-              type: "buy",
-              amount: locked.amount,
-              meta: { order_id: orderId, payment_id: paymentId },
-            });
+      console.log("RPC DATA:", purchaseData);
+      console.log("RPC ERROR:", purchaseError);
 
-            // FINAL STATE
-            await supabaseAdmin
-              .from("razorpay_payments")
-              .update({ status: "paid" })
-              .eq("razorpay_order_id", orderId);
+      if (purchaseError) {
+        throw purchaseError;
+      }
 
-            console.log("✅ PAYMENT SUCCESS");
-          }
+      console.log("AFTER FINALIZE PURCHASE");
+    }
 
-          // =====================================================
-          // FAILED
-          // =====================================================
-          if (paymentStatus === "failed") {
-            await supabaseAdmin
-              .from("razorpay_payments")
-              .update({ status: "failed" })
-              .eq("razorpay_order_id", orderId);
+    // =====================================================
+    // TRANSACTION
+    // =====================================================
+    const { data: txData, error: txError } =
+      await supabaseAdmin
+        .from("transactions")
+        .upsert(
+          {
+            user_id: locked.user_id,
+            type: "buy",
+            amount: locked.amount,
+            status: "completed",
+            provider_tx_id: paymentId,
+          },
+          { onConflict: "provider_tx_id" }
+        )
+        .select();
 
-            await supabaseAdmin.from("transactions").upsert(
-              {
-                user_id: locked.user_id,
-                type: "buy",
-                amount: locked.amount,
-                status: "failed",
-                provider_tx_id: paymentId,
-              },
-              { onConflict: "provider_tx_id" }
-            );
+    console.log("TX DATA:", txData);
+    console.log("TX ERROR:", txError);
 
-            console.log("❌ PAYMENT FAILED");
-          }
-        } catch (err) {
-          console.error("🔥 PROCESS ERROR:", err);
+    if (txError) throw txError;
 
-          await supabaseAdmin
-            .from("razorpay_payments")
-            .update({ status: "error" })
-            .eq("razorpay_order_id", orderId);
-        }
+    // =====================================================
+    // MONEY FLOW
+    // =====================================================
+    const { data: flowData, error: flowError } =
+      await supabaseAdmin
+        .from("money_flow")
+        .insert({
+          user_id: locked.user_id,
+          type: "buy",
+          amount: locked.amount,
+          meta: {
+            order_id: orderId,
+            payment_id: paymentId,
+          },
+        })
+        .select();
+
+    console.log("FLOW DATA:", flowData);
+    console.log("FLOW ERROR:", flowError);
+
+    if (flowError) throw flowError;
+
+    // =====================================================
+    // FINAL STATE
+    // =====================================================
+    const { error: paidError } = await supabaseAdmin
+      .from("razorpay_payments")
+      .update({ status: "paid" })
+      .eq("razorpay_order_id", orderId);
+
+    console.log("PAID ERROR:", paidError);
+
+    if (paidError) throw paidError;
+
+    console.log("✅ PAYMENT SUCCESS");
+  }
+
+  // =====================================================
+  // FAILED
+  // =====================================================
+  if (paymentStatus === "failed") {
+    const { error: failPaymentError } =
+      await supabaseAdmin
+        .from("razorpay_payments")
+        .update({ status: "failed" })
+        .eq("razorpay_order_id", orderId);
+
+    if (failPaymentError) throw failPaymentError;
+
+    const { error: failTxError } =
+      await supabaseAdmin.from("transactions").upsert(
+        {
+          user_id: locked.user_id,
+          type: "buy",
+          amount: locked.amount,
+          status: "failed",
+          provider_tx_id: paymentId,
+        },
+        { onConflict: "provider_tx_id" }
+      );
+
+    if (failTxError) throw failTxError;
+
+    console.log("❌ PAYMENT FAILED");
+  }
+} catch (err) {
+  console.error("🔥 PROCESS ERROR:", err);
+
+  await supabaseAdmin
+    .from("razorpay_payments")
+    .update({
+      status: "error",
+      raw_event: {
+        ...event,
+        process_error: String(err?.message || err),
+      },
+    })
+    .eq("razorpay_order_id", orderId);
+}
 
         return res.json({ success: true });
       }
