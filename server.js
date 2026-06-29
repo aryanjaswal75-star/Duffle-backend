@@ -4209,18 +4209,6 @@ app.post("/buy", requireAuth, async (req, res) => {
             rpcError?.message || `Checkout failed for ${symbol}`,
         });
       }
-      
-
-      const row = Array.isArray(checkoutData)
-        ? checkoutData[0]
-        : checkoutData;
-      
-      if (!row?.checkout_id || !row?.total_amount) {
-        return res.status(400).json({
-          success: false,
-          message: `Invalid checkout response for ${symbol}`,
-        });
-      }
 
       const itemAmount = Number(checkoutData[0].total_amount);
       totalAmount += itemAmount;
