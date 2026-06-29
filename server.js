@@ -1052,70 +1052,70 @@ app.post(
         throw new Error("No items");
       }
 
-      console.log("BEFORE FINALIZE PURCHASE");
+      const { error: purchaseError } = await supabaseAdmin.rpc(
+        "finalize_purchase",
+        {
+          p_buyer_id: locked.user_id,
+          p_checkout_id: locked.checkout_id,
+        }
+      );
 
-      const {
-        data: purchaseData,
-        error: purchaseError,
-      } = await supabaseAdmin.rpc("finalize_purchase", {
-        p_buyer_id: locked.user_id,
-        p_checkout_id: locked.checkout_id,
-      });
-
-      console.log("RPC DATA:", purchaseData);
-      console.log("RPC ERROR:", purchaseError);
-
-      if (purchaseError) {
-        throw purchaseError;
-      }
-
-      console.log("AFTER FINALIZE PURCHASE");
+      if (purchaseError) throw purchaseError;
     }
 
     // =====================================================
     // TRANSACTION
     // =====================================================
-    const { data: txData, error: txError } =
-      await supabaseAdmin
-        .from("transactions")
-        .upsert(
-          {
-            user_id: locked.user_id,
-            type: "buy",
-            amount: locked.amount,
-            status: "completed",
-            provider_tx_id: paymentId,
-          },
-          { onConflict: "provider_tx_id" }
-        )
-        .select();
+    const { error: txError } = await supabaseAdmin
+      .from("transactions")
+      .upsert(
+        {
+          user_id: locked.user_id,
+          type: "buy",
+          amount: Number(locked.amount),
+          status: "completed",
+          provider_tx_id: String(paymentId),
+        },
+        {
+          onConflict: "provider_tx_id",
+        }
+      );
 
-    console.log("TX DATA:", txData);
-    console.log("TX ERROR:", txError);
-
-    if (txError) throw txError;
+    if (txError) {
+      throw new Error(`Transaction insert failed: ${txError.message}`);
+    }
 
     // =====================================================
-    // MONEY FLOW
+    // MONEY FLOW (avoid duplicates)
     // =====================================================
-    const { data: flowData, error: flowError } =
+    const { data: existingFlow, error: flowCheckError } =
       await supabaseAdmin
+        .from("money_flow")
+        .select("id")
+        .eq("meta->>payment_id", String(paymentId))
+        .maybeSingle();
+
+    if (flowCheckError) {
+      throw flowCheckError;
+    }
+
+    if (!existingFlow) {
+      const { error: flowError } = await supabaseAdmin
         .from("money_flow")
         .insert({
           user_id: locked.user_id,
           type: "buy",
-          amount: locked.amount,
+          amount: Number(locked.amount),
           meta: {
-            order_id: orderId,
-            payment_id: paymentId,
+            order_id: String(orderId),
+            payment_id: String(paymentId),
           },
-        })
-        .select();
+        });
 
-    console.log("FLOW DATA:", flowData);
-    console.log("FLOW ERROR:", flowError);
-
-    if (flowError) throw flowError;
+      if (flowError) {
+        throw new Error(`Money flow insert failed: ${flowError.message}`);
+      }
+    }
 
     // =====================================================
     // FINAL STATE
@@ -1125,40 +1125,34 @@ app.post(
       .update({ status: "paid" })
       .eq("razorpay_order_id", orderId);
 
-    console.log("PAID ERROR:", paidError);
-
     if (paidError) throw paidError;
-
-    console.log("✅ PAYMENT SUCCESS");
   }
 
   // =====================================================
   // FAILED
   // =====================================================
   if (paymentStatus === "failed") {
-    const { error: failPaymentError } =
-      await supabaseAdmin
-        .from("razorpay_payments")
-        .update({ status: "failed" })
-        .eq("razorpay_order_id", orderId);
+    const { error: failPaymentError } = await supabaseAdmin
+      .from("razorpay_payments")
+      .update({ status: "failed" })
+      .eq("razorpay_order_id", orderId);
 
     if (failPaymentError) throw failPaymentError;
 
-    const { error: failTxError } =
-      await supabaseAdmin.from("transactions").upsert(
+    const { error: failTxError } = await supabaseAdmin
+      .from("transactions")
+      .upsert(
         {
           user_id: locked.user_id,
           type: "buy",
-          amount: locked.amount,
+          amount: Number(locked.amount),
           status: "failed",
-          provider_tx_id: paymentId,
+          provider_tx_id: String(paymentId),
         },
         { onConflict: "provider_tx_id" }
       );
 
     if (failTxError) throw failTxError;
-
-    console.log("❌ PAYMENT FAILED");
   }
 } catch (err) {
   console.error("🔥 PROCESS ERROR:", err);
@@ -1175,9 +1169,7 @@ app.post(
     .eq("razorpay_order_id", orderId);
 }
 
-        return res.json({ success: true });
-      }
-
+return res.json({ success: true });
       // =====================================================
       // PAYOUT EVENTS
       // =====================================================
