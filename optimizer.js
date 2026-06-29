@@ -239,4 +239,4 @@ export function startWorkers() {
     async () => {},
     { connection: redis }
   );
-}
+}*/
