@@ -4246,7 +4246,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       receipt: `ord_${Date.now()}`.slice(0, 40),
       notes: {
         user_id,
-        checkout_id, 
         items: JSON.stringify(validatedItems), // ✅ CLEAN DATA
         type: "purchase",
       },
