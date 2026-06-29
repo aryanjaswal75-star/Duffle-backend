@@ -4114,6 +4114,7 @@ app.post("/buy", requireAuth, async (req, res) => {
   try {
     let totalAmount = 0;
     const validatedItems = [];
+    const checkoutIds = [];
 
     // =====================================================
     // 🔍 VALIDATE & CALCULATE ITEMS
@@ -4191,7 +4192,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       }
 
       // ----------------------------
-      // 4️⃣ SERVER-SIDE PRICE CHECK (ANTI-FRAUD)
+      // 4️⃣ SERVER-SIDE PRICE CHECK (RPC)
       // ----------------------------
       const { data: checkoutData, error: rpcError } =
         await supabaseUser.rpc("pre_checkout_product", {
@@ -4205,13 +4206,17 @@ app.post("/buy", requireAuth, async (req, res) => {
       if (rpcError || !checkoutData || checkoutData.length === 0) {
         return res.status(400).json({
           success: false,
-          message:
-            rpcError?.message || `Checkout failed for ${symbol}`,
+          message: rpcError?.message || `Checkout failed for ${symbol}`,
         });
       }
 
-      const itemAmount = Number(checkoutData[0].total_amount);
+      const itemCheckout = checkoutData[0];
+
+      const itemAmount = Number(itemCheckout.total_amount);
       totalAmount += itemAmount;
+
+      // store checkout id safely
+      checkoutIds.push(itemCheckout.checkout_id);
 
       // ----------------------------
       // 5️⃣ STORE VALIDATED ITEM
@@ -4226,7 +4231,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     // =====================================================
-    // 💰 FINAL AMOUNT VALIDATION
+    // 💰 FINAL VALIDATION
     // =====================================================
     const amountInPaise = Math.round(totalAmount * 100);
 
@@ -4237,22 +4242,33 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
+    // use first checkout session (safe minimal fix)
+    const checkoutId = checkoutIds[0];
+
+    if (!checkoutId) {
+      return res.status(500).json({
+        success: false,
+        message: "Checkout session missing",
+      });
+    }
+
     // =====================================================
     // 💳 CREATE RAZORPAY ORDER
     // =====================================================
     const order = await razorpay.orders.create({
       amount: amountInPaise,
       currency: "INR",
-      receipt: `ord_${Date.now()}`.slice(0, 40),
+      receipt: `ord_${user_id.slice(0, 8)}_${Date.now()}`,
       notes: {
         user_id,
-        items: JSON.stringify(validatedItems), // ✅ CLEAN DATA
+        checkout_id: checkoutId,
+        items: JSON.stringify(validatedItems),
         type: "purchase",
       },
     });
 
     // =====================================================
-    // 🧾 INSERT SINGLE PAYMENT RECORD (CRITICAL FIX)
+    // 🧾 SAVE PAYMENT RECORD
     // =====================================================
     const { error: insertError } = await supabaseAdmin
       .from("razorpay_payments")
@@ -4262,7 +4278,7 @@ app.post("/buy", requireAuth, async (req, res) => {
         amount: totalAmount,
         currency: "INR",
         status: "created",
-        items: validatedItems, // ✅ ARRAY STORED
+        items: validatedItems,
         raw_event: {},
       });
 
@@ -4275,7 +4291,7 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     // =====================================================
-    // 📊 OPTIONAL: TOP PRODUCTS
+    // 📊 TOP PRODUCTS (optional)
     // =====================================================
     const { data: topProducts } = await supabaseAdmin
       .from("product_total_buys")
@@ -4291,8 +4307,8 @@ app.post("/buy", requireAuth, async (req, res) => {
       message: "Order created. Complete payment.",
       order: {
         id: order.id,
-        amount: order.amount, // paise
-        display_amount: order.amount / 100, // ₹
+        amount: order.amount,
+        display_amount: order.amount / 100,
         currency: order.currency,
       },
       key_id: process.env.RAZORPAY_KEY_ID,
