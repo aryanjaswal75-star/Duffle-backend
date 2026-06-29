@@ -1054,6 +1054,8 @@ app.post(
                 p_buyer_id: locked.user_id,
                 p_checkout_id: locked.checkout_id,
               });
+              console.log("RPC data:", data);
+              console.log("RPC error:", error);
             }
          
 
