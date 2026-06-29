@@ -990,16 +990,15 @@ app.post(
         // =====================================================
         // ATOMIC LOCK (IMPORTANT FIX)
         // =====================================================
-        const { data: locked, error } = await supabaseAdmin
+         const { data: locked, error } = await supabaseAdmin
           .from("razorpay_payments")
           .update({
             status: "processing",
           })
           .eq("razorpay_order_id", orderId)
-          .in("status", "created", "failed","error")
+          .in("status", ["created", "failed", "error"])
           .select()
           .maybeSingle();
-
         if (error || !locked) {
           return res.json({ success: true });
         }
