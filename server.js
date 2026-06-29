@@ -1060,13 +1060,19 @@ app.post(
          
 
             // TRANSACTION
-            await supabaseAdmin.from("transactions").insert({
-              user_id: locked.user_id,
-              type: "buy",
-              amount: locked.amount,
-              status: "completed",
-              provider_tx_id: paymentId,
-            });
+            const { error: txError } = await supabaseAdmin
+              .from("transactions")
+              .insert({
+                user_id: locked.user_id,
+                type: "buy",
+                amount: locked.amount,
+                status: "completed",
+                provider_tx_id: paymentId,
+              });
+            
+            console.log("TX ERROR:", txError);
+            
+            if (txError) throw txError;
 
             // MONEY FLOW
             await supabaseAdmin.from("money_flow").insert({
