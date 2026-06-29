@@ -996,7 +996,7 @@ app.post(
             status: "processing",
           })
           .eq("razorpay_order_id", orderId)
-          .eq("status", "created")
+          .eq("status", "created", "failed")
           .select()
           .maybeSingle();
 
