@@ -23,14 +23,13 @@ if (process.env.REDIS_URL) {
       enableOfflineQueue: false,
     });
 
-    redis.on("connect", () => console.log("⚡ Redis connected"));
-    redis.on("error", () => console.log("⚠ Redis error"));
-  } catch (e) {
-    console.log("⚠ Redis failed:", e.message);
+    redis.on("connect", () => {});
+    redis.on("error", () => {});
+  } catch {
     redis = null;
   }
 } else {
-  console.log("⚠ Redis not configured (fallback mode active)");
+  redis = null;
 }
 
 // ==========================================
@@ -65,23 +64,25 @@ function setL1(k, v, ttl = CACHE_TTL) {
 function getL1(k) {
   const d = L1.get(k);
   if (!d) return null;
+
   if (Date.now() > d.e) {
     L1.delete(k);
     return null;
   }
+
   return d.v;
 }
 
 // ==========================================
-// CACHE KEY (IMPROVED)
+// CACHE KEY
 // ==========================================
 const key = (req) =>
   crypto
     .createHash("md5")
     .update(
       req.method +
-      req.originalUrl +
-      JSON.stringify(req.query || {})
+        req.originalUrl +
+        JSON.stringify(req.query || {})
     )
     .digest("hex");
 
@@ -92,6 +93,7 @@ const rate = new Map();
 
 setInterval(() => {
   const now = Date.now();
+
   for (const [ip, r] of rate) {
     if (now - r.t > 5 * 60 * 1000) {
       rate.delete(ip);
@@ -108,18 +110,10 @@ let workersStarted = false;
 // PATCH MIDDLEWARE
 // ==========================================
 export function patch(app) {
-  // SECURITY
   app.use(helmet());
-
-  // SPEED
   app.use(compression());
-
-  // TRUST PROXY
   app.set("trust proxy", 1);
 
-  // ======================================
-  // TIMEOUT
-  // ======================================
   app.use((req, res, next) => {
     res.setTimeout(REQUEST_TIMEOUT, () => {
       res.status(408).send("Request timeout");
@@ -127,9 +121,6 @@ export function patch(app) {
     next();
   });
 
-  // ======================================
-  // RATE LIMIT
-  // ======================================
   app.use((req, res, next) => {
     const ip = req.ip;
     const now = Date.now();
@@ -151,9 +142,6 @@ export function patch(app) {
     next();
   });
 
-  // ======================================
-  // REQUEST DEDUP (SAFE)
-  // ======================================
   const inflight = new Map();
 
   app.use((req, res, next) => {
@@ -164,30 +152,27 @@ export function patch(app) {
     }
 
     inflight.set(k, true);
-
     res.on("finish", () => inflight.delete(k));
 
     next();
   });
 
-  // ======================================
-  // CACHE SYSTEM
-  // ======================================
   app.use(async (req, res, next) => {
     if (req.method !== "GET") return next();
 
     const k = key(req);
 
-    // 1. L1 CACHE
     const mem = getL1(k);
     if (mem) return res.json(mem);
 
-    // 2. REDIS CACHE
     if (redis && req.originalUrl.includes("/api/")) {
-      const cached = await safeRedis(() => redis.get(`cache:${k}`));
+      const cached = await safeRedis(() =>
+        redis.get(`cache:${k}`)
+      );
 
       if (cached) {
         let parsed = null;
+
         try {
           parsed = JSON.parse(cached);
         } catch {
@@ -201,7 +186,6 @@ export function patch(app) {
       }
     }
 
-    // 3. RESPONSE INTERCEPT
     const oldJson = res.json.bind(res);
 
     res.json = (body) => {
@@ -209,7 +193,12 @@ export function patch(app) {
 
       if (redis && req.originalUrl.includes("/api/")) {
         safeRedis(() =>
-          redis.set(`cache:${k}`, JSON.stringify(body), "EX", CACHE_TTL)
+          redis.set(
+            `cache:${k}`,
+            JSON.stringify(body),
+            "EX",
+            CACHE_TTL
+          )
         );
       }
 
@@ -234,28 +223,20 @@ export function startWorkers() {
         if (typeof global.autoVerifyKyc === "function") {
           await global.autoVerifyKyc(...job.data.args);
         }
-      } catch (e) {
-        console.log("KYC error:", e.message);
-      }
+      } catch {}
     },
     { connection: redis }
   );
 
   new Worker(
     "payment",
-    async (job) => {
-      console.log("💳 Payment:", job.data?.event?.type);
-    },
+    async () => {},
     { connection: redis }
   );
 
   new Worker(
     "media",
-    async () => {
-      console.log("🎬 Media job");
-    },
+    async () => {},
     { connection: redis }
   );
-
-  console.log("🚀 Workers started (stable mode)");
 }
