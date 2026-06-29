@@ -996,7 +996,7 @@ app.post(
             status: "processing",
           })
           .eq("razorpay_order_id", orderId)
-          .eq("status", "created", "failed")
+          .eq("status", "created", "failed","error")
           .select()
           .maybeSingle();
 
@@ -1043,7 +1043,7 @@ app.post(
                 p_days: days,
               });
            
-              if (premiumError) throw premiumError;
+              
             
 
            // =====================================================
