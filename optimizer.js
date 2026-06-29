@@ -240,12 +240,3 @@ export function startWorkers() {
     { connection: redis }
   );
 }
-const worker = new Worker("payment", async()=>{}, {
-  connection: redis
-});
-
-worker.on("error", (err) => {
-  if (err.message?.includes("max requests limit exceeded")) {
-    worker.close();
-  }
-});
