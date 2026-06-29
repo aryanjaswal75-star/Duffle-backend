@@ -1,4 +1,4 @@
-/*
+
 import helmet from "helmet";
 import compression from "compression";
 import IORedis from "ioredis";
@@ -239,4 +239,4 @@ export function startWorkers() {
     async () => {},
     { connection: redis }
   );
-}*/
+}
