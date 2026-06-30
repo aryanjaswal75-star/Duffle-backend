@@ -4207,6 +4207,9 @@ app.post("/buy", requireAuth, async (req, res) => {
     // =====================================================
     // CHECK EXISTING PAYMENT
     // =====================================================
+    // ==========================================
+// CHECK EXISTING PENDING PAYMENT
+// ==========================================
     const { data: existingPending } = await supabaseAdmin
       .from("razorpay_payments")
       .select("id")
@@ -4214,32 +4217,35 @@ app.post("/buy", requireAuth, async (req, res) => {
       .in("status", ["created", "processing"])
       .limit(1)
       .maybeSingle();
-
-    if (existingPending) {
-      // ==========================================
-    // AUTO CANCEL OLD PENDING PAYMENT
-    // ==========================================
-    await supabaseAdmin
-      .from("razorpay_payments")
-      .update({ status: "cancelled" })
-      .eq("user_id", user_id)
-      .in("status", ["created", "processing"]);
     
-// 2. Delete old checkout sessions
-    await supabaseAdmin
-      .from("checkout_sessions")
-      .delete()
-      .eq("buyer_id", user_id)
-      .eq("status", "pending");
-        // =====================================================
-    // RPC CALL (FIXED)
-    // =====================================================
+    // ==========================================
+    // AUTO RESET OLD PAYMENT + CHECKOUT
+    // ==========================================
+    if (existingPending) {
+      await Promise.all([
+        supabaseAdmin
+          .from("razorpay_payments")
+          .update({ status: "cancelled" })
+          .eq("user_id", user_id)
+          .in("status", ["created", "processing"]),
+    
+        supabaseAdmin
+          .from("checkout_sessions")
+          .delete()
+          .eq("buyer_id", user_id)
+          .eq("status", "pending"),
+      ]);
+    }
+    
+    // ==========================================
+    // CREATE NEW CHECKOUT (ALWAYS RUNS)
+    // ==========================================
     const { data: checkoutData, error: rpcError } =
       await supabaseUser.rpc("pre_checkout_product", {
         p_buyer_id: user_id,
         p_items: cleanedItems,
       });
-
+    
     if (rpcError || !checkoutData?.length) {
       return res.status(400).json({
         success: false,
