@@ -4120,9 +4120,6 @@ app.post("/buy", requireAuth, async (req, res) => {
   const supabaseUser = getUserClient(req.headers.authorization);
   const { items } = req.body || {};
 
-  // =====================================================
-  // CART VALIDATION
-  // =====================================================
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({
       success: false,
@@ -4133,18 +4130,19 @@ app.post("/buy", requireAuth, async (req, res) => {
   try {
     let finalAddress = null;
 
-    // =====================================================
-    // BASIC VALIDATION
-    // =====================================================
+    // ==========================================
+    // VALIDATE CART ITEMS
+    // ==========================================
     for (const item of items) {
       const {
-        symbol,
+        product_id,
         product_type,
         quantity,
+        sell_id = null,
         buyer_address = null,
       } = item;
 
-      if (!symbol || !product_type || !quantity || quantity <= 0) {
+      if (!product_id || !product_type || !quantity || quantity <= 0) {
         return res.status(400).json({
           success: false,
           message: "Invalid product data",
@@ -4163,11 +4161,11 @@ app.post("/buy", requireAuth, async (req, res) => {
       }
     }
 
-    // =====================================================
-    // ADDRESS CHECK FOR PHYSICAL PRODUCTS
-    // =====================================================
+    // ==========================================
+    // CHECK PHYSICAL ADDRESS
+    // ==========================================
     const hasPhysical = items.some(
-      (x) => x.product_type === "physical"
+      (item) => item.product_type === "physical"
     );
 
     if (hasPhysical && !finalAddress) {
@@ -4189,15 +4187,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       }
     }
 
-    // =====================================================
-    // SINGLE RPC FOR ENTIRE CART
-    // SQL handles:
-    // - product lookup
-    // - stock validation
-    // - resell FIFO
-    // - locking
-    // - checkout session creation
-    // =====================================================
+    // ==========================================
+    // SINGLE RPC CALL (WHOLE CART)
+    // ==========================================
     const { data: checkoutData, error: rpcError } =
       await supabaseUser.rpc("pre_checkout_product", {
         p_buyer_id: user_id,
@@ -4205,7 +4197,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
 
     if (rpcError || !checkoutData?.length) {
-      console.error("RPC ERROR:", rpcError);
+      console.error("CHECKOUT RPC ERROR:", rpcError);
 
       return res.status(400).json({
         success: false,
@@ -4226,9 +4218,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // =====================================================
-    // MINIMUM CHECK
-    // =====================================================
+    // ==========================================
+    // MINIMUM AMOUNT
+    // ==========================================
     const amountInPaise = Math.round(totalAmount * 100);
 
     if (amountInPaise < 100) {
@@ -4238,9 +4230,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // =====================================================
+    // ==========================================
     // CREATE RAZORPAY ORDER
-    // =====================================================
+    // ==========================================
     const order = await razorpay.orders.create({
       amount: amountInPaise,
       currency: "INR",
@@ -4253,9 +4245,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       },
     });
 
-    // =====================================================
-    // SAVE PAYMENT RECORD
-    // =====================================================
+    // ==========================================
+    // SAVE PAYMENT
+    // ==========================================
     const { error: insertError } = await supabaseAdmin
       .from("razorpay_payments")
       .insert({
@@ -4279,9 +4271,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // =====================================================
-    // RESPONSE
-    // =====================================================
     return res.json({
       success: true,
       message: "Cart order created. Complete payment.",
