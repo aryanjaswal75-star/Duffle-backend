@@ -4135,14 +4135,14 @@ app.post("/buy", requireAuth, async (req, res) => {
     // ==========================================
     for (const item of items) {
       const {
-        product_id,
+        symbol,
         product_type,
         quantity,
         sell_id = null,
         buyer_address = null,
       } = item;
 
-      if (!product_id || !product_type || !quantity || quantity <= 0) {
+      if (!symbol || !product_type || !quantity || quantity <= 0) {
         return res.status(400).json({
           success: false,
           message: "Invalid product data",
@@ -4153,6 +4153,13 @@ app.post("/buy", requireAuth, async (req, res) => {
         return res.status(400).json({
           success: false,
           message: "Invalid product type",
+        });
+      }
+
+      if (sell_id && typeof sell_id !== "string") {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid sell_id",
         });
       }
 
@@ -4169,13 +4176,15 @@ app.post("/buy", requireAuth, async (req, res) => {
     );
 
     if (hasPhysical && !finalAddress) {
-      const { data: lastOrder } = await supabaseAdmin
+      const { data: lastOrder, error: addrError } = await supabaseAdmin
         .from("physical_orders")
         .select("buyer_delivery_address")
         .eq("buyer_id", user_id)
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
+
+      if (addrError) throw addrError;
 
       if (lastOrder?.buyer_delivery_address) {
         finalAddress = lastOrder.buyer_delivery_address;
@@ -4185,6 +4194,24 @@ app.post("/buy", requireAuth, async (req, res) => {
           message: "Delivery address required",
         });
       }
+    }
+
+    // ==========================================
+    // CHECK EXISTING PENDING PAYMENT
+    // ==========================================
+    const { data: existingPending } = await supabaseAdmin
+      .from("razorpay_payments")
+      .select("id, checkout_id")
+      .eq("user_id", user_id)
+      .in("status", ["created", "processing"])
+      .limit(1)
+      .maybeSingle();
+
+    if (existingPending) {
+      return res.status(409).json({
+        success: false,
+        message: "Pending payment already exists",
+      });
     }
 
     // ==========================================
@@ -4206,7 +4233,6 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     const checkout = checkoutData[0];
-
     const checkoutId = checkout.checkout_id;
     const totalAmount = Number(checkout.total_amount);
     const mergedItems = checkout.items;
@@ -4240,7 +4266,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       notes: {
         user_id,
         checkout_id: checkoutId,
-        items: JSON.stringify(mergedItems),
         type: "cart_purchase",
       },
     });
@@ -4285,7 +4310,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       },
       key_id: process.env.RAZORPAY_KEY_ID,
     });
-
   } catch (err) {
     console.error("BUY ERROR:", err);
 
