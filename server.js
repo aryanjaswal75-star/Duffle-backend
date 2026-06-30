@@ -4123,16 +4123,19 @@ app.post("/buy", requireAuth, async (req, res) => {
   // =====================================================
   // SINGLE ITEM ONLY
   // =====================================================
-  if (!Array.isArray(items) || items.length !== 1) {
+  if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({
       success: false,
-      message: "Only single-item checkout supported",
+      message: "Cart is empty",
     });
   }
-
+  
   try {
-    const item = items[0];
-
+    let totalAmount = 0;
+    let checkoutIds = [];
+    let mergedItems = [];
+    let finalAddress = null;
+  for (const item of items) {  
     const {
       symbol,
       product_type,
