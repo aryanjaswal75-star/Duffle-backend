@@ -4130,19 +4130,21 @@ app.post("/buy", requireAuth, async (req, res) => {
   try {
     let finalAddress = null;
 
-    // ==========================================
-    // VALIDATE CART ITEMS
-    // ==========================================
+    // =====================================================
+    // VALIDATE ITEMS
+    // =====================================================
+    const cleanedItems = [];
+
     for (const item of items) {
       const {
-        symbol,
+        product_id,
         product_type,
         quantity,
         sell_id = null,
         buyer_address = null,
       } = item;
 
-      if (!symbol || !product_type || !quantity || quantity <= 0) {
+      if (!product_id || !product_type || !quantity || quantity <= 0) {
         return res.status(400).json({
           success: false,
           message: "Invalid product data",
@@ -4166,25 +4168,31 @@ app.post("/buy", requireAuth, async (req, res) => {
       if (product_type === "physical" && buyer_address) {
         finalAddress = buyer_address;
       }
+
+      cleanedItems.push({
+        product_id,
+        product_type,
+        quantity: Number(quantity),
+        sell_id,
+        buyer_address,
+      });
     }
 
-    // ==========================================
-    // CHECK PHYSICAL ADDRESS
-    // ==========================================
-    const hasPhysical = items.some(
-      (item) => item.product_type === "physical"
+    // =====================================================
+    // CHECK DELIVERY ADDRESS (PHYSICAL GOODS)
+    // =====================================================
+    const hasPhysical = cleanedItems.some(
+      (i) => i.product_type === "physical"
     );
 
     if (hasPhysical && !finalAddress) {
-      const { data: lastOrder, error: addrError } = await supabaseAdmin
+      const { data: lastOrder } = await supabaseAdmin
         .from("physical_orders")
         .select("buyer_delivery_address")
         .eq("buyer_id", user_id)
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
-
-      if (addrError) throw addrError;
 
       if (lastOrder?.buyer_delivery_address) {
         finalAddress = lastOrder.buyer_delivery_address;
@@ -4196,12 +4204,12 @@ app.post("/buy", requireAuth, async (req, res) => {
       }
     }
 
-    // ==========================================
-    // CHECK EXISTING PENDING PAYMENT
-    // ==========================================
+    // =====================================================
+    // CHECK EXISTING PAYMENT
+    // =====================================================
     const { data: existingPending } = await supabaseAdmin
       .from("razorpay_payments")
-      .select("id, checkout_id")
+      .select("id")
       .eq("user_id", user_id)
       .in("status", ["created", "processing"])
       .limit(1)
@@ -4214,18 +4222,16 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // ==========================================
-    // SINGLE RPC CALL (WHOLE CART)
-    // ==========================================
+    // =====================================================
+    // RPC CALL (FIXED)
+    // =====================================================
     const { data: checkoutData, error: rpcError } =
       await supabaseUser.rpc("pre_checkout_product", {
         p_buyer_id: user_id,
-        p_items: items,
+        p_items: cleanedItems,
       });
 
     if (rpcError || !checkoutData?.length) {
-      console.error("CHECKOUT RPC ERROR:", rpcError);
-
       return res.status(400).json({
         success: false,
         message: rpcError?.message || "Checkout failed",
@@ -4233,9 +4239,10 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     const checkout = checkoutData[0];
+
     const checkoutId = checkout.checkout_id;
-    const totalAmount = Number(checkout.total_amount);
-    const mergedItems = checkout.items;
+    const totalAmount = Number(checkout.total_amount || 0);
+    const mergedItems = checkout.items || [];
 
     if (!checkoutId) {
       return res.status(500).json({
@@ -4244,9 +4251,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // ==========================================
-    // MINIMUM AMOUNT
-    // ==========================================
+    // =====================================================
+    // MINIMUM CHECK
+    // =====================================================
     const amountInPaise = Math.round(totalAmount * 100);
 
     if (amountInPaise < 100) {
@@ -4256,9 +4263,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // ==========================================
+    // =====================================================
     // CREATE RAZORPAY ORDER
-    // ==========================================
+    // =====================================================
     const order = await razorpay.orders.create({
       amount: amountInPaise,
       currency: "INR",
@@ -4270,9 +4277,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       },
     });
 
-    // ==========================================
+    // =====================================================
     // SAVE PAYMENT
-    // ==========================================
+    // =====================================================
     const { error: insertError } = await supabaseAdmin
       .from("razorpay_payments")
       .insert({
@@ -4288,8 +4295,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
 
     if (insertError) {
-      console.error("BUY INSERT ERROR:", insertError);
-
       return res.status(500).json({
         success: false,
         message: "Failed to save payment",
@@ -4311,11 +4316,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       key_id: process.env.RAZORPAY_KEY_ID,
     });
   } catch (err) {
-    console.error("BUY ERROR:", err);
-
     return res.status(500).json({
       success: false,
-      message: err.message || "Something went wrong",
+      message: err?.message || "Something went wrong",
     });
   }
 });
