@@ -4216,13 +4216,22 @@ app.post("/buy", requireAuth, async (req, res) => {
       .maybeSingle();
 
     if (existingPending) {
-      return res.status(409).json({
-        success: false,
-        message: "Pending payment already exists",
-      });
-    }
-
-    // =====================================================
+      // ==========================================
+    // AUTO CANCEL OLD PENDING PAYMENT
+    // ==========================================
+    await supabaseAdmin
+      .from("razorpay_payments")
+      .update({ status: "cancelled" })
+      .eq("user_id", user_id)
+      .in("status", ["created", "processing"]);
+    
+// 2. Delete old checkout sessions
+    await supabaseAdmin
+      .from("checkout_sessions")
+      .delete()
+      .eq("buyer_id", user_id)
+      .eq("status", "pending");
+        // =====================================================
     // RPC CALL (FIXED)
     // =====================================================
     const { data: checkoutData, error: rpcError } =
