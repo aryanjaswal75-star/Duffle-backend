@@ -4219,34 +4219,6 @@ app.post("/buy", requireAuth, async (req, res) => {
         });
       }
     }
-
-    // ==========================================
-    // AUTO CANCEL OLD PENDING PAYMENT
-    // ==========================================
-    const { data: existingPending } = await supabaseAdmin
-      .from("razorpay_payments")
-      .select("id")
-      .eq("user_id", user_id)
-      .in("status", ["created", "processing"])
-      .limit(1)
-      .maybeSingle();
-
-    if (existingPending) {
-      await Promise.all([
-        supabaseAdmin
-          .from("razorpay_payments")
-          .update({ status: "cancelled" })
-          .eq("user_id", user_id)
-          .in("status", ["created", "processing"]),
-
-        supabaseAdmin
-          .from("checkout_sessions")
-          .delete()
-          .eq("buyer_id", user_id)
-          .eq("status", "pending"),
-      ]);
-    }
-
     // ==========================================
     // RPC
     // ==========================================
@@ -4344,24 +4316,27 @@ app.post("/buy", requireAuth, async (req, res) => {
     });
   }
 });
-// ⏱ Runs every day at 3 AM
-cron.schedule("0 3 * * *", async () => {
-  try {
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+// runs every 1 minute
+cron.schedule("* * * * *", async () => {
+  const cutoff = new Date(Date.now() - 60 * 1000).toISOString();
 
-    const { error } = await supabase
-      .from("razorpay_payments")
-      .delete()
-      .in("status", ["created", "failed"])
-      .lt("created_at", sevenDaysAgo.toISOString());
+  // ==========================================
+  // DELETE NON-PAID PAYMENTS AFTER 1 MIN
+  // ==========================================
+  await supabaseAdmin
+    .from("razorpay_payments")
+    .delete()
+    .neq("status", "paid")
+    .lt("created_at", cutoff);
 
-    if (error) {
-      // optional: log internally
-    }
-  } catch (err) {
-    // silent fail (production safe)
-  }
+  // ==========================================
+  // DELETE NON-PAID CHECKOUTS AFTER 1 MIN
+  // ==========================================
+  await supabaseAdmin
+    .from("checkout_sessions")
+    .delete()
+    .neq("status", "paid")
+    .lt("created_at", cutoff);
 });
 // POST /resell/list
 // POST /resell/list
