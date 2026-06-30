@@ -4317,21 +4317,17 @@ app.post("/buy", requireAuth, async (req, res) => {
   }
 });
 // runs every 1 minute
-cron.schedule("* * * * *", async () => {
-  const cutoff = new Date(Date.now() - 60 * 1000).toISOString();
+cron.schedule("0 * * * *", async () => {
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  // ==========================================
-  // DELETE NON-PAID PAYMENTS AFTER 1 MIN
-  // ==========================================
+  // DELETE OLD NON-PAID PAYMENTS
   await supabaseAdmin
     .from("razorpay_payments")
     .delete()
     .neq("status", "paid")
     .lt("created_at", cutoff);
 
-  // ==========================================
-  // DELETE NON-PAID CHECKOUTS AFTER 1 MIN
-  // ==========================================
+  // DELETE OLD CHECKOUTS
   await supabaseAdmin
     .from("checkout_sessions")
     .delete()
