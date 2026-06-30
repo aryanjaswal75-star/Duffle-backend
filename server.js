@@ -4129,22 +4129,22 @@ app.post("/buy", requireAuth, async (req, res) => {
 
   try {
     let finalAddress = null;
-
-    // =====================================================
-    // VALIDATE ITEMS
-    // =====================================================
     const cleanedItems = [];
 
+    // ==========================================
+    // VALIDATE + NORMALIZE ITEMS
+    // ==========================================
     for (const item of items) {
-      const {
-        product_id,
+      let {
+        product_id = null,
+        symbol = null,
         product_type,
         quantity,
         sell_id = null,
         buyer_address = null,
       } = item;
 
-      if (!product_id || !product_type || !quantity || quantity <= 0) {
+      if ((!product_id && !symbol) || !product_type || !quantity || quantity <= 0) {
         return res.status(400).json({
           success: false,
           message: "Invalid product data",
@@ -4158,11 +4158,28 @@ app.post("/buy", requireAuth, async (req, res) => {
         });
       }
 
-      if (sell_id && typeof sell_id !== "string") {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid sell_id",
-        });
+      // Support old frontend (symbol)
+      if (!product_id && symbol) {
+        const table =
+          product_type === "digital"
+            ? "products"
+            : "physical_products";
+
+        const { data: product } = await supabaseAdmin
+          .from(table)
+          .select("id")
+          .eq("symbol", symbol)
+          .eq("is_active", true)
+          .maybeSingle();
+
+        if (!product) {
+          return res.status(404).json({
+            success: false,
+            message: `Product not found: ${symbol}`,
+          });
+        }
+
+        product_id = product.id;
       }
 
       if (product_type === "physical" && buyer_address) {
@@ -4174,13 +4191,12 @@ app.post("/buy", requireAuth, async (req, res) => {
         product_type,
         quantity: Number(quantity),
         sell_id,
-        buyer_address,
       });
     }
 
-    // =====================================================
-    // CHECK DELIVERY ADDRESS (PHYSICAL GOODS)
-    // =====================================================
+    // ==========================================
+    // PHYSICAL ADDRESS CHECK
+    // ==========================================
     const hasPhysical = cleanedItems.some(
       (i) => i.product_type === "physical"
     );
@@ -4204,12 +4220,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       }
     }
 
-    // =====================================================
-    // CHECK EXISTING PAYMENT
-    // =====================================================
     // ==========================================
-// CHECK EXISTING PENDING PAYMENT
-// ==========================================
+    // AUTO CANCEL OLD PENDING PAYMENT
+    // ==========================================
     const { data: existingPending } = await supabaseAdmin
       .from("razorpay_payments")
       .select("id")
@@ -4217,10 +4230,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       .in("status", ["created", "processing"])
       .limit(1)
       .maybeSingle();
-    
-    // ==========================================
-    // AUTO RESET OLD PAYMENT + CHECKOUT
-    // ==========================================
+
     if (existingPending) {
       await Promise.all([
         supabaseAdmin
@@ -4228,7 +4238,7 @@ app.post("/buy", requireAuth, async (req, res) => {
           .update({ status: "cancelled" })
           .eq("user_id", user_id)
           .in("status", ["created", "processing"]),
-    
+
         supabaseAdmin
           .from("checkout_sessions")
           .delete()
@@ -4236,16 +4246,16 @@ app.post("/buy", requireAuth, async (req, res) => {
           .eq("status", "pending"),
       ]);
     }
-    
+
     // ==========================================
-    // CREATE NEW CHECKOUT (ALWAYS RUNS)
+    // RPC
     // ==========================================
     const { data: checkoutData, error: rpcError } =
       await supabaseUser.rpc("pre_checkout_product", {
         p_buyer_id: user_id,
         p_items: cleanedItems,
       });
-    
+
     if (rpcError || !checkoutData?.length) {
       return res.status(400).json({
         success: false,
@@ -4254,7 +4264,6 @@ app.post("/buy", requireAuth, async (req, res) => {
     }
 
     const checkout = checkoutData[0];
-
     const checkoutId = checkout.checkout_id;
     const totalAmount = Number(checkout.total_amount || 0);
     const mergedItems = checkout.items || [];
@@ -4266,9 +4275,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // =====================================================
-    // MINIMUM CHECK
-    // =====================================================
     const amountInPaise = Math.round(totalAmount * 100);
 
     if (amountInPaise < 100) {
@@ -4278,9 +4284,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       });
     }
 
-    // =====================================================
-    // CREATE RAZORPAY ORDER
-    // =====================================================
+    // ==========================================
+    // RAZORPAY
+    // ==========================================
     const order = await razorpay.orders.create({
       amount: amountInPaise,
       currency: "INR",
@@ -4292,9 +4298,9 @@ app.post("/buy", requireAuth, async (req, res) => {
       },
     });
 
-    // =====================================================
+    // ==========================================
     // SAVE PAYMENT
-    // =====================================================
+    // ==========================================
     const { error: insertError } = await supabaseAdmin
       .from("razorpay_payments")
       .insert({
@@ -4330,6 +4336,7 @@ app.post("/buy", requireAuth, async (req, res) => {
       },
       key_id: process.env.RAZORPAY_KEY_ID,
     });
+
   } catch (err) {
     return res.status(500).json({
       success: false,
