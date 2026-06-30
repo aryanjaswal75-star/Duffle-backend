@@ -4121,7 +4121,7 @@ app.post("/buy", requireAuth, async (req, res) => {
   const { items } = req.body || {};
 
   // =====================================================
-  // CART VALIDATION (MULTI ITEM ENABLED)
+  // CART VALIDATION
   // =====================================================
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({
@@ -4131,26 +4131,19 @@ app.post("/buy", requireAuth, async (req, res) => {
   }
 
   try {
-    let totalAmount = 0;
-    let checkoutIds = [];
-    let mergedItems = [];
     let finalAddress = null;
 
     // =====================================================
-    // PROCESS EACH ITEM
+    // BASIC VALIDATION
     // =====================================================
     for (const item of items) {
       const {
         symbol,
         product_type,
         quantity,
-        sell_id = null,
         buyer_address = null,
       } = item;
 
-      // -----------------------------
-      // VALIDATION
-      // -----------------------------
       if (!symbol || !product_type || !quantity || quantity <= 0) {
         return res.status(400).json({
           success: false,
@@ -4165,86 +4158,66 @@ app.post("/buy", requireAuth, async (req, res) => {
         });
       }
 
-      // -----------------------------
-      // FETCH PRODUCT
-      // -----------------------------
-      const table =
-        product_type === "digital"
-          ? "products"
-          : "physical_products";
-
-      const { data: product } = await supabaseAdmin
-        .from(table)
-        .select("id, price, symbol")
-        .eq("symbol", symbol)
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (!product) {
-        return res.status(404).json({
-          success: false,
-          message: `Product not found: ${symbol}`,
-        });
-      }
-
-      // -----------------------------
-      // ADDRESS (FOR PHYSICAL)
-      // -----------------------------
       if (product_type === "physical" && buyer_address) {
         finalAddress = buyer_address;
       }
-
-      if (product_type === "physical" && !finalAddress) {
-        const { data: lastOrder } = await supabaseAdmin
-          .from("physical_orders")
-          .select("buyer_delivery_address")
-          .eq("buyer_id", user_id)
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (lastOrder?.buyer_delivery_address) {
-          finalAddress = lastOrder.buyer_delivery_address;
-        } else {
-          return res.status(400).json({
-            success: false,
-            message: "Delivery address required",
-          });
-        }
-      }
-
-      // -----------------------------
-      // PRE CHECKOUT (YOUR SQL LOGIC)
-      // -----------------------------
-      const { data: checkoutData, error: rpcError } =
-        await supabaseUser.rpc("pre_checkout_product", {
-          p_buyer_id: user_id,
-          p_product_type: product_type,
-          p_product_id: product.id,
-          p_quantity: quantity,
-          p_sell_id: sell_id,
-        });
-
-      if (rpcError || !checkoutData?.length) {
-        return res.status(400).json({
-          success: false,
-          message: rpcError?.message || "Checkout failed",
-        });
-      }
-
-      const c = checkoutData[0];
-
-      checkoutIds.push(c.checkout_id);
-      totalAmount += Number(c.total_amount);
-
-      // merge all items for Razorpay metadata
-      mergedItems.push(...c.items);
     }
 
     // =====================================================
-    // SINGLE CHECKOUT ID (TEMP FIX)
+    // ADDRESS CHECK FOR PHYSICAL PRODUCTS
     // =====================================================
-    const checkoutId = checkoutIds[0];
+    const hasPhysical = items.some(
+      (x) => x.product_type === "physical"
+    );
+
+    if (hasPhysical && !finalAddress) {
+      const { data: lastOrder } = await supabaseAdmin
+        .from("physical_orders")
+        .select("buyer_delivery_address")
+        .eq("buyer_id", user_id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (lastOrder?.buyer_delivery_address) {
+        finalAddress = lastOrder.buyer_delivery_address;
+      } else {
+        return res.status(400).json({
+          success: false,
+          message: "Delivery address required",
+        });
+      }
+    }
+
+    // =====================================================
+    // SINGLE RPC FOR ENTIRE CART
+    // SQL handles:
+    // - product lookup
+    // - stock validation
+    // - resell FIFO
+    // - locking
+    // - checkout session creation
+    // =====================================================
+    const { data: checkoutData, error: rpcError } =
+      await supabaseUser.rpc("pre_checkout_products", {
+        p_buyer_id: user_id,
+        p_items: items,
+      });
+
+    if (rpcError || !checkoutData?.length) {
+      console.error("RPC ERROR:", rpcError);
+
+      return res.status(400).json({
+        success: false,
+        message: rpcError?.message || "Checkout failed",
+      });
+    }
+
+    const checkout = checkoutData[0];
+
+    const checkoutId = checkout.checkout_id;
+    const totalAmount = Number(checkout.total_amount);
+    const mergedItems = checkout.items;
 
     if (!checkoutId) {
       return res.status(500).json({
@@ -4275,7 +4248,6 @@ app.post("/buy", requireAuth, async (req, res) => {
       notes: {
         user_id,
         checkout_id: checkoutId,
-        checkout_ids: JSON.stringify(checkoutIds),
         items: JSON.stringify(mergedItems),
         type: "cart_purchase",
       },
@@ -4294,6 +4266,7 @@ app.post("/buy", requireAuth, async (req, res) => {
         currency: "INR",
         status: "created",
         items: mergedItems,
+        buyer_address: finalAddress,
         raw_event: {},
       });
 
@@ -4313,8 +4286,8 @@ app.post("/buy", requireAuth, async (req, res) => {
       success: true,
       message: "Cart order created. Complete payment.",
       checkout_id: checkoutId,
-      checkout_ids: checkoutIds,
       total_amount: totalAmount,
+      items: mergedItems,
       order: {
         id: order.id,
         amount: order.amount,
@@ -4329,7 +4302,7 @@ app.post("/buy", requireAuth, async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: "Something went wrong",
+      message: err.message || "Something went wrong",
     });
   }
 });
