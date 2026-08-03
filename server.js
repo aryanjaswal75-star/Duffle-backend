@@ -4341,7 +4341,151 @@ console.log(err);
 
 });
 
+// =======================================
+// GET VOTING RESULT
+// =======================================
 
+app.get(
+"/api/voting/:questionId/result",
+requireAuth,
+async(req,res)=>{
+
+try{
+
+const questionId = req.params.questionId;
+
+
+// Get question
+const {data:question,error}=await supabase
+.from("voting_questions")
+.select(`
+    id,
+    title,
+    options,
+    winning_options,
+    status,
+    total_voters,
+    total_power,
+    starts_at,
+    ends_at
+`)
+.eq("id",questionId)
+.single();
+
+
+
+if(error || !question){
+
+return res.status(404).json({
+    error:"Question not found"
+});
+
+}
+
+
+
+// Get vote count per option
+
+const {data:votes,voteError}=await supabase
+.from("voting_answers")
+.select(`
+    selected_option,
+    used_power
+`)
+.eq(
+"question_id",
+questionId
+);
+
+
+
+if(voteError){
+
+return res.status(400).json({
+    error:voteError.message
+});
+
+}
+
+
+
+// Calculate option result
+
+const result={};
+
+
+question.options.forEach((option,index)=>{
+
+    result[index+1]={
+        option:option,
+        voters:0,
+        power:0
+    };
+
+});
+
+
+
+votes.forEach(vote=>{
+
+    if(result[vote.selected_option]){
+
+        result[vote.selected_option].voters += 1;
+
+        result[vote.selected_option].power += 
+        Number(vote.used_power);
+
+    }
+
+});
+
+
+
+res.json({
+
+success:true,
+
+question:{
+    id:question.id,
+    title:question.title,
+    options:question.options,
+    status:question.status,
+    starts_at:question.starts_at,
+    ends_at:question.ends_at
+},
+
+
+total_voters:
+question.total_voters,
+
+
+total_power:
+question.total_power,
+
+
+winning_options:
+question.winning_options,
+
+
+results:result
+
+
+});
+
+
+}
+catch(err){
+
+console.log(err);
+
+res.status(500).json({
+    error:err.message
+});
+
+}
+
+
+});
 
 
 
