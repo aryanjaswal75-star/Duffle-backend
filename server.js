@@ -4277,9 +4277,6 @@ app.post(
   }
 );
 // =======================================
-// GET ACTIVE VOTING QUESTIONS
-// =======================================
-// =======================================
 // GET VOTING QUESTIONS
 // =======================================
 
@@ -4289,11 +4286,30 @@ app.get(
   async (req, res) => {
 
     try {
-      const user_id = req.user.id;
 
-      // Update status first
-  
-      // Get questions
+
+      // =====================================
+      // Update voting status
+      // =====================================
+
+      const { error: statusError } = await supabase
+        .rpc("update_all_voting_status");
+
+
+      if (statusError) {
+
+        return res.status(400).json({
+          error: statusError.message
+        });
+
+      }
+
+
+
+      // =====================================
+      // Get all voting questions
+      // =====================================
+
       const { data, error } = await supabase
         .from("voting_questions")
         .select(`
@@ -4310,9 +4326,8 @@ app.get(
           total_power,
           created_at
         `)
-        .neq("status", "scheduled")
         .order("created_at", {
-          ascending:false
+          ascending: false
         });
 
 
@@ -4320,68 +4335,107 @@ app.get(
       if (error) {
 
         return res.status(400).json({
-          error:error.message
+          error: error.message
         });
 
       }
 
 
 
-      const questions = (data || []).map(q => ({
 
-        id:q.id,
+      // =====================================
+      // Format response
+      // =====================================
 
-        digital_product_id:q.digital_product_id,
-
-
-        title:q.title,
-
-        description:q.description,
+      const questions = (data || []).map(q => {
 
 
-        options:q.options,
+        return {
+
+          id: q.id,
 
 
-        starts_at:q.starts_at,
-
-        ends_at:q.ends_at,
-
-
-        time_limit_seconds:
-          Math.max(
-            0,
-            Math.floor(
-              (
-                new Date(q.ends_at).getTime()
-                -
-                Date.now()
-              ) / 1000
-            )
-          ),
+          digital_product_id:
+            q.digital_product_id,
 
 
-        status:q.status,
+          title:
+            q.title,
 
 
-        winning_options:q.winning_options,
+          description:
+            q.description,
 
 
-        total_voters:Number(q.total_voters || 0),
-
-        total_power:Number(q.total_power || 0),
-
-
-        created_at:q.created_at
-
-      }));
+          options:
+            q.options,
 
 
+
+          starts_at:
+            q.starts_at,
+
+
+          ends_at:
+            q.ends_at,
+
+
+
+          time_limit_seconds:
+            Math.max(
+              0,
+              Math.floor(
+                (
+                  new Date(q.ends_at).getTime()
+                  -
+                  Date.now()
+                ) / 1000
+              )
+            ),
+
+
+
+          status:
+            q.status,
+
+
+
+          winning_options:
+            q.winning_options,
+
+
+
+          total_voters:
+            Number(q.total_voters || 0),
+
+
+
+          total_power:
+            Number(q.total_power || 0),
+
+
+
+          created_at:
+            q.created_at
+
+        };
+
+
+      });
+
+
+
+
+
+      // =====================================
+      // Response
+      // =====================================
 
       return res.json({
 
-        success:true,
+        success: true,
 
-        total:questions.length,
+        total: questions.length,
 
         questions
 
@@ -4389,14 +4443,21 @@ app.get(
 
 
 
-    } catch(err){
+    } catch (err) {
 
-      
+
+      console.error(
+        "GET VOTING QUESTIONS ERROR:",
+        err
+      );
 
 
       return res.status(500).json({
-        error:err.message
+
+        error: err.message
+
       });
+
 
     }
 
