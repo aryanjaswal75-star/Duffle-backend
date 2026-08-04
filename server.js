@@ -4289,7 +4289,7 @@ app.get(
   async (req, res) => {
 
     try {
-
+      const user_id = req.user.id;
 
       // Update status first
       const { error: statusError } = await supabase
@@ -4404,10 +4404,7 @@ app.get(
 
     } catch(err){
 
-      console.error(
-        "GET VOTING QUESTIONS ERROR:",
-        err
-      );
+      
 
 
       return res.status(500).json({
