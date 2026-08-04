@@ -4279,10 +4279,10 @@ app.post(
 // =======================================
 // GET ACTIVE VOTING QUESTIONS
 // =======================================
+// =======================================
+// GET VOTING QUESTIONS
+// =======================================
 
-// =======================================
-// GET ACTIVE VOTING QUESTIONS
-// =======================================
 app.get(
   "/api/voting/questions",
   requireAuth,
@@ -4290,8 +4290,9 @@ app.get(
 
     try {
 
+
       // =====================================
-      // Update all voting statuses first
+      // Update all statuses first
       // =====================================
 
       const { error: statusError } = await supabase
@@ -4299,21 +4300,24 @@ app.get(
 
 
       if (statusError) {
+
         return res.status(400).json({
           error: statusError.message
         });
+
       }
 
 
 
       // =====================================
-      // Get voting questions
+      // Get questions
       // =====================================
 
       const { data, error } = await supabase
         .from("voting_questions")
         .select(`
           id,
+          digital_product_id,
           title,
           description,
           options,
@@ -4337,23 +4341,28 @@ app.get(
 
 
       if (error) {
+
         return res.status(400).json({
           error: error.message
         });
+
       }
 
 
 
-      const questions = data.map(q => ({
+      const questions = (data || []).map(q => ({
 
         id: q.id,
+
+        digital_product_id: q.digital_product_id,
+
 
         title: q.title,
 
         description: q.description,
 
 
-        // Options
+        // Voting options
         options: q.options,
 
 
@@ -4363,24 +4372,37 @@ app.get(
         ends_at: q.ends_at,
 
 
-        // Status
+        // Remaining time in seconds
+        time_limit_seconds:
+          Math.max(
+            0,
+            Math.floor(
+              (new Date(q.ends_at) - new Date()) / 1000
+            )
+          ),
+
+
+        // Current status
         status: q.status,
 
 
-        // Result
+        // Result after completed
         winning_options: q.winning_options,
 
 
-        // Stats
-        total_voters: q.total_voters,
+        // Voting statistics
+        total_voters: Number(q.total_voters || 0),
 
-        total_power: q.total_power
+        total_power: Number(q.total_power || 0),
+
+
+        created_at: q.created_at
 
       }));
 
 
 
-      res.json({
+      return res.json({
 
         success: true,
 
@@ -4394,10 +4416,13 @@ app.get(
 
     } catch (err) {
 
-      console.error(err);
+      console.error(
+        "GET VOTING QUESTIONS ERROR:",
+        err
+      );
 
 
-      res.status(500).json({
+      return res.status(500).json({
 
         error: err.message
 
