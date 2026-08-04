@@ -4323,11 +4323,7 @@ app.get(
           total_power,
           created_at
         `)
-        .in("status", [
-          "active",
-          "vote count",
-          "completed"
-        ])
+        .neq("status", "scheduled")
         .order("created_at", {
           ascending:false
         });
