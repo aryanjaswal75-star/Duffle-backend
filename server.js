@@ -4345,7 +4345,7 @@ app.get(
 
 
 
-      const { data, error } = await supabaseadmin
+      const { data, error } = await supabaseAdmin
 
         .from("voting_questions")
 
