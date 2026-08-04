@@ -4282,6 +4282,7 @@ app.post(
 // =======================================
 // GET VOTING QUESTIONS
 // =======================================
+
 app.get(
   "/api/voting/questions",
   requireAuth,
@@ -4289,19 +4290,23 @@ app.get(
 
     try {
 
-      // update statuses
+
+      // Update status first
       const { error: statusError } = await supabase
         .rpc("update_all_voting_status");
 
 
       if (statusError) {
+
         return res.status(400).json({
           error: statusError.message
         });
+
       }
 
 
-      // get questions
+
+      // Get questions
       const { data, error } = await supabase
         .from("voting_questions")
         .select(`
@@ -4318,44 +4323,48 @@ app.get(
           total_power,
           created_at
         `)
-        .neq("status", "scheduled")
+        .in("status", [
+          "active",
+          "vote count",
+          "completed"
+        ])
         .order("created_at", {
           ascending:false
         });
 
 
+
       if (error) {
+
         return res.status(400).json({
           error:error.message
         });
+
       }
 
 
-      return res.json({
 
-        success:true,
+      const questions = (data || []).map(q => ({
 
-        total:data?.length || 0,
+        id:q.id,
 
-        questions:(data || []).map(q=>({
-
-          id:q.id,
-
-          digital_product_id:q.digital_product_id,
-
-          title:q.title,
-
-          description:q.description,
-
-          options:q.options,
+        digital_product_id:q.digital_product_id,
 
 
-          starts_at:q.starts_at,
+        title:q.title,
 
-          ends_at:q.ends_at,
+        description:q.description,
 
 
-          time_limit_seconds:
+        options:q.options,
+
+
+        starts_at:q.starts_at,
+
+        ends_at:q.ends_at,
+
+
+        time_limit_seconds:
           Math.max(
             0,
             Math.floor(
@@ -4368,22 +4377,33 @@ app.get(
           ),
 
 
-          status:q.status,
+        status:q.status,
 
 
-          winning_options:q.winning_options,
+        winning_options:q.winning_options,
 
 
-          total_voters:Number(q.total_voters || 0),
+        total_voters:Number(q.total_voters || 0),
 
-          total_power:Number(q.total_power || 0),
+        total_power:Number(q.total_power || 0),
 
 
-          created_at:q.created_at
+        created_at:q.created_at
 
-        }))
+      }));
+
+
+
+      return res.json({
+
+        success:true,
+
+        total:questions.length,
+
+        questions
 
       });
+
 
 
     } catch(err){
