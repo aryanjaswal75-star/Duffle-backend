@@ -4292,19 +4292,7 @@ app.get(
       const user_id = req.user.id;
 
       // Update status first
-      
-
-
-      if (statusError) {
-
-        return res.status(400).json({
-          error: statusError.message
-        });
-
-      }
-
-
-
+  
       // Get questions
       const { data, error } = await supabase
         .from("voting_questions")
