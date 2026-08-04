@@ -4279,6 +4279,9 @@ app.post(
 // =======================================
 // GET VOTING QUESTIONS
 // =======================================
+// =======================================
+// GET VOTING QUESTIONS
+// =======================================
 
 app.get(
   "/api/voting/questions",
@@ -4286,29 +4289,6 @@ app.get(
   async (req, res) => {
 
     try {
-
-
-      // =====================================
-      // Update voting status
-      // =====================================
-
-      const { error: statusError } = await supabase
-        .rpc("update_all_voting_status");
-
-
-      if (statusError) {
-
-        return res.status(400).json({
-          error: statusError.message
-        });
-
-      }
-
-
-
-      // =====================================
-      // Get all voting questions
-      // =====================================
 
       const { data, error } = await supabase
         .from("voting_questions")
@@ -4331,105 +4311,119 @@ app.get(
         });
 
 
-
       if (error) {
-
         return res.status(400).json({
           error: error.message
         });
-
       }
 
 
+      const now = new Date();
 
 
-      // =====================================
-      // Format response
-      // =====================================
-
-      const questions = (data || []).map(q => {
+      const questions = (data || [])
+        .map((q) => {
 
 
-        return {
-
-          id: q.id,
+          let status = "scheduled";
 
 
-          digital_product_id:
-            q.digital_product_id,
+          if (now < new Date(q.starts_at)) {
 
+            status = "scheduled";
 
-          title:
-            q.title,
+          }
+          else if (
+            now >= new Date(q.starts_at) &&
+            now < new Date(q.ends_at)
+          ) {
 
+            status = "active";
 
-          description:
-            q.description,
+          }
+          else if (
+            now >= new Date(q.ends_at) &&
+            q.winning_options === null
+          ) {
 
+            status = "vote count";
 
-          options:
-            q.options,
+          }
+          else if (
+            q.winning_options !== null
+          ) {
 
+            status = "completed";
 
-
-          starts_at:
-            q.starts_at,
-
-
-          ends_at:
-            q.ends_at,
-
-
-
-          time_limit_seconds:
-            Math.max(
-              0,
-              Math.floor(
-                (
-                  new Date(q.ends_at).getTime()
-                  -
-                  Date.now()
-                ) / 1000
-              )
-            ),
+          }
 
 
 
-          status:
-            q.status,
+          return {
+
+            id: q.id,
+
+            digital_product_id:
+              q.digital_product_id,
 
 
-
-          winning_options:
-            q.winning_options,
-
+            title:
+              q.title,
 
 
-          total_voters:
-            Number(q.total_voters || 0),
+            description:
+              q.description,
 
 
-
-          total_power:
-            Number(q.total_power || 0),
-
+            options:
+              q.options,
 
 
-          created_at:
-            q.created_at
-
-        };
+            starts_at:
+              q.starts_at,
 
 
-      });
+            ends_at:
+              q.ends_at,
 
 
+            time_limit_seconds:
+              Math.max(
+                0,
+                Math.floor(
+                  (
+                    new Date(q.ends_at).getTime()
+                    -
+                    now.getTime()
+                  ) / 1000
+                )
+              ),
 
 
+            status,
 
-      // =====================================
-      // Response
-      // =====================================
+
+            winning_options:
+              q.winning_options,
+
+
+            total_voters:
+              Number(q.total_voters || 0),
+
+
+            total_power:
+              Number(q.total_power || 0),
+
+
+            created_at:
+              q.created_at
+
+          };
+
+        })
+        .filter(q => q.status !== "scheduled");
+
+
 
       return res.json({
 
@@ -4442,8 +4436,7 @@ app.get(
       });
 
 
-
-    } catch (err) {
+    } catch(err) {
 
 
       console.error(
@@ -4453,11 +4446,8 @@ app.get(
 
 
       return res.status(500).json({
-
         error: err.message
-
       });
-
 
     }
 
