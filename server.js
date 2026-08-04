@@ -4190,6 +4190,10 @@ app.post(
 // GET ACTIVE VOTING QUESTIONS
 // =======================================
 
+// =======================================
+// GET ACTIVE VOTING QUESTIONS
+// =======================================
+
 app.get(
   "/api/voting/questions",
   requireAuth,
@@ -4197,30 +4201,25 @@ app.get(
 
     try {
 
-      const now = new Date().toISOString();
-
       const { data, error } = await supabase
         .from("voting_questions")
         .select(`
           id,
-          digital_product_id,
           title,
           description,
           options,
-          reward_company,
-          reward_title,
-          reward_type,
-          reward_claim_expiry,
+          starts_at,
           ends_at,
+          status,
           total_voters,
           total_power,
           created_at
         `)
-        .gt("ends_at", now)
-        .is("winning_options", null)
+        .eq("status", "active")
         .order("created_at", {
           ascending: false
         });
+
 
       if (error) {
         return res.status(400).json({
@@ -4228,11 +4227,42 @@ app.get(
         });
       }
 
+
+      const questions = data.map(q => ({
+        id: q.id,
+        title: q.title,
+        description: q.description,
+
+        // voting options
+        options: q.options,
+
+        // time limit
+        starts_at: q.starts_at,
+        ends_at: q.ends_at,
+
+        // calculate remaining time
+        time_limit_seconds:
+          Math.max(
+            0,
+            Math.floor(
+              (new Date(q.ends_at) - new Date()) / 1000
+            )
+          ),
+
+        // voting stats
+        total_voters: q.total_voters,
+        total_power: q.total_power,
+
+        status: q.status
+      }));
+
+
       res.json({
         success: true,
-        total: data.length,
-        questions: data
+        total: questions.length,
+        questions
       });
+
 
     } catch (err) {
 
