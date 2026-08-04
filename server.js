@@ -4282,9 +4282,6 @@ app.post(
 // =======================================
 // GET VOTING QUESTIONS
 // =======================================
-
-
-
 app.get(
 
   "/api/voting/questions",
@@ -4294,32 +4291,18 @@ app.get(
   async (req, res) => {
 
 
-
     try {
 
 
-
-
-
       // =====================================
-
       // Update voting status
-
       // =====================================
-
-
 
       const { error: statusError } = await supabase
-
         .rpc("update_all_voting_status");
 
 
-
-
-
       if (statusError) {
-
-
 
         return res.status(400).json({
 
@@ -4327,23 +4310,14 @@ app.get(
 
         });
 
-
-
       }
 
 
 
 
-
-
-
       // =====================================
-
       // Get all voting questions
-
       // =====================================
-
-
 
       const { data, error } = await supabaseAdmin
 
@@ -4387,11 +4361,7 @@ app.get(
 
 
 
-
-
       if (error) {
-
-
 
         return res.status(400).json({
 
@@ -4399,171 +4369,170 @@ app.get(
 
         });
 
-
-
       }
 
 
 
 
 
-
-
-
-
       // =====================================
-
-      // Format response
-
+      // Format response by status
       // =====================================
-
-
 
       const questions = (data || []).map(q => {
 
 
-
-
-
-        return {
-
+        const base = {
 
 
           id: q.id,
 
 
-
-
-
           digital_product_id:
-
             q.digital_product_id,
 
 
-
-
-
           title:
-
             q.title,
 
 
-
-
-
           description:
-
             q.description,
 
 
-
-
-
-          options:
-
-            q.options,
-
-
-
-
-
-
-
-          starts_at:
-
-            q.starts_at,
-
-
-
-
-
-          ends_at:
-
-            q.ends_at,
-
-
-
-
-
-
-
-          time_limit_seconds:
-
-            Math.max(
-
-              0,
-
-              Math.floor(
-
-                (
-
-                  new Date(q.ends_at).getTime()
-
-                  -
-
-                  Date.now()
-
-                ) / 1000
-
-              )
-
-            ),
-
-
-
-
-
-
-
           status:
-
             q.status,
 
 
-
-
-
-
-
-          winning_options:
-
-            q.winning_options,
-
-
-
-
-
-
-
-          total_voters:
-
-            Number(q.total_voters || 0),
-
-
-
-
-
-
-
-          total_power:
-
-            Number(q.total_power || 0),
-
-
-
-
-
-
-
           created_at:
-
             q.created_at
-
 
 
         };
 
 
+
+
+
+        // =====================================
+        // ACTIVE / VOTE COUNT
+        // =====================================
+
+        if (
+
+          q.status === "active" ||
+
+          q.status === "vote_count"
+
+        ) {
+
+
+          return {
+
+
+            ...base,
+
+
+            options:
+              q.options,
+
+
+
+            starts_at:
+              q.starts_at,
+
+
+
+            ends_at:
+              q.ends_at,
+
+
+
+            time_limit_seconds:
+
+              Math.max(
+
+                0,
+
+                Math.floor(
+
+                  (
+
+                    new Date(q.ends_at).getTime()
+
+                    -
+
+                    Date.now()
+
+                  ) / 1000
+
+                )
+
+              )
+
+
+          };
+
+
+        }
+
+
+
+
+
+
+        // =====================================
+        // COMPLETE
+        // =====================================
+
+        if (q.status === "complete") {
+
+
+          return {
+
+
+            ...base,
+
+
+            winning_options:
+              q.winning_options,
+
+
+
+            total_voters:
+              Number(q.total_voters || 0),
+
+
+
+            total_power:
+              Number(q.total_power || 0),
+
+
+
+            reward_message:
+              "Your reward is in reward inventory"
+
+
+          };
+
+
+        }
+
+
+
+
+
+        // =====================================
+        // SCHEDULED / OTHER STATUS
+        // =====================================
+
+        return {
+
+
+          ...base
+
+
+        };
 
 
 
@@ -4575,32 +4544,20 @@ app.get(
 
 
 
-
-
-
-
       // =====================================
-
       // Response
-
       // =====================================
-
-
 
       return res.json({
-
 
 
         success: true,
 
 
-
         total: questions.length,
 
 
-
         questions
-
 
 
       });
@@ -4614,9 +4571,6 @@ app.get(
     } catch (err) {
 
 
-
-
-
       console.error(
 
         "GET VOTING QUESTIONS ERROR:",
@@ -4627,24 +4581,16 @@ app.get(
 
 
 
-
-
       return res.status(500).json({
-
 
 
         error: err.message
 
 
-
       });
 
 
-
-
-
     }
-
 
 
   }
