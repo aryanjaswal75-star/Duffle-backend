@@ -4292,8 +4292,7 @@ app.get(
       const user_id = req.user.id;
 
       // Update status first
-      const { error: statusError } = await supabase
-        .rpc("update_all_voting_status");
+      
 
 
       if (statusError) {
