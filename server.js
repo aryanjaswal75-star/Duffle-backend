@@ -4350,6 +4350,13 @@ app.get(
           created_at
 
         `)
+         .neq(
+    
+          "status",
+    
+          "scheduled"
+    
+        )
 
         .order("created_at", {
 
