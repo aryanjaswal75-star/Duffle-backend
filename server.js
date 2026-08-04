@@ -4057,8 +4057,11 @@ app.post(
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
+
     try {
+
       const adminId = req.user.id;
+
 
       const {
         digital_product_id,
@@ -4072,8 +4075,12 @@ app.post(
         reward_code,
         reward_claim_expiry,
 
+        starts_at,
         ends_at
+
       } = req.body;
+
+
 
       // -------------------------
       // Validation
@@ -4085,11 +4092,13 @@ app.post(
         });
       }
 
+
       if (!title?.trim()) {
         return res.status(400).json({
           error: "Title is required"
         });
       }
+
 
       if (!Array.isArray(options) || options.length < 2) {
         return res.status(400).json({
@@ -4097,13 +4106,33 @@ app.post(
         });
       }
 
+
+      if (!starts_at) {
+        return res.status(400).json({
+          error: "starts_at is required"
+        });
+      }
+
+
       if (!ends_at) {
         return res.status(400).json({
           error: "ends_at is required"
         });
       }
 
+
+
+      const startTime = new Date(starts_at);
       const endTime = new Date(ends_at);
+
+
+
+      if (isNaN(startTime.getTime())) {
+        return res.status(400).json({
+          error: "Invalid starts_at"
+        });
+      }
+
 
       if (isNaN(endTime.getTime())) {
         return res.status(400).json({
@@ -4111,27 +4140,45 @@ app.post(
         });
       }
 
-      if (endTime <= new Date()) {
+
+
+      if (startTime >= endTime) {
         return res.status(400).json({
-          error: "ends_at must be in the future"
+          error: "starts_at must be before ends_at"
         });
       }
 
+
+
+      if (endTime <= new Date()) {
+        return res.status(400).json({
+          error: "ends_at must be in future"
+        });
+      }
+
+
+
       // -------------------------
-      // Product exists?
+      // Product exists
       // -------------------------
 
-      const { data: product } = await supabase
-        .from("products")
-        .select("id")
-        .eq("id", digital_product_id)
-        .single();
+      const { data: product, error: productError } =
+        await supabase
+          .from("products")
+          .select("id")
+          .eq("id", digital_product_id)
+          .single();
 
-      if (!product) {
+
+
+      if (productError || !product) {
         return res.status(404).json({
           error: "Product not found"
         });
       }
+
+
+
 
       // -------------------------
       // Create Question
@@ -4140,50 +4187,93 @@ app.post(
       const { data, error } = await supabase
         .from("voting_questions")
         .insert({
+
           digital_product_id,
 
           created_by: adminId,
 
+
           title: title.trim(),
 
-          description: description ?? null,
+
+          description:
+            description ?? null,
+
 
           options,
 
-          reward_company: reward_company ?? null,
 
-          reward_title: reward_title ?? null,
+          reward_company:
+            reward_company ?? null,
 
-          reward_type: reward_type ?? null,
 
-          reward_code: reward_code ?? null,
+          reward_title:
+            reward_title ?? null,
+
+
+          reward_type:
+            reward_type ?? null,
+
+
+          reward_code:
+            reward_code ?? null,
+
 
           reward_claim_expiry:
             reward_claim_expiry ?? null,
 
-          ends_at
+
+          starts_at:
+            startTime.toISOString(),
+
+
+          ends_at:
+            endTime.toISOString(),
+
+
+          // default state
+          status: "scheduled"
+
         })
         .select()
         .single();
 
+
+
       if (error) {
+
         return res.status(400).json({
           error: error.message
         });
+
       }
 
+
+
       res.status(201).json({
+
         success: true,
-        message: "Voting question created successfully.",
+
+        message:
+          "Voting question created successfully.",
+
         question: data
+
       });
+
+
+
     } catch (err) {
+
       console.error(err);
+
 
       res.status(500).json({
         error: err.message
       });
+
     }
+
   }
 );
 // =======================================
@@ -4193,13 +4283,32 @@ app.post(
 // =======================================
 // GET ACTIVE VOTING QUESTIONS
 // =======================================
-
 app.get(
   "/api/voting/questions",
   requireAuth,
   async (req, res) => {
 
     try {
+
+      // =====================================
+      // Update all voting statuses first
+      // =====================================
+
+      const { error: statusError } = await supabase
+        .rpc("update_all_voting_status");
+
+
+      if (statusError) {
+        return res.status(400).json({
+          error: statusError.message
+        });
+      }
+
+
+
+      // =====================================
+      // Get voting questions
+      // =====================================
 
       const { data, error } = await supabase
         .from("voting_questions")
@@ -4211,14 +4320,20 @@ app.get(
           starts_at,
           ends_at,
           status,
+          winning_options,
           total_voters,
           total_power,
           created_at
         `)
-        .eq("status", "active")
+        .in("status", [
+          "active",
+          "vote",
+          "completed"
+        ])
         .order("created_at", {
           ascending: false
         });
+
 
 
       if (error) {
@@ -4228,48 +4343,64 @@ app.get(
       }
 
 
+
       const questions = data.map(q => ({
+
         id: q.id,
+
         title: q.title,
+
         description: q.description,
 
-        // voting options
+
+        // Options
         options: q.options,
 
-        // time limit
+
+        // Time
         starts_at: q.starts_at,
+
         ends_at: q.ends_at,
 
-        // calculate remaining time
-        time_limit_seconds:
-          Math.max(
-            0,
-            Math.floor(
-              (new Date(q.ends_at) - new Date()) / 1000
-            )
-          ),
 
-        // voting stats
+        // Status
+        status: q.status,
+
+
+        // Result
+        winning_options: q.winning_options,
+
+
+        // Stats
         total_voters: q.total_voters,
-        total_power: q.total_power,
 
-        status: q.status
+        total_power: q.total_power
+
       }));
 
 
+
       res.json({
+
         success: true,
+
         total: questions.length,
+
         questions
+
       });
+
 
 
     } catch (err) {
 
       console.error(err);
 
+
       res.status(500).json({
+
         error: err.message
+
       });
 
     }
