@@ -4283,318 +4283,135 @@ app.post(
 // GET VOTING QUESTIONS
 // =======================================
 app.get(
-
-  "/api/voting/questions",
-
+   "/api/voting/questions",
   requireAuth,
-
   async (req, res) => {
-
-
     try {
-
-
       // =====================================
       // Update voting status
       // =====================================
-
-      
-
       if (statusError) {
-
         return res.status(400).json({
-
           error: statusError.message
-
         });
-
       }
-      
-
-
-
+  
       // =====================================
       // Get all voting questions
       // =====================================
 
       const { data, error } = await supabaseAdmin
-
         .from("voting_questions")
-
         .select(`
-
           id,
-
           digital_product_id,
-
           title,
-
           description,
-
           options,
-
           starts_at,
-
           ends_at,
-
           status,
-
           winning_options,
-
           total_voters,
-
           total_power,
-
           created_at
-
         `)
          .neq(
-    
           "status",
-    
-          "scheduled"
-    
+          "scheduled"  
         )
-
         .order("created_at", {
-
           ascending: false
-
         });
-
-
-
-
-
       if (error) {
-
         return res.status(400).json({
-
           error: error.message
-
-        });
-
+         });
       }
-
-
-
-
-
       // =====================================
       // Format response by status
       // =====================================
 
       const questions = (data || []).map(q => {
-
-
         const base = {
-
-
           id: q.id,
-
-
           digital_product_id:
             q.digital_product_id,
-
-
           title:
             q.title,
-
-
           description:
             q.description,
-
-
           status:
             q.status,
-
-
           created_at:
             q.created_at
-
-
         };
-
-
-
-
-
         // =====================================
         // ACTIVE / VOTE COUNT
         // =====================================
-
         if (
-
           q.status === "active" ||
-
           q.status === "vote_count"
-
         ) {
-
-
           return {
-
-
             ...base,
-
-
             options:
               q.options,
-
-
-
             starts_at:
               q.starts_at,
-
-
-
             ends_at:
               q.ends_at,
-
-
-
             time_limit_seconds:
-
               Math.max(
-
                 0,
-
                 Math.floor(
-
                   (
-
                     new Date(q.ends_at).getTime()
-
                     -
-
                     Date.now()
-
                   ) / 1000
-
                 )
-
               )
-
-
           };
-
-
         }
-
-
-
-
-
-
         // =====================================
         // COMPLETE
         // =====================================
-
         if (q.status === "complete") {
-
-
           return {
-
-
             ...base,
-
-
             winning_options:
               q.winning_options,
-
-
-
             total_voters:
               Number(q.total_voters || 0),
-
-
-
             total_power:
               Number(q.total_power || 0),
-
-
-
             reward_message:
               "Your reward is in reward inventory"
-
-
           };
-
-
         }
-
-
-
-
-
         // =====================================
         // SCHEDULED / OTHER STATUS
         // =====================================
-
         return {
-
-
           ...base
-
-
         };
-
-
-
       });
-
-
-
-
-
-
-
       // =====================================
       // Response
       // =====================================
 
       return res.json({
-
-
         success: true,
-
-
         total: questions.length,
-
-
         questions
-
-
       });
-
-
-
-
-
-
-
-    } catch (err) {
-
-        err
-
-    };
-
-
-
+ } catch (err) {
       return res.status(500).json({
-
-
         error: err.message
-
-
       });
-
-
     }
-
-
   }
-
 );
 // =======================================
 // USER VOTE
