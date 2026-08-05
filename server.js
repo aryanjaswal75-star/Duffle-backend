@@ -4933,7 +4933,7 @@ app.post(
 
       const {
         error: rpcError
-      } = await supabase.rpc(
+      } = await supabaseAdmin.rpc(
         "increase_voting_stats",
         {
 
