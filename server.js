@@ -5026,8 +5026,6 @@ app.get(
 
             option: option,
 
-            voters: 0,
-
             power: 0
 
           };
