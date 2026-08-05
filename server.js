@@ -4718,36 +4718,15 @@ const ownedPower = (purchases || []).reduce(
   (sum, row) => sum + Number(row.quantity),
   0
 );
+if (ownedPower <= 0) {
+  return res.status(400).json({
+    error: "You do not own this product."
+  });
+}
 
 // ----------------------------
 // Get already used power
 // ----------------------------
-
-const { data: existingVote } = await supabase
-  .from("voting_answers")
-  .select("used_power")
-  .eq("question_id", questionId)
-  .eq("user_id", userId)
-  .maybeSingle();
-
-const alreadyUsed =
-  existingVote ? Number(existingVote.used_power) : 0;
-
-// ----------------------------
-// Remaining power
-// ----------------------------
-
-const remainingPower = ownedPower - alreadyUsed;
-
-if (Number(used_power) > remainingPower) {
-  return res.status(400).json({
-    error: `You only have ${remainingPower} voting power remaining.`
-  });
-}
-      // ----------------------------
-// Save / Update vote
-// ----------------------------
-
 const { data: existingVote, error: existingVoteError } =
   await supabase
     .from("voting_answers")
@@ -4761,12 +4740,24 @@ if (existingVoteError) {
     error: existingVoteError.message
   });
 }
+// ----------------------------
+// Remaining power
+// ----------------------------
+const alreadyUsed = existingVote
+  ? Number(existingVote.used_power)
+  : 0;
 
-let isFirstVote = false;
+const remainingPower = ownedPower - alreadyUsed;
 
-if (!existingVote) {
+if (Number(used_power) > remainingPower) {
+  return res.status(400).json({
+    error: `You only have ${remainingPower} voting power remaining.`
+  });
+}
+      // ----------------------------
+// Save / Update vote
+// ----------------------------
 
-  isFirstVote = true;
 
   const { error: voteError } = await supabase
     .from("voting_answers")
