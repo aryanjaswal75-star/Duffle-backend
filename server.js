@@ -4287,15 +4287,7 @@ app.get(
   requireAuth,
   async (req, res) => {
     try {
-      // =====================================
-      // Update voting status
-      // =====================================
-      if (statusError) {
-        return res.status(400).json({
-          error: statusError.message
-        });
-      }
-  
+      
       // =====================================
       // Get all voting questions
       // =====================================
