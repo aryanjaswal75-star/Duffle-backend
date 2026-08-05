@@ -4617,223 +4617,370 @@ app.post(
       const userId = req.user.id;
       const questionId = req.params.questionId;
 
+      console.log("USER:", userId);
+      console.log("QUESTION ID:", questionId);
+
+
+      // ----------------------------
+      // Validate body
+      // ----------------------------
+
       if (!req.body) {
         return res.status(400).json({
           error: "Request body is missing"
         });
       }
-      
+
+
       const {
         selected_option,
         used_power
       } = req.body;
 
-      // ----------------------------
-      // Validate input
-      // ----------------------------
 
-      if (selected_option === undefined || selected_option === null) {
+      if (
+        selected_option === undefined ||
+        selected_option === null
+      ) {
         return res.status(400).json({
           error: "selected_option is required"
         });
       }
 
-      if (!used_power || Number(used_power) <= 0) {
+
+      if (
+        !used_power ||
+        Number(used_power) <= 0
+      ) {
         return res.status(400).json({
           error: "Invalid voting power"
         });
       }
 
-      // ----------------------------
-      // Update voting statuses
-      // ----------------------------
 
 
       // ----------------------------
       // Get question
       // ----------------------------
 
-      const { data: question, error } = await supabase
+      const {
+        data: question,
+        error: questionError
+      } = await supabase
         .from("voting_questions")
         .select("*")
         .eq("id", questionId)
-        .single();
+        .maybeSingle();
 
-      if (error || !question) {
-        return res.status(404).json({
-          error: "Question not found"
+
+
+      console.log("QUESTION DATA:", question);
+      console.log("QUESTION ERROR:", questionError);
+
+
+
+      if (questionError) {
+        return res.status(400).json({
+          error: questionError.message
         });
       }
 
+
+      if (!question) {
+        return res.status(404).json({
+          error: "Question not found",
+          questionId
+        });
+      }
+
+
+
       // ----------------------------
-      // Voting must be active
+      // Check active status
       // ----------------------------
 
       if (question.status !== "active") {
+
         return res.status(400).json({
-          error: "Voting is not active"
+          error: "Voting is not active",
+          current_status: question.status
         });
+
       }
 
+
+
       // ----------------------------
-      // Winner already calculated?
+      // Winner completed?
       // ----------------------------
 
       if (question.winning_options !== null) {
+
         return res.status(400).json({
           error: "Voting already completed"
         });
+
       }
 
+
+
       // ----------------------------
-      // Option exists?
+      // Option validation
       // ----------------------------
 
       if (
         selected_option < 1 ||
         selected_option > question.options.length
       ) {
+
         return res.status(400).json({
           error: "Invalid option selected"
         });
+
       }
+
+
+
       // ----------------------------
-// Get total owned quantity
-// ----------------------------
-
-const { data: purchases, error: purchaseError } = await supabase
-  .from("purchases")
-  .select("quantity")
-  .eq("user_id", userId)
-  .eq("digital_product_id", question.digital_product_id)
-  .eq("status", "purchased");
-
-if (purchaseError) {
-  return res.status(400).json({
-    error: purchaseError.message
-  });
-}
-
-const ownedPower = (purchases || []).reduce(
-  (sum, row) => sum + Number(row.quantity),
-  0
-);
-if (ownedPower <= 0) {
-  return res.status(400).json({
-    error: "You do not own this product."
-  });
-}
-
-// ----------------------------
-// Get already used power
-// ----------------------------
-const { data: existingVote, error: existingVoteError } =
-  await supabase
-    .from("voting_answers")
-    .select("*")
-    .eq("question_id", questionId)
-    .eq("user_id", userId)
-    .maybeSingle();
-
-if (existingVoteError) {
-  return res.status(400).json({
-    error: existingVoteError.message
-  });
-}
-// ----------------------------
-// Remaining power
-// ----------------------------
-const alreadyUsed = existingVote
-  ? Number(existingVote.used_power)
-  : 0;
-
-const remainingPower = ownedPower - alreadyUsed;
-
-if (Number(used_power) > remainingPower) {
-  return res.status(400).json({
-    error: `You only have ${remainingPower} voting power remaining.`
-  });
-}
+      // Get owned quantity
       // ----------------------------
-// Save / Update vote
-// ----------------------------
 
-// ----------------------------
-// Save / Update vote
-// ----------------------------
+      const {
+        data: purchases,
+        error: purchaseError
+      } = await supabase
+        .from("purchases")
+        .select("quantity")
+        .eq("user_id", userId)
+        .eq("digital_product_id", question.digital_product_id)
+        .eq("status", "purchased");
 
-if (!existingVote) {
 
-  const { error: voteError } = await supabase
-    .from("voting_answers")
-    .insert({
-      question_id: questionId,
-      user_id: userId,
-      selected_option,
-      used_power
-    });
 
-  if (voteError) {
-    return res.status(400).json({
-      error: voteError.message
-    });
-  }
+      if (purchaseError) {
 
-} else {
+        return res.status(400).json({
+          error: purchaseError.message
+        });
 
-  // User cannot change option
-  if (existingVote.selected_option !== selected_option) {
-    return res.status(400).json({
-      error: "You cannot change your selected option."
-    });
-  }
+      }
 
-  const newPower =
-    Number(existingVote.used_power) + Number(used_power);
 
-  const { error: updateError } = await supabase
-    .from("voting_answers")
-    .update({
-      used_power: newPower
-    })
-    .eq("id", existingVote.id);
 
-  if (updateError) {
-    return res.status(400).json({
-      error: updateError.message
-    });
-  }
+      const ownedPower =
+        (purchases || []).reduce(
+          (sum, item) =>
+            sum + Number(item.quantity),
+          0
+        );
 
-}
+
+
+      if (ownedPower <= 0) {
+
+        return res.status(400).json({
+          error: "You do not own this product."
+        });
+
+      }
+
+
+
+
       // ----------------------------
-// Update totals
-// ----------------------------
+      // Existing vote
+      // ----------------------------
 
-const { error: rpcError } = await supabase.rpc(
-  "increase_voting_stats",
-  {
-    p_question_id: questionId,
-    p_power: used_power
-  }
-);
+      const {
+        data: existingVote,
+        error: existingVoteError
+      } = await supabase
+        .from("voting_answers")
+        .select("*")
+        .eq("question_id", questionId)
+        .eq("user_id", userId)
+        .maybeSingle();
 
-if (rpcError) {
-  return res.status(400).json({
-    error: rpcError.message
-  });
-}
+
+
+      if (existingVoteError) {
+
+        return res.status(400).json({
+          error: existingVoteError.message
+        });
+
+      }
+
+
+
+      const alreadyUsed =
+        existingVote
+          ? Number(existingVote.used_power)
+          : 0;
+
+
+
+      const remainingPower =
+        ownedPower - alreadyUsed;
+
+
+
+      if (Number(used_power) > remainingPower) {
+
+        return res.status(400).json({
+          error:
+            `You only have ${remainingPower} voting power remaining.`
+        });
+
+      }
+
+
+
+
+      // ----------------------------
+      // Insert / Update vote
+      // ----------------------------
+
+      let isFirstVote = false;
+
+
+
+      if (!existingVote) {
+
+        isFirstVote = true;
+
+
+        const {
+          error: insertError
+        } = await supabase
+          .from("voting_answers")
+          .insert({
+
+            question_id: questionId,
+            user_id: userId,
+            selected_option,
+            used_power
+
+          });
+
+
+
+        if (insertError) {
+
+          return res.status(400).json({
+            error: insertError.message
+          });
+
+        }
+
+
+
+      } else {
+
+
+
+        if (
+          existingVote.selected_option !== selected_option
+        ) {
+
+          return res.status(400).json({
+            error:
+              "You cannot change your selected option."
+          });
+
+        }
+
+
+
+        const newPower =
+          Number(existingVote.used_power)
+          +
+          Number(used_power);
+
+
+
+        const {
+          error: updateError
+        } = await supabase
+          .from("voting_answers")
+          .update({
+
+            used_power: newPower
+
+          })
+          .eq("id", existingVote.id);
+
+
+
+        if (updateError) {
+
+          return res.status(400).json({
+            error: updateError.message
+          });
+
+        }
+
+      }
+
+
+
+
+
+      // ----------------------------
+      // Update totals
+      // ----------------------------
+
+      const {
+        error: rpcError
+      } = await supabase.rpc(
+        "increase_voting_stats",
+        {
+
+          p_question_id: questionId,
+          p_power: used_power,
+          p_is_first_vote: isFirstVote
+
+        }
+      );
+
+
+
+      if (rpcError) {
+
+        return res.status(400).json({
+          error: rpcError.message
+        });
+
+      }
+
+
+
 
       return res.json({
+
         success: true,
-        message: "Vote submitted successfully."
+
+        message:
+          "Vote submitted successfully.",
+
+        used_power,
+
+        remaining_power:
+          remainingPower - Number(used_power)
+
       });
+
+
 
     } catch (err) {
 
       console.error(err);
 
+
       return res.status(500).json({
+
         error: err.message
+
       });
 
     }
