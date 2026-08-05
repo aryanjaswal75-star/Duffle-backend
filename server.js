@@ -5258,7 +5258,6 @@ app.get(
           reward_code,
           expires_at,
           status,
-          used_at,
           created_at,
           question_id
         `)
