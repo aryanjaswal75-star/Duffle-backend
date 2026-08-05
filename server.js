@@ -4834,7 +4834,7 @@ cron.schedule("*/5 * * * *", async () => {
 
 
     // ---------------------------------------
-    // Update all voting statuses
+    // Update voting statuses
     // ---------------------------------------
 
     const {
@@ -4850,12 +4850,12 @@ cron.schedule("*/5 * * * *", async () => {
 
 
     // ---------------------------------------
-    // Calculate winners only if vote count exists
+    // Check vote count questions
     // ---------------------------------------
 
     const {
       data: voteCountQuestions,
-      error: checkError
+      error: voteError
     } = await supabaseAdmin
       .from("voting_questions")
       .select("id")
@@ -4864,41 +4864,60 @@ cron.schedule("*/5 * * * *", async () => {
 
 
 
-    if (checkError) {
-      return;
-    }
-
-
-
-    if (!voteCountQuestions || voteCountQuestions.length === 0) {
+    if (voteError) {
       return;
     }
 
 
 
     // ---------------------------------------
-    // Calculate each finished question
+    // Calculate winners
     // ---------------------------------------
 
-    for (const question of voteCountQuestions) {
-
+    if (
+      voteCountQuestions &&
+      voteCountQuestions.length > 0
+    ) {
 
       const {
         error: calculateError
       } = await supabaseAdmin
         .rpc(
-          "calculate_voting_winner",
-          {
-            p_question_id: question.id
-          }
+          "calculate_all_voting_winners"
         );
 
 
       if (calculateError) {
-        continue;
+        return;
       }
 
+    }
 
+
+
+    // ---------------------------------------
+    // Expire rewards
+    // ---------------------------------------
+
+    const {
+      error: rewardError
+    } = await supabaseAdmin
+      .from("user_rewards")
+      .update({
+        status: "expired"
+      })
+      .eq(
+        "status",
+        "active"
+      )
+      .lte(
+        "expires_at",
+        new Date().toISOString()
+      );
+
+
+    if (rewardError) {
+      return;
     }
 
 
@@ -4909,9 +4928,7 @@ cron.schedule("*/5 * * * *", async () => {
 
   }
 
-
 });
-
 
 // =======================================
 // GET VOTING RESULT
