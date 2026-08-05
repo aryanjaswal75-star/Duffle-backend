@@ -4927,51 +4927,76 @@ app.post(
 
 
 
-      // ----------------------------
-      // Update question totals
-      // ----------------------------
+      
+     // ----------------------------
+// Update question totals
+// ----------------------------
 
-      const {
-        error: rpcError
-      } = await supabaseAdmin.rpc(
-        "increase_voting_stats",
-        {
-
-          p_question_id: questionId,
-          p_power: Number(used_power),
-          p_is_first_vote: isFirstVote
-
-        }
-      );
-
+const {
+  error: rpcError
+} = await supabaseAdmin.rpc(
+  "increase_voting_stats",
+  {
+    p_question_id: questionId,
+    p_power: Number(used_power),
+    p_is_first_vote: isFirstVote
+  }
+);
 
 
-      if(rpcError){
+if (rpcError) {
 
-        return res.status(400).json({
-          error:rpcError.message
-        });
+  return res.status(400).json({
+    error: rpcError.message
+  });
 
-      }
+}
 
 
 
+// ----------------------------
+// Get final user used vote power
+// ----------------------------
 
-      return res.json({
+const {
+  data: finalVote,
+  error: finalVoteError
+} = await supabaseAdmin
+  .from("voting_answers")
+  .select("used_power")
+  .eq("question_id", questionId)
+  .eq("user_id", userId)
+  .single();
 
-        success:true,
 
-        message:
-          "Vote submitted successfully.",
+if (finalVoteError) {
 
-        owned_power:ownedPower,
+  return res.status(400).json({
+    error: finalVoteError.message
+  });
 
-        used_power:Number(used_power),
+}
 
-        remaining_power:
-          remainingPower - Number(used_power)
 
-      });
+const totalUsedVotePower = Number(finalVote.used_power);
+
+
+
+return res.json({
+
+  success: true,
+
+  message:
+    "Vote submitted successfully.",
+
+  owned_power: ownedPower,
+
+  total_used_vote_power: totalUsedVotePower,
+
+  remaining_power:
+    ownedPower - totalUsedVotePower
+
+});
 
 
 
