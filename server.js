@@ -4617,6 +4617,12 @@ app.post(
       const userId = req.user.id;
       const questionId = req.params.questionId;
 
+      if (!req.body) {
+        return res.status(400).json({
+          error: "Request body is missing"
+        });
+      }
+      
       const {
         selected_option,
         used_power
