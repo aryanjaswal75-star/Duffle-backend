@@ -4697,7 +4697,53 @@ app.post(
           error: "Invalid option selected"
         });
       }
+      // ----------------------------
+// Get total owned quantity
+// ----------------------------
 
+const { data: purchases, error: purchaseError } = await supabase
+  .from("purchases")
+  .select("quantity")
+  .eq("user_id", userId)
+  .eq("digital_product_id", question.digital_product_id)
+  .eq("status", "purchased");
+
+if (purchaseError) {
+  return res.status(400).json({
+    error: purchaseError.message
+  });
+}
+
+const ownedPower = (purchases || []).reduce(
+  (sum, row) => sum + Number(row.quantity),
+  0
+);
+
+// ----------------------------
+// Get already used power
+// ----------------------------
+
+const { data: existingVote } = await supabase
+  .from("voting_answers")
+  .select("used_power")
+  .eq("question_id", questionId)
+  .eq("user_id", userId)
+  .maybeSingle();
+
+const alreadyUsed =
+  existingVote ? Number(existingVote.used_power) : 0;
+
+// ----------------------------
+// Remaining power
+// ----------------------------
+
+const remainingPower = ownedPower - alreadyUsed;
+
+if (Number(used_power) > remainingPower) {
+  return res.status(400).json({
+    error: `You only have ${remainingPower} voting power remaining.`
+  });
+}
       // ----------------------------
 // Save / Update vote
 // ----------------------------
