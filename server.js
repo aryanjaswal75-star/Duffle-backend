@@ -5279,19 +5279,13 @@ app.get(
 
       const rewards = (data || []).map(reward => {
 
-        let rewardCode = reward.reward_code;
-      
-        if (reward.status === "expired") {
-          rewardCode = "EXPIRED";
-        }
-
         return {
 
           ...reward,
 
           reward_code:
             reward.status === "expired"
-              ? EXPIRED
+              ? "EXPIRED"
               : reward.reward_code
 
         };
