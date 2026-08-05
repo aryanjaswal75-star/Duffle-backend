@@ -4298,9 +4298,7 @@ app.get(
       // Update voting status
       // =====================================
 
-      const { error: statusError } = await supabaseAdmin
-        .rpc("update_all_voting_status");
-
+      
 
       if (statusError) {
 
@@ -4311,7 +4309,7 @@ app.get(
         });
 
       }
-
+      
 
 
 
@@ -4989,6 +4987,93 @@ app.post(
 
   }
 );
+// =======================================
+// VOTING CRON JOB (EVERY 5 MINUTES)
+// =======================================
+
+cron.schedule("*/5 * * * *", async () => {
+
+  try {
+
+
+    // ---------------------------------------
+    // Update all voting statuses
+    // ---------------------------------------
+
+    const {
+      error: statusError
+    } = await supabaseAdmin
+      .rpc("update_all_voting_status");
+
+
+    if (statusError) {
+      return;
+    }
+
+
+
+    // ---------------------------------------
+    // Calculate winners only if vote count exists
+    // ---------------------------------------
+
+    const {
+      data: voteCountQuestions,
+      error: checkError
+    } = await supabaseAdmin
+      .from("voting_questions")
+      .select("id")
+      .eq("status", "vote count")
+      .is("winning_options", null);
+
+
+
+    if (checkError) {
+      return;
+    }
+
+
+
+    if (!voteCountQuestions || voteCountQuestions.length === 0) {
+      return;
+    }
+
+
+
+    // ---------------------------------------
+    // Calculate each finished question
+    // ---------------------------------------
+
+    for (const question of voteCountQuestions) {
+
+
+      const {
+        error: calculateError
+      } = await supabaseAdmin
+        .rpc(
+          "calculate_voting_winner",
+          {
+            p_question_id: question.id
+          }
+        );
+
+
+      if (calculateError) {
+        continue;
+      }
+
+
+    }
+
+
+
+  } catch (err) {
+
+    return;
+
+  }
+
+
+});
 // =======================================
 // GET VOTING RESULT (PART 2A)
 // Automatically calculate winner after expiry
