@@ -4575,12 +4575,9 @@ app.get(
 
     } catch (err) {
 
-
-     
-
         err
 
-      );
+    };
 
 
 
