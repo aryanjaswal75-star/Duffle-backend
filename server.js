@@ -5011,11 +5011,6 @@ app.get(
         });
 
       }
-
-
-
-
-
       // -----------------------------------
       // Calculate Option Result
       // -----------------------------------
@@ -5046,24 +5041,10 @@ app.get(
 
 
         if (results[vote.selected_option]) {
-
-
-          results[vote.selected_option].voters += 1;
-
-
           results[vote.selected_option].power +=
             Number(vote.used_power);
-
-
         }
-
-
       });
-
-
-
-
-
 
       // -----------------------------------
       // Check Current User Result
@@ -5154,10 +5135,6 @@ app.get(
       }
 
 
-
-
-
-
       // -----------------------------------
       // Response
       // -----------------------------------
@@ -5240,15 +5217,7 @@ app.get(
 
 
     } catch (err) {
-
-
-      console.error(
-        "VOTING RESULT ERROR:",
-        err
-      );
-
-
-      return res.status(500).json({
+   return res.status(500).json({
 
         error: err.message
 
