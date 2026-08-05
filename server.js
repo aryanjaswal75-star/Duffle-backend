@@ -4666,7 +4666,7 @@ app.post(
       const {
         data: question,
         error: questionError
-      } = await supabase
+      } = await supabaseadmin
         .from("voting_questions")
         .select("*")
         .eq("id", questionId)
@@ -4674,8 +4674,6 @@ app.post(
 
 
 
-      console.log("QUESTION DATA:", question);
-      console.log("QUESTION ERROR:", questionError);
 
 
 
