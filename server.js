@@ -5099,9 +5099,10 @@ cron.schedule("*/5 * * * *", async () => {
 
 
 });
+
+
 // =======================================
-// GET VOTING RESULT (PART 2A)
-// Automatically calculate winner after expiry
+// GET VOTING RESULT
 // =======================================
 
 app.get(
@@ -5112,11 +5113,16 @@ app.get(
     try {
 
       const questionId = req.params.questionId;
+
+
       // -----------------------------------
       // Get Question
       // -----------------------------------
 
-      let { data: question, error } = await supabase
+      let {
+        data: question,
+        error
+      } = await supabaseAdmin
         .from("voting_questions")
         .select(`
           id,
@@ -5138,79 +5144,108 @@ app.get(
         .eq("id", questionId)
         .single();
 
+
+
       if (error || !question) {
+
         return res.status(404).json({
           error: "Question not found"
         });
+
       }
-      if (
-  question.status === "vote count" &&
-  question.winning_options === null
-) {
 
-  const { error: rpcError } = await supabase.rpc(
-    "calculate_voting_winner",
-    {
-      p_question_id: questionId
-    }
-  );
 
-  if (rpcError) {
-    return res.status(400).json({
-      error: rpcError.message
-    });
-  }
 
-  // Reload updated question
-  const { data: updatedQuestion, error: reloadError } =
-    await supabase
-      .from("voting_questions")
-      .select("*")
-      .eq("id", questionId)
-      .single();
 
-  if (reloadError) {
-    return res.status(400).json({
-      error: reloadError.message
-    });
-  }
+      // -----------------------------------
+      // Get Votes
+      // -----------------------------------
 
-  question = updatedQuestion;
-}
-        // -----------------------------------
+      const {
+        data: votes,
+        error: votesError
+      } = await supabaseAdmin
+        .from("voting_answers")
+        .select(`
+          selected_option,
+          used_power
+        `)
+        .eq(
+          "question_id",
+          questionId
+        );
+
+
+
+      if (votesError) {
+
+        return res.status(400).json({
+          error: votesError.message
+        });
+
+      }
+
+
+
+
+      // -----------------------------------
       // Calculate Result Per Option
       // -----------------------------------
 
       const results = {};
 
-      question.options.forEach((option, index) => {
 
-        results[index + 1] = {
-          option,
-          voters: 0,
-          power: 0
-        };
 
-      });
+      question.options.forEach(
+        (option, index) => {
 
-      votes.forEach(vote => {
+          results[index + 1] = {
 
-        if (results[vote.selected_option]) {
+            option,
+
+            voters: 0,
+
+            power: 0
+
+          };
+
+        }
+      );
+
+
+
+      (votes || []).forEach(vote => {
+
+
+        if (
+          results[vote.selected_option]
+        ) {
+
 
           results[vote.selected_option].voters += 1;
-          results[vote.selected_option].power += Number(vote.used_power);
+
+
+          results[vote.selected_option].power +=
+            Number(vote.used_power);
+
 
         }
 
+
       });
+
+
+
+
 
       // -----------------------------------
       // Response
       // -----------------------------------
 
-      res.json({
+      return res.json({
 
         success: true,
+
 
         question: {
 
@@ -5222,47 +5257,67 @@ app.get(
 
           options: question.options,
 
-          reward_company: question.reward_company,
+          reward_company:
+            question.reward_company,
 
-          reward_title: question.reward_title,
+          reward_title:
+            question.reward_title,
 
-          reward_type: question.reward_type,
+          reward_type:
+            question.reward_type,
 
-          reward_code: question.reward_code,
+          reward_code:
+            question.reward_code,
 
-          reward_claim_expiry: question.reward_claim_expiry,
+          reward_claim_expiry:
+            question.reward_claim_expiry,
 
-          ends_at: question.ends_at,
+          ends_at:
+            question.ends_at,
 
-          created_at: question.created_at,
+          created_at:
+            question.created_at,
 
-          status: question.status
+          status:
+            question.status
 
         },
 
-        total_voters: question.total_voters,
 
-        total_power: Number(question.total_power),
+        total_voters:
+          Number(question.total_voters || 0),
 
-        winning_options: question.winning_options,
+
+        total_power:
+          Number(question.total_power || 0),
+
+
+        winning_options:
+          question.winning_options,
+
 
         results
 
+
       });
 
-    } catch (err) {
 
-      console.error(err);
 
-      res.status(500).json({
+    } catch(err) {
+
+
+      return res.status(500).json({
+
         error: err.message
+
       });
+
 
     }
 
+
   }
 );
-     
 // =======================================
 // MY REWARDS
 // =======================================
