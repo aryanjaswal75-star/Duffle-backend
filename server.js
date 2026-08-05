@@ -4758,6 +4758,11 @@ if (Number(used_power) > remainingPower) {
 // Save / Update vote
 // ----------------------------
 
+// ----------------------------
+// Save / Update vote
+// ----------------------------
+
+if (!existingVote) {
 
   const { error: voteError } = await supabase
     .from("voting_answers")
@@ -4800,7 +4805,6 @@ if (Number(used_power) > remainingPower) {
   }
 
 }
-
       // ----------------------------
 // Update totals
 // ----------------------------
