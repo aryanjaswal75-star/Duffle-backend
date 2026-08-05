@@ -4377,7 +4377,7 @@ app.get(
         // =====================================
         // COMPLETE
         // =====================================
-        if (q.status === "complete") {
+        if (q.status === "completed") {
           return {
             ...base,
             winning_options:
