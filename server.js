@@ -4611,30 +4611,25 @@ app.post(
   "/api/voting/:questionId/vote",
   requireAuth,
   async (req, res) => {
-
     try {
-
       const userId = req.user.id;
       const questionId = req.params.questionId;
 
-      const {
-        selected_option,
-        used_power
-      } = req.body;
+      const { selected_option, used_power } = req.body;
 
       // ----------------------------
       // Validate input
       // ----------------------------
 
-      if (!selected_option) {
+      if (selected_option === undefined || selected_option === null) {
         return res.status(400).json({
-          error: "selected_option is required"
+          error: "selected_option is required",
         });
       }
 
       if (!used_power || Number(used_power) <= 0) {
         return res.status(400).json({
-          error: "Invalid voting power"
+          error: "Invalid voting power",
         });
       }
 
@@ -4650,7 +4645,7 @@ app.post(
 
       if (error || !question) {
         return res.status(404).json({
-          error: "Question not found"
+          error: "Question not found",
         });
       }
 
@@ -4660,7 +4655,7 @@ app.post(
 
       if (new Date(question.ends_at) <= new Date()) {
         return res.status(400).json({
-          error: "Voting has ended"
+          error: "Voting has ended",
         });
       }
 
@@ -4670,7 +4665,7 @@ app.post(
 
       if (question.winning_options !== null) {
         return res.status(400).json({
-          error: "Voting already completed"
+          error: "Voting already completed",
         });
       }
 
@@ -4683,7 +4678,25 @@ app.post(
         selected_option > question.options.length
       ) {
         return res.status(400).json({
-          error: "Invalid option selected"
+          error: "Invalid option selected",
+        });
+      }
+
+      // ----------------------------
+      // Update totals first
+      // ----------------------------
+
+      const { error: rpcError } = await supabase.rpc(
+        "increase_voting_stats",
+        {
+          p_question_id: questionId,
+          p_power: used_power,
+        }
+      );
+
+      if (rpcError) {
+        return res.status(400).json({
+          error: rpcError.message,
         });
       }
 
@@ -4697,48 +4710,27 @@ app.post(
           question_id: questionId,
           user_id: userId,
           selected_option,
-          used_power
+          used_power,
         });
 
       if (voteError) {
         return res.status(400).json({
-          error: voteError.message
+          error: voteError.message,
         });
       }
 
-      // ----------------------------
-      // Update totals
-      // ----------------------------
-
-      const { error: rpcError } = await supabase.rpc(
-        "increase_voting_stats",
-        {
-          p_question_id: questionId,
-          p_power: used_power
-        }
-      );
-
-      if (rpcError) {
-        return res.status(400).json({
-          error: rpcError.message
-        });
-      }
-
-      res.json({
+      return res.json({
         success: true,
-        message: "Vote submitted successfully."
+        message: "Vote submitted successfully.",
       });
 
     } catch (err) {
-
       console.error(err);
 
-      res.status(500).json({
-        error: err.message
+      return res.status(500).json({
+        error: err.message,
       });
-
     }
-
   }
 );
 // =======================================
@@ -4754,7 +4746,6 @@ app.get(
     try {
 
       const questionId = req.params.questionId;
-
       // -----------------------------------
       // Get Question
       // -----------------------------------
@@ -4772,6 +4763,7 @@ app.get(
           reward_code,
           reward_claim_expiry,
           ends_at,
+          status,
           winning_options,
           total_voters,
           total_power,
@@ -4785,82 +4777,41 @@ app.get(
           error: "Question not found"
         });
       }
-
-      // -----------------------------------
-      // If voting has ended and winners
-      // have not yet been calculated,
-      // calculate them.
-      // -----------------------------------
-
       if (
-        new Date(question.ends_at) <= new Date() &&
-        question.winning_options === null
-      ) {
+  question.status === "vote" &&
+  question.winning_options === null
+) {
 
-        const { error: rpcError } = await supabase.rpc(
-          "calculate_voting_winner",
-          {
-            p_question_id: questionId
-          }
-        );
+  const { error: rpcError } = await supabase.rpc(
+    "calculate_voting_winner",
+    {
+      p_question_id: questionId
+    }
+  );
 
-        if (rpcError) {
-          return res.status(400).json({
-            error: rpcError.message
-          });
-        }
+  if (rpcError) {
+    return res.status(400).json({
+      error: rpcError.message
+    });
+  }
 
-        // Reload updated question
-        const { data: updatedQuestion, error: reloadError } =
-          await supabase
-            .from("voting_questions")
-            .select(`
-              id,
-              title,
-              description,
-              options,
-              reward_title,
-              reward_type,
-              reward_company,
-              reward_code,
-              reward_claim_expiry,
-              ends_at,
-              winning_options,
-              total_voters,
-              total_power,
-              created_at
-            `)
-            .eq("id", questionId)
-            .single();
+  // Reload updated question
+  const { data: updatedQuestion, error: reloadError } =
+    await supabase
+      .from("voting_questions")
+      .select("*")
+      .eq("id", questionId)
+      .single();
 
-        if (reloadError) {
-          return res.status(400).json({
-            error: reloadError.message
-          });
-        }
+  if (reloadError) {
+    return res.status(400).json({
+      error: reloadError.message
+    });
+  }
 
-        question = updatedQuestion;
-      }
-
-      // -----------------------------------
-      // Get all votes
-      // -----------------------------------
-
-      const { data: votes, error: voteError } =
-        await supabase
-          .from("voting_answers")
-          .select(`
-            selected_option,
-            used_power
-          `)
-          .eq("question_id", questionId);
-
-      if (voteError) {
-        return res.status(400).json({
-          error: voteError.message
-        });
-      }
-            // -----------------------------------
+  question = updatedQuestion;
+}
+        // -----------------------------------
       // Calculate Result Per Option
       // -----------------------------------
 
@@ -4881,22 +4832,11 @@ app.get(
         if (results[vote.selected_option]) {
 
           results[vote.selected_option].voters += 1;
-
           results[vote.selected_option].power += Number(vote.used_power);
 
         }
 
       });
-
-      // -----------------------------------
-      // Voting Status
-      // -----------------------------------
-
-      let status = "active";
-
-      if (new Date(question.ends_at) <= new Date()) {
-        status = "completed";
-      }
 
       // -----------------------------------
       // Response
@@ -4922,11 +4862,15 @@ app.get(
 
           reward_type: question.reward_type,
 
+          reward_code: question.reward_code,
+
+          reward_claim_expiry: question.reward_claim_expiry,
+
           ends_at: question.ends_at,
 
           created_at: question.created_at,
 
-          status
+          status: question.status
 
         },
 
@@ -4952,6 +4896,7 @@ app.get(
 
   }
 );
+     
 // =======================================
 // MY REWARDS
 // =======================================
