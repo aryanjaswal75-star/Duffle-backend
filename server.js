@@ -4699,49 +4699,88 @@ app.post(
       }
 
       // ----------------------------
-      // Save vote
+// Save / Update vote
+// ----------------------------
+
+const { data: existingVote, error: existingVoteError } =
+  await supabase
+    .from("voting_answers")
+    .select("*")
+    .eq("question_id", questionId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+if (existingVoteError) {
+  return res.status(400).json({
+    error: existingVoteError.message
+  });
+}
+
+let isFirstVote = false;
+
+if (!existingVote) {
+
+  isFirstVote = true;
+
+  const { error: voteError } = await supabase
+    .from("voting_answers")
+    .insert({
+      question_id: questionId,
+      user_id: userId,
+      selected_option,
+      used_power
+    });
+
+  if (voteError) {
+    return res.status(400).json({
+      error: voteError.message
+    });
+  }
+
+} else {
+
+  // User cannot change option
+  if (existingVote.selected_option !== selected_option) {
+    return res.status(400).json({
+      error: "You cannot change your selected option."
+    });
+  }
+
+  const newPower =
+    Number(existingVote.used_power) + Number(used_power);
+
+  const { error: updateError } = await supabase
+    .from("voting_answers")
+    .update({
+      used_power: newPower
+    })
+    .eq("id", existingVote.id);
+
+  if (updateError) {
+    return res.status(400).json({
+      error: updateError.message
+    });
+  }
+
+}
+
       // ----------------------------
+// Update totals
+// ----------------------------
 
-      const { error: voteError } = await supabase
-        .from("voting_answers")
-        .insert({
-          question_id: questionId,
-          user_id: userId,
-          selected_option,
-          used_power
-        });
+const { error: rpcError } = await supabase.rpc(
+  "increase_voting_stats",
+  {
+    p_question_id: questionId,
+    p_power: used_power
+  }
+);
 
-      if (voteError) {
-        return res.status(400).json({
-          error: voteError.message
-        });
-      }
-
-      // ----------------------------
-      // Update totals
-      // ----------------------------
-
-      const { error: rpcError } = await supabase.rpc(
-        "increase_voting_stats",
-        {
-          p_question_id: questionId,
-          p_power: used_power
-        }
-      );
-
-      if (rpcError) {
-
-        // Optional: remove inserted vote if stats update fails
-        await supabase
-          .from("voting_answers")
-          .delete()
-          .eq("question_id", questionId)
-          .eq("user_id", userId);
-
-        return res.status(400).json({
-          error: rpcError.message
-        });
-      }
+if (rpcError) {
+  return res.status(400).json({
+    error: rpcError.message
+  });
+}
 
       return res.json({
         success: true,
