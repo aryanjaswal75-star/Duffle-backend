@@ -5291,7 +5291,7 @@ app.get(
 
           reward_code:
             reward.status === "expired"
-              ? null
+              ? EXPIRED
               : reward.reward_code
 
         };
