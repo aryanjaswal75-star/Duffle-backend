@@ -4778,7 +4778,7 @@ app.get(
         });
       }
       if (
-  question.status === "vote" &&
+  question.status === "vote count" &&
   question.winning_options === null
 ) {
 
