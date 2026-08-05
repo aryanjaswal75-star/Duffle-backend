@@ -5267,23 +5267,55 @@ app.get(
           ascending: false
         });
 
+
       if (error) {
+
         return res.status(400).json({
           error: error.message
         });
+
       }
 
-      res.json({
-        success: true,
-        rewards: data
+
+      const rewards = (data || []).map(reward => {
+      let rewardCode = reward.reward_code;
+
+  if (
+    reward.status === "expired" &&
+    rewardCode
+  ) {
+    rewardCode = `EXPIRED`;
+  }
+        return {
+
+          ...reward,
+
+          reward_code:
+            reward.status === "expired"
+              ? null
+              : reward.reward_code
+
+        };
+
       });
+
+
+
+      return res.json({
+
+        success: true,
+
+        rewards
+
+      });
+
 
     } catch (err) {
 
-      console.error(err);
+      return res.status(500).json({
 
-      res.status(500).json({
         error: err.message
+
       });
 
     }
