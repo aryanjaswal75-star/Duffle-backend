@@ -4298,7 +4298,7 @@ app.get(
       // Update voting status
       // =====================================
 
-      const { error: statusError } = await supabase
+      const { error: statusError } = await supabaseAdmin
         .rpc("update_all_voting_status");
 
 
