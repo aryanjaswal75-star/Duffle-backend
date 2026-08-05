@@ -4611,11 +4611,16 @@ app.post(
   "/api/voting/:questionId/vote",
   requireAuth,
   async (req, res) => {
+
     try {
+
       const userId = req.user.id;
       const questionId = req.params.questionId;
 
-      const { selected_option, used_power } = req.body;
+      const {
+        selected_option,
+        used_power
+      } = req.body;
 
       // ----------------------------
       // Validate input
@@ -4623,13 +4628,26 @@ app.post(
 
       if (selected_option === undefined || selected_option === null) {
         return res.status(400).json({
-          error: "selected_option is required",
+          error: "selected_option is required"
         });
       }
 
       if (!used_power || Number(used_power) <= 0) {
         return res.status(400).json({
-          error: "Invalid voting power",
+          error: "Invalid voting power"
+        });
+      }
+
+      // ----------------------------
+      // Update voting statuses
+      // ----------------------------
+
+      const { error: statusError } =
+        await supabase.rpc("update_all_voting_status");
+
+      if (statusError) {
+        return res.status(400).json({
+          error: statusError.message
         });
       }
 
@@ -4645,17 +4663,17 @@ app.post(
 
       if (error || !question) {
         return res.status(404).json({
-          error: "Question not found",
+          error: "Question not found"
         });
       }
 
       // ----------------------------
-      // Voting expired?
+      // Voting must be active
       // ----------------------------
 
-      if (new Date(question.ends_at) <= new Date()) {
+      if (question.status !== "active") {
         return res.status(400).json({
-          error: "Voting has ended",
+          error: "Voting is not active"
         });
       }
 
@@ -4665,7 +4683,7 @@ app.post(
 
       if (question.winning_options !== null) {
         return res.status(400).json({
-          error: "Voting already completed",
+          error: "Voting already completed"
         });
       }
 
@@ -4678,25 +4696,7 @@ app.post(
         selected_option > question.options.length
       ) {
         return res.status(400).json({
-          error: "Invalid option selected",
-        });
-      }
-
-      // ----------------------------
-      // Update totals first
-      // ----------------------------
-
-      const { error: rpcError } = await supabase.rpc(
-        "increase_voting_stats",
-        {
-          p_question_id: questionId,
-          p_power: used_power,
-        }
-      );
-
-      if (rpcError) {
-        return res.status(400).json({
-          error: rpcError.message,
+          error: "Invalid option selected"
         });
       }
 
@@ -4710,27 +4710,56 @@ app.post(
           question_id: questionId,
           user_id: userId,
           selected_option,
-          used_power,
+          used_power
         });
 
       if (voteError) {
         return res.status(400).json({
-          error: voteError.message,
+          error: voteError.message
+        });
+      }
+
+      // ----------------------------
+      // Update totals
+      // ----------------------------
+
+      const { error: rpcError } = await supabase.rpc(
+        "increase_voting_stats",
+        {
+          p_question_id: questionId,
+          p_power: used_power
+        }
+      );
+
+      if (rpcError) {
+
+        // Optional: remove inserted vote if stats update fails
+        await supabase
+          .from("voting_answers")
+          .delete()
+          .eq("question_id", questionId)
+          .eq("user_id", userId);
+
+        return res.status(400).json({
+          error: rpcError.message
         });
       }
 
       return res.json({
         success: true,
-        message: "Vote submitted successfully.",
+        message: "Vote submitted successfully."
       });
 
     } catch (err) {
+
       console.error(err);
 
       return res.status(500).json({
-        error: err.message,
+        error: err.message
       });
+
     }
+
   }
 );
 // =======================================
