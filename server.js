@@ -4648,14 +4648,6 @@ app.post(
       // Update voting statuses
       // ----------------------------
 
-      const { error: statusError } =
-        await supabase.rpc("update_all_voting_status");
-
-      if (statusError) {
-        return res.status(400).json({
-          error: statusError.message
-        });
-      }
 
       // ----------------------------
       // Get question
