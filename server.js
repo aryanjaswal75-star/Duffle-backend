@@ -5139,78 +5139,72 @@ app.get(
 
       return res.json({
 
-        success: true,
+  success: true,
 
 
-        question: {
+  question: {
 
-          id:
-            question.id,
+    id: question.id,
 
-          title:
-            question.title,
+    title: question.title,
 
-          description:
-            question.description,
+    description: question.description,
 
-          options:
-            question.options,
+    options: question.options,
 
+    ends_at: question.ends_at,
 
-          reward_company:
-            question.reward_company,
+    created_at: question.created_at,
 
+    status: question.status
 
-          reward_title:
-            question.reward_title,
+  },
 
 
-          reward_type:
-            question.reward_type,
+  total_voters:
+    Number(question.total_voters || 0),
 
 
-          reward_code:
-            question.reward_code,
+  total_power:
+    Number(question.total_power || 0),
 
 
-          reward_claim_expiry:
-            question.reward_claim_expiry,
+  winning_options:
+    question.winning_options,
 
 
-          ends_at:
-            question.ends_at,
+  user_result:
+    userResult,
 
 
-          created_at:
-            question.created_at,
+  ...(userResult.winner && {
+
+    reward: {
+
+      reward_company:
+        question.reward_company,
+
+      reward_title:
+        question.reward_title,
+
+      reward_type:
+        question.reward_type,
+
+      reward_code:
+        question.reward_code,
+
+      reward_claim_expiry:
+        question.reward_claim_expiry
+
+    }
+
+  }),
 
 
-          status:
-            question.status
-
-        },
+  results
 
 
-        total_voters:
-          Number(question.total_voters || 0),
-
-
-        total_power:
-          Number(question.total_power || 0),
-
-
-        winning_options:
-          question.winning_options,
-
-
-        user_result:
-          userResult,
-
-
-        results
-
-
-      });
+});
 
 
 
