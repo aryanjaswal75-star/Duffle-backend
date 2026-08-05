@@ -4617,26 +4617,17 @@ app.post(
       const userId = req.user.id;
       const questionId = req.params.questionId;
 
-      console.log("USER:", userId);
-      console.log("QUESTION ID:", questionId);
-
-
-      // ----------------------------
-      // Validate body
-      // ----------------------------
-
-      if (!req.body) {
-        return res.status(400).json({
-          error: "Request body is missing"
-        });
-      }
-
 
       const {
         selected_option,
         used_power
       } = req.body;
 
+
+
+      // ----------------------------
+      // Validate input
+      // ----------------------------
 
       if (
         selected_option === undefined ||
@@ -4674,9 +4665,6 @@ app.post(
 
 
 
-
-
-
       if (questionError) {
         return res.status(400).json({
           error: questionError.message
@@ -4684,33 +4672,29 @@ app.post(
       }
 
 
+
       if (!question) {
         return res.status(404).json({
-          error: "Question not found",
-          questionId
+          error: "Question not found"
         });
       }
 
 
 
       // ----------------------------
-      // Check active status
+      // Check voting status
       // ----------------------------
 
       if (question.status !== "active") {
 
         return res.status(400).json({
           error: "Voting is not active",
-          current_status: question.status
+          status: question.status
         });
 
       }
 
 
-
-      // ----------------------------
-      // Winner completed?
-      // ----------------------------
 
       if (question.winning_options !== null) {
 
@@ -4722,8 +4706,9 @@ app.post(
 
 
 
+
       // ----------------------------
-      // Option validation
+      // Validate option
       // ----------------------------
 
       if (
@@ -4739,19 +4724,26 @@ app.post(
 
 
 
+
       // ----------------------------
-      // Get owned quantity
+      // Get user ownership
       // ----------------------------
 
       const {
         data: purchases,
         error: purchaseError
-      } = await supabase
+      } = await supabaseAdmin
         .from("purchases")
         .select("quantity")
         .eq("user_id", userId)
-        .eq("digital_product_id", question.digital_product_id)
-        .eq("status", "purchased");
+        .eq(
+          "digital_product_id",
+          question.digital_product_id
+        )
+        .eq(
+          "status",
+          "purchased"
+        );
 
 
 
@@ -4785,26 +4777,33 @@ app.post(
 
 
 
+
       // ----------------------------
       // Existing vote
       // ----------------------------
 
       const {
         data: existingVote,
-        error: existingVoteError
-      } = await supabase
+        error: existingError
+      } = await supabaseAdmin
         .from("voting_answers")
         .select("*")
-        .eq("question_id", questionId)
-        .eq("user_id", userId)
+        .eq(
+          "question_id",
+          questionId
+        )
+        .eq(
+          "user_id",
+          userId
+        )
         .maybeSingle();
 
 
 
-      if (existingVoteError) {
+      if (existingError) {
 
         return res.status(400).json({
-          error: existingVoteError.message
+          error: existingError.message
         });
 
       }
@@ -4823,7 +4822,9 @@ app.post(
 
 
 
-      if (Number(used_power) > remainingPower) {
+      if (
+        Number(used_power) > remainingPower
+      ) {
 
         return res.status(400).json({
           error:
@@ -4834,23 +4835,23 @@ app.post(
 
 
 
-
-      // ----------------------------
-      // Insert / Update vote
-      // ----------------------------
-
       let isFirstVote = false;
 
 
 
+      // ----------------------------
+      // Insert vote
+      // ----------------------------
+
       if (!existingVote) {
+
 
         isFirstVote = true;
 
 
         const {
           error: insertError
-        } = await supabase
+        } = await supabaseAdmin
           .from("voting_answers")
           .insert({
 
@@ -4876,6 +4877,7 @@ app.post(
       } else {
 
 
+        // cannot change option
 
         if (
           existingVote.selected_option !== selected_option
@@ -4898,22 +4900,25 @@ app.post(
 
 
         const {
-          error: updateError
-        } = await supabase
+          error:updateError
+        } = await supabaseAdmin
           .from("voting_answers")
           .update({
 
-            used_power: newPower
+            used_power:newPower
 
           })
-          .eq("id", existingVote.id);
+          .eq(
+            "id",
+            existingVote.id
+          );
 
 
 
-        if (updateError) {
+        if(updateError){
 
           return res.status(400).json({
-            error: updateError.message
+            error:updateError.message
           });
 
         }
@@ -4925,7 +4930,7 @@ app.post(
 
 
       // ----------------------------
-      // Update totals
+      // Update question totals
       // ----------------------------
 
       const {
@@ -4935,7 +4940,7 @@ app.post(
         {
 
           p_question_id: questionId,
-          p_power: used_power,
+          p_power: Number(used_power),
           p_is_first_vote: isFirstVote
 
         }
@@ -4943,10 +4948,10 @@ app.post(
 
 
 
-      if (rpcError) {
+      if(rpcError){
 
         return res.status(400).json({
-          error: rpcError.message
+          error:rpcError.message
         });
 
       }
@@ -4956,12 +4961,14 @@ app.post(
 
       return res.json({
 
-        success: true,
+        success:true,
 
         message:
           "Vote submitted successfully.",
 
-        used_power,
+        owned_power:ownedPower,
+
+        used_power:Number(used_power),
 
         remaining_power:
           remainingPower - Number(used_power)
@@ -4970,14 +4977,11 @@ app.post(
 
 
 
-    } catch (err) {
-
-      console.error(err);
-
+    } catch(err){
 
       return res.status(500).json({
 
-        error: err.message
+        error:err.message
 
       });
 
