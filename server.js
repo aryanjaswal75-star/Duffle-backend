@@ -5103,10 +5103,6 @@ cron.schedule("*/5 * * * *", async () => {
 // GET VOTING RESULT
 // =======================================
 
-// =======================================
-// GET VOTING RESULT
-// =======================================
-
 app.get(
   "/api/voting/:questionId/result",
   requireAuth,
@@ -5115,9 +5111,7 @@ app.get(
     try {
 
       const userId = req.user.id;
-
       const questionId = req.params.questionId;
-
 
 
       // -----------------------------------
@@ -5126,7 +5120,7 @@ app.get(
 
       const {
         data: question,
-        error
+        error: questionError
       } = await supabaseAdmin
         .from("voting_questions")
         .select(`
@@ -5151,7 +5145,7 @@ app.get(
 
 
 
-      if (error || !question) {
+      if (questionError || !question) {
 
         return res.status(404).json({
           error: "Question not found"
@@ -5168,21 +5162,16 @@ app.get(
       if (question.status !== "completed") {
 
         return res.status(400).json({
-
           error: "Voting result is not available yet.",
-
           status: question.status
-
         });
 
       }
 
 
 
-
-
       // -----------------------------------
-      // Get Votes
+      // Get All Votes
       // -----------------------------------
 
       const {
@@ -5214,7 +5203,7 @@ app.get(
 
 
       // -----------------------------------
-      // Calculate Result Per Option
+      // Calculate Option Result
       // -----------------------------------
 
       const results = {};
@@ -5226,7 +5215,7 @@ app.get(
 
           results[index + 1] = {
 
-            option,
+            option: option,
 
             voters: 0,
 
@@ -5239,12 +5228,10 @@ app.get(
 
 
 
-
-
       (votes || []).forEach(vote => {
 
 
-        if(results[vote.selected_option]) {
+        if (results[vote.selected_option]) {
 
 
           results[vote.selected_option].voters += 1;
@@ -5264,9 +5251,8 @@ app.get(
 
 
 
-
       // -----------------------------------
-      // Check User Winner
+      // Check Current User Result
       // -----------------------------------
 
       const {
@@ -5289,32 +5275,27 @@ app.get(
 
 
 
-
-      if(userVoteError){
+      if (userVoteError) {
 
         return res.status(400).json({
-
-          error:userVoteError.message
-
+          error: userVoteError.message
         });
 
       }
 
 
 
-
       let userResult = {
 
-        winner:false,
+        winner: false,
 
-        message:"You did not win"
+        message: "You did not win"
 
       };
 
 
 
-
-      if(
+      if (
 
         userVote &&
 
@@ -5324,14 +5305,15 @@ app.get(
           userVote.selected_option
         )
 
-      ){
+      ) {
 
 
-        if(question.reward_code){
+        if (question.reward_code) {
+
 
           userResult = {
 
-            winner:true,
+            winner: true,
 
             message:
               "Your reward is in reward inventory"
@@ -5344,7 +5326,7 @@ app.get(
 
           userResult = {
 
-            winner:true,
+            winner: true,
 
             message:
               "You are a winner"
@@ -5362,30 +5344,25 @@ app.get(
 
 
 
-
       // -----------------------------------
       // Response
       // -----------------------------------
 
       return res.json({
 
-        success:true,
+        success: true,
 
 
-        question:{
-
+        question: {
 
           id:
             question.id,
 
-
           title:
             question.title,
 
-
           description:
             question.description,
-
 
           options:
             question.options,
@@ -5422,7 +5399,6 @@ app.get(
           status:
             question.status
 
-
         },
 
 
@@ -5430,23 +5406,16 @@ app.get(
           Number(question.total_voters || 0),
 
 
-
         total_power:
           Number(question.total_power || 0),
-
 
 
         winning_options:
           question.winning_options,
 
 
-
         user_result:
-
-
-
           userResult,
-
 
 
         results
@@ -5456,18 +5425,23 @@ app.get(
 
 
 
-    } catch(err) {
+    } catch (err) {
+
+
+      console.error(
+        "VOTING RESULT ERROR:",
+        err
+      );
 
 
       return res.status(500).json({
 
-        error:err.message
+        error: err.message
 
       });
 
 
     }
-
 
   }
 );
