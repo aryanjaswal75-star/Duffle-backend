@@ -4306,7 +4306,17 @@ app.get(
           winning_options,
           total_voters,
           total_power,
-          created_at
+          created_at,
+          
+          digital_product_id (
+            id,
+            name,
+            symbol,
+            image_url,
+            all_images,
+            price,
+            description
+          )
         `)
          .neq(
           "status",
@@ -4374,8 +4384,7 @@ app.get(
             ...base,
             winning_options:
               q.winning_options,
-            total_voters:
-              Number(q.total_voters || 0),
+            
             total_power:
               Number(q.total_power || 0),
             reward_message:
