@@ -4060,12 +4060,14 @@ app.post(
   requireAuth,
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
+
     try {
+
       const adminId = req.user.id;
 
-      const {
-        digital_product_symbol,
 
+      const {
+        digital_product_id,
         title,
         description,
         options,
@@ -4077,232 +4079,169 @@ app.post(
         reward_claim_expiry,
 
         starts_at,
-        ends_at,
+        ends_at
+
       } = req.body;
+
+
 
       // -------------------------
       // Validation
       // -------------------------
 
-      if (!digital_product_symbol?.trim()) {
+      if (!digital_product_id) {
         return res.status(400).json({
-          error: "digital_product_symbol is required",
+          error: "digital_product_id is required"
         });
       }
+
 
       if (!title?.trim()) {
         return res.status(400).json({
-          error: "Title is required",
+          error: "Title is required"
         });
       }
+
 
       if (!Array.isArray(options) || options.length < 2) {
         return res.status(400).json({
-          error: "Minimum 2 options required",
+          error: "Minimum 2 options required"
         });
       }
 
-      // -------------------------
-      // Clean Options
-      // -------------------------
 
-      const cleanOptions = options
-        .map((option) =>
-          typeof option === "string"
-            ? option.trim()
-            : ""
-        )
-        .filter(Boolean);
-
-      if (cleanOptions.length < 2) {
+      if (!starts_at || !ends_at) {
         return res.status(400).json({
-          error: "Minimum 2 valid options required",
+          error: "Start and end time are required"
         });
       }
 
-      // -------------------------
-      // Check Duplicate Options
-      // -------------------------
 
-      const normalizedOptions = cleanOptions.map(
-        (option) => option.toLowerCase()
-      );
-
-      if (
-        new Set(normalizedOptions).size !==
-        normalizedOptions.length
-      ) {
-        return res.status(400).json({
-          error: "Voting options must be unique",
-        });
-      }
-
-      // -------------------------
-      // Validate Dates
-      // -------------------------
-
-      if (!starts_at) {
-        return res.status(400).json({
-          error: "starts_at is required",
-        });
-      }
-
-      if (!ends_at) {
-        return res.status(400).json({
-          error: "ends_at is required",
-        });
-      }
 
       const startTime = new Date(starts_at);
       const endTime = new Date(ends_at);
 
+
+
       if (isNaN(startTime.getTime())) {
         return res.status(400).json({
-          error: "Invalid starts_at",
+          error: "Invalid starts_at"
         });
       }
+
 
       if (isNaN(endTime.getTime())) {
         return res.status(400).json({
-          error: "Invalid ends_at",
+          error: "Invalid ends_at"
         });
       }
+
 
       if (startTime >= endTime) {
         return res.status(400).json({
-          error: "starts_at must be before ends_at",
+          error: "starts_at must be before ends_at"
         });
       }
+
 
       if (endTime <= new Date()) {
         return res.status(400).json({
-          error: "ends_at must be in future",
+          error: "ends_at must be in future"
         });
       }
 
-      // -------------------------
-      // Find Product By Symbol
-      // -------------------------
 
-      const symbol = digital_product_symbol
-        .trim()
-        .toUpperCase();
-
-      const {
-        data: product,
-        error: productError,
-      } = await supabase
-        .from("products")
-        .select("id, symbol")
-        .eq("symbol", symbol)
-        .single();
-
-      if (productError) {
-        console.error(
-          "Product lookup error:",
-          productError
-        );
-
-        return res.status(500).json({
-          error: "Failed to find product",
-        });
-      }
-
-      if (!product) {
-        return res.status(404).json({
-          error: `Product "${symbol}" not found`,
-        });
-      }
 
       // -------------------------
-      // Create Voting Question
+      // Create Question
       // -------------------------
 
-      const {
-        data,
-        error,
-      } = await supabase
-        .from("voting_questions")
-        .insert({
-          // DB still stores PRODUCT ID
-          digital_product_id: product.id,
+      const { data, error } =
+        await supabaseAdmin
+          .from("voting_questions")
+          .insert({
 
-          created_by: adminId,
+            digital_product_id,
 
-          title: title.trim(),
+            created_by: adminId,
 
-          description:
-            description?.trim() || null,
+            title: title.trim(),
 
-          options: cleanOptions,
+            description:
+              description?.trim() || null,
 
-          reward_company:
-            reward_company?.trim() || null,
+            options,
 
-          reward_title:
-            reward_title?.trim() || null,
 
-          reward_type:
-            reward_type?.trim() || null,
+            reward_company:
+              reward_company || null,
 
-          reward_code:
-            reward_code?.trim() || null,
 
-          reward_claim_expiry:
-            reward_claim_expiry || null,
+            reward_title:
+              reward_title || null,
 
-          starts_at:
-            startTime.toISOString(),
 
-          ends_at:
-            endTime.toISOString(),
+            reward_type:
+              reward_type || null,
 
-          status: "scheduled",
-        })
-        .select()
-        .single();
 
-      // -------------------------
-      // Database Error
-      // -------------------------
+            reward_code:
+              reward_code || null,
+
+
+            reward_claim_expiry:
+              reward_claim_expiry || null,
+
+
+            starts_at:
+              startTime.toISOString(),
+
+
+            ends_at:
+              endTime.toISOString(),
+
+
+            status: "scheduled"
+
+          })
+          .select()
+          .single();
+
+
 
       if (error) {
-        console.error(
-          "Create voting question error:",
-          error
-        );
 
         return res.status(400).json({
-          error: error.message,
+          error: error.message
         });
+
       }
 
-      // -------------------------
-      // Success
-      // -------------------------
+
 
       return res.status(201).json({
+
         success: true,
 
         message:
           "Voting question created successfully.",
 
-        question_id: data.id,
+        question: data
 
-        question: data,
       });
+
+
+
     } catch (err) {
-      console.error(
-        "Create voting question error:",
-        err
-      );
+
+      console.error(err);
 
       return res.status(500).json({
-        error:
-          err?.message ??
-          "Internal server error",
+        error: err.message
       });
+
     }
+
   }
 );
 // =======================================
