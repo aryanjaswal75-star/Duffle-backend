@@ -3408,67 +3408,44 @@ app.get(
   async (req, res) => {
     try {
       // ==========================================
-      // 1. TOTAL ALREADY WITHDRAWN
-      //    Only successfully processed payouts
+      // GET ALL SELLER PAYOUTS
       // ==========================================
-      const {
-        data: payoutRows,
-        error: payoutError,
-      } = await supabaseAdmin
+      const { data: payouts, error } = await supabaseAdmin
         .from("seller_payouts")
-        .select("amount, status")
-        .eq("status", "processed");
+        .select("amount, status");
 
-      if (payoutError) {
+      if (error) {
         return res.status(400).json({
           success: false,
-          error: payoutError.message,
+          error: error.message,
         });
       }
 
-      const totalWithdrawn = (payoutRows || []).reduce(
-        (sum, row) => {
-          return sum + Number(row.amount || 0);
-        },
-        0
-      );
+      // ==========================================
+      // ALREADY WITHDRAWN
+      // processed = successfully withdrawn
+      // ==========================================
+      const totalWithdrawn = (payouts || [])
+        .filter((row) => row.status === "processed")
+        .reduce(
+          (sum, row) => sum + Number(row.amount || 0),
+          0
+        );
 
       // ==========================================
-      // 2. TOTAL CURRENTLY WITHDRAWABLE
-      //    Money users can withdraw but
-      //    have NOT withdrawn yet
+      // CURRENTLY WITHDRAWABLE
+      // initiated = payout requested / pending
       // ==========================================
-      const {
-        data: users,
-        error: usersError,
-      } = await supabaseAdmin
-        .from("users")
-        .select("withdrawable_balance");
+      const totalWithdrawable = (payouts || [])
+        .filter((row) => row.status === "initiated")
+        .reduce(
+          (sum, row) => sum + Number(row.amount || 0),
+          0
+        );
 
-      if (usersError) {
-        return res.status(400).json({
-          success: false,
-          error: usersError.message,
-        });
-      }
-
-      const totalWithdrawable = (users || []).reduce(
-        (sum, user) => {
-          return sum + Number(user.withdrawable_balance || 0);
-        },
-        0
-      );
-
-      // ==========================================
-      // 3. RESPONSE
-      // ==========================================
       return res.json({
         success: true,
-
-        // Users can withdraw this amount now
         total_withdrawable: totalWithdrawable,
-
-        // Users have already withdrawn this amount
         total_withdrawn: totalWithdrawn,
       });
 
