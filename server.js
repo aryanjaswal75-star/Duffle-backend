@@ -3398,12 +3398,9 @@ app.post(
     }
   }
 );
-// ======================================================
-// ADMIN ONLY - TOTAL WITHDRAWABLE SELLER PAYOUT
-// ======================================================
-// ======================================================
-// ADMIN ONLY - TOTAL SELLER PAYOUTS
-// ======================================================
+// =======================================
+// GET TOTAL SELLER PAYOUT SUMMARY (ADMIN)
+// =======================================
 app.get(
   "/api/admin/seller-payouts/total",
   requireAuth,
@@ -3412,12 +3409,15 @@ app.get(
     try {
       // ==========================================
       // 1. TOTAL ALREADY WITHDRAWN
+      //    Only successfully processed payouts
       // ==========================================
-      const { data: payoutRows, error: payoutError } =
-        await supabaseAdmin
-          .from("seller_payouts")
-          .select("amount, status")
-          .eq("status", "processed");
+      const {
+        data: payoutRows,
+        error: payoutError,
+      } = await supabaseAdmin
+        .from("seller_payouts")
+        .select("amount, status")
+        .eq("status", "processed");
 
       if (payoutError) {
         return res.status(400).json({
@@ -3427,17 +3427,23 @@ app.get(
       }
 
       const totalWithdrawn = (payoutRows || []).reduce(
-        (sum, row) => sum + Number(row.amount || 0),
+        (sum, row) => {
+          return sum + Number(row.amount || 0);
+        },
         0
       );
 
       // ==========================================
       // 2. TOTAL CURRENTLY WITHDRAWABLE
+      //    Money users can withdraw but
+      //    have NOT withdrawn yet
       // ==========================================
-      const { data: users, error: usersError } =
-        await supabaseAdmin
-          .from("users")
-          .select("withdrawable_balance");
+      const {
+        data: users,
+        error: usersError,
+      } = await supabaseAdmin
+        .from("users")
+        .select("withdrawable_balance");
 
       if (usersError) {
         return res.status(400).json({
@@ -3447,20 +3453,26 @@ app.get(
       }
 
       const totalWithdrawable = (users || []).reduce(
-        (sum, user) =>
-          sum + Number(user.withdrawable_balance || 0),
+        (sum, user) => {
+          return sum + Number(user.withdrawable_balance || 0);
+        },
         0
       );
 
       // ==========================================
-      // RESPONSE
+      // 3. RESPONSE
       // ==========================================
       return res.json({
         success: true,
+
+        // Users can withdraw this amount now
         total_withdrawable: totalWithdrawable,
+
+        // Users have already withdrawn this amount
         total_withdrawn: totalWithdrawn,
       });
-    } catch (err: unknown) {
+
+    } catch (err) {
       console.error(
         "[SELLER PAYOUT SUMMARY ERROR]",
         err
