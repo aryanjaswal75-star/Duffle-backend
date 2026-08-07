@@ -3410,44 +3410,68 @@ app.get(
   requireAdminHierarchy(["admin"]),
   async (req, res) => {
     try {
-      const { data, error } = await supabaseAdmin
-        .from("seller_payouts")
-        .select("amount, status");
+      // ==========================================
+      // 1. TOTAL ALREADY WITHDRAWN
+      // ==========================================
+      const { data: payoutRows, error: payoutError } =
+        await supabaseAdmin
+          .from("seller_payouts")
+          .select("amount, status")
+          .eq("status", "processed");
 
-      if (error) {
+      if (payoutError) {
         return res.status(400).json({
           success: false,
-          error: error.message,
+          error: payoutError.message,
         });
       }
 
-      const rows = data || [];
-
-      // 🔥 TOTAL ALL PAYOUTS (ALL USERS)
-      const totalPayoutAmount = rows.reduce(
+      const totalWithdrawn = (payoutRows || []).reduce(
         (sum, row) => sum + Number(row.amount || 0),
         0
       );
 
-      // 🔥 TOTAL WITHDRAWN ONLY (processed)
-      const totalWithdrawAmount = rows
-        .filter((row) => row.status === "initiated")
-        .reduce(
-          (sum, row) => sum + Number(row.amount || 0),
-          0
-        );
+      // ==========================================
+      // 2. TOTAL CURRENTLY WITHDRAWABLE
+      // ==========================================
+      const { data: users, error: usersError } =
+        await supabaseAdmin
+          .from("users")
+          .select("withdrawable_balance");
 
+      if (usersError) {
+        return res.status(400).json({
+          success: false,
+          error: usersError.message,
+        });
+      }
+
+      const totalWithdrawable = (users || []).reduce(
+        (sum, user) =>
+          sum + Number(user.withdrawable_balance || 0),
+        0
+      );
+
+      // ==========================================
+      // RESPONSE
+      // ==========================================
       return res.json({
         success: true,
-        total_payout_amount: totalPayoutAmount,
-        total_withdraw_amount: totalWithdrawAmount,
+        total_withdrawable: totalWithdrawable,
+        total_withdrawn: totalWithdrawn,
       });
-    } catch (err) {
-      console.error("[SELLER PAYOUT SUMMARY ERROR]", err);
+    } catch (err: unknown) {
+      console.error(
+        "[SELLER PAYOUT SUMMARY ERROR]",
+        err
+      );
 
       return res.status(500).json({
         success: false,
-        error: err.message,
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to get payout summary.",
       });
     }
   }
