@@ -4162,21 +4162,22 @@ app.post(
       // Product exists
       // -------------------------
 
+      const symbol = digital_product_symbol
+        .trim()
+        .toUpperCase();
+      
       const { data: product, error: productError } =
         await supabase
           .from("products")
-          .select("id")
-          .eq("id", digital_product_id)
+          .select("id, symbol")
+          .eq("symbol", symbol)
           .single();
-
-
-
+      
       if (productError || !product) {
         return res.status(404).json({
-          error: "Product not found"
+          error: `Product "${symbol}" not found`,
         });
       }
-
 
 
 
@@ -4188,7 +4189,7 @@ app.post(
         .from("voting_questions")
         .insert({
 
-          digital_product_id,
+          digital_product_id: product.id,
 
           created_by: adminId,
 
