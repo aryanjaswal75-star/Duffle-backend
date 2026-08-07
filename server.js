@@ -4067,7 +4067,8 @@ app.post(
 
 
       const {
-        digital_product_id,
+        digital_product_symbol,
+
         title,
         description,
         options,
@@ -4089,9 +4090,9 @@ app.post(
       // Validation
       // -------------------------
 
-      if (!digital_product_id) {
+      if (!digital_product_symbol?.trim()) {
         return res.status(400).json({
-          error: "digital_product_id is required"
+          error: "digital_product_symbol is required"
         });
       }
 
@@ -4110,9 +4111,16 @@ app.post(
       }
 
 
-      if (!starts_at || !ends_at) {
+      if (!starts_at) {
         return res.status(400).json({
-          error: "Start and end time are required"
+          error: "starts_at is required"
+        });
+      }
+
+
+      if (!ends_at) {
+        return res.status(400).json({
+          error: "ends_at is required"
         });
       }
 
@@ -4153,59 +4161,111 @@ app.post(
 
 
       // -------------------------
-      // Create Question
+      // Find Product By Symbol
       // -------------------------
 
-      const { data, error } =
-        await supabaseAdmin
-          .from("voting_questions")
-          .insert({
-
-            digital_product_id,
-
-            created_by: adminId,
-
-            title: title.trim(),
-
-            description:
-              description?.trim() || null,
-
-            options,
+      const symbol =
+        digital_product_symbol
+          .trim()
+          .toUpperCase();
 
 
-            reward_company:
-              reward_company || null,
+
+      const {
+        data: product,
+        error: productError
+
+      } = await supabaseAdmin
+
+        .from("products")
+
+        .select("id, symbol")
+
+        .eq("symbol", symbol)
+
+        .single();
 
 
-            reward_title:
-              reward_title || null,
+
+      if (productError || !product) {
+
+        return res.status(404).json({
+          error: `Product "${symbol}" not found`
+        });
+
+      }
 
 
-            reward_type:
-              reward_type || null,
+
+      // -------------------------
+      // Create Voting Question
+      // -------------------------
+
+      const {
+        data,
+        error
+
+      } = await supabaseAdmin
+
+        .from("voting_questions")
+
+        .insert({
+
+          digital_product_id:
+            product.id,
 
 
-            reward_code:
-              reward_code || null,
+          created_by:
+            adminId,
 
 
-            reward_claim_expiry:
-              reward_claim_expiry || null,
+          title:
+            title.trim(),
 
 
-            starts_at:
-              startTime.toISOString(),
+          description:
+            description?.trim() || null,
 
 
-            ends_at:
-              endTime.toISOString(),
+          options,
 
 
-            status: "scheduled"
+          reward_company:
+            reward_company || null,
 
-          })
-          .select()
-          .single();
+
+          reward_title:
+            reward_title || null,
+
+
+          reward_type:
+            reward_type || null,
+
+
+          reward_code:
+            reward_code || null,
+
+
+          reward_claim_expiry:
+            reward_claim_expiry || null,
+
+
+          starts_at:
+            startTime.toISOString(),
+
+
+          ends_at:
+            endTime.toISOString(),
+
+
+          status:
+            "scheduled"
+
+        })
+
+        .select()
+
+        .single();
 
 
 
@@ -4234,10 +4294,17 @@ app.post(
 
     } catch (err) {
 
-      console.error(err);
+      console.error(
+        "CREATE VOTING QUESTION ERROR:",
+        err
+      );
+
 
       return res.status(500).json({
-        error: err.message
+
+        error:
+          err.message
+
       });
 
     }
