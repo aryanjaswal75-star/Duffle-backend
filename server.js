@@ -4392,7 +4392,41 @@ app.get(
       // =====================================
       // Format response by status
       // =====================================
+const { data: purchases, error: purchaseError } =
+  await supabaseAdmin
+    .from("purchases")
+    .select("quantity")
+    .eq("user_id", userId)
+    .eq("digital_product_id", q.digital_product_id)
+    .eq("status", "purchased");
 
+if (purchaseError) {
+  throw new Error(purchaseError.message);
+}
+
+const ownedPower = (purchases || []).reduce(
+  (sum, item) => sum + Number(item.quantity || 0),
+  0
+);
+
+const { data: userVote, error: voteError } =
+  await supabaseAdmin
+    .from("voting_answers")
+    .select("used_power")
+    .eq("question_id", q.id)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+if (voteError) {
+  throw new Error(voteError.message);
+}
+
+const usedPower = Number(userVote?.used_power || 0);
+
+const remainingPower = Math.max(
+  0,
+  ownedPower - usedPower
+);
       const questions = (data || []).map(q => {
         const base = {
           id: q.id,
