@@ -4327,6 +4327,9 @@ app.post(
 // =======================================
 // GET VOTING QUESTIONS
 // =======================================
+// =======================================
+// GET VOTING QUESTIONS
+// =======================================
 app.get(
   "/api/voting/questions",
   requireAuth,
@@ -4355,7 +4358,7 @@ app.get(
           total_power,
           created_at,
 
-          digital_product_id (
+          digital_product:digital_product_id (
             id,
             name,
             symbol,
@@ -4395,7 +4398,10 @@ app.get(
               .from("purchases")
               .select("quantity")
               .eq("user_id", userId)
-              .eq("digital_product_id", q.digital_product_id)
+              .eq(
+                "digital_product_id",
+                q.digital_product_id
+              )
               .eq("status", "purchased");
 
           if (purchaseError) {
@@ -4432,16 +4438,29 @@ app.get(
             ownedPower - usedPower
           );
 
+          // =====================================
+          // Base response
+          // =====================================
+
           const base = {
-            id: q.id,
+            id:
+              q.id,
+
             digital_product_id:
               q.digital_product_id,
+
+            digital_product:
+              q.digital_product,
+
             title:
               q.title,
+
             description:
               q.description,
+
             status:
               q.status,
+
             created_at:
               q.created_at
           };
@@ -4456,12 +4475,16 @@ app.get(
           ) {
             return {
               ...base,
+
               options:
                 q.options,
+
               starts_at:
                 q.starts_at,
+
               ends_at:
                 q.ends_at,
+
               time_limit_seconds:
                 Math.max(
                   0,
@@ -4473,10 +4496,13 @@ app.get(
                     ) / 1000
                   )
                 ),
+
               owned_power:
                 ownedPower,
+
               used_power:
                 usedPower,
+
               remaining_power:
                 remainingPower
             };
@@ -4489,6 +4515,7 @@ app.get(
           if (q.status === "completed") {
             return {
               ...base,
+
               winning_options:
                 q.winning_options,
 
@@ -4521,6 +4548,7 @@ app.get(
       });
 
     } catch (err) {
+
       console.error(
         "GET /api/voting/questions ERROR:",
         err
