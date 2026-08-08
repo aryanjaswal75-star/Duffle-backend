@@ -5387,6 +5387,9 @@ app.get(
 // =======================================
 // MY REWARDS
 // =======================================
+/* ======================================
+   MY REWARDS
+====================================== */
 
 app.get(
   "/api/my-rewards",
@@ -5395,10 +5398,31 @@ app.get(
 
     try {
 
-      const { data, error } = await supabaseAdmin
+      // =====================================
+      // USER
+      // =====================================
+
+      const userId = req.user.id;
+
+      console.log(
+        "🎁 MY REWARDS USER ID:",
+        userId
+      );
+
+
+      // =====================================
+      // GET REWARDS
+      // =====================================
+
+      const {
+        data,
+        error
+      } = await supabaseAdmin
         .from("user_rewards")
         .select(`
           id,
+          user_id,
+          question_id,
           reward_company,
           reward_title,
           reward_type,
@@ -5406,15 +5430,44 @@ app.get(
           expires_at,
           status,
           created_at,
-          question_id
-        `)
-        .eq("user_id", req.user.id)
-        .order("created_at", {
-          ascending: false
-        });
 
+          question_id (
+            id,
+            title,
+
+            digital_product_id (
+              id,
+              name,
+              symbol,
+              image_url,
+              all_images,
+              price,
+              description
+            )
+          )
+        `)
+        .eq(
+          "user_id",
+          userId
+        )
+        .order(
+          "created_at",
+          {
+            ascending: false
+          }
+        );
+
+
+      // =====================================
+      // SUPABASE ERROR
+      // =====================================
 
       if (error) {
+
+        console.error(
+          "❌ MY REWARDS SUPABASE ERROR:",
+          error
+        );
 
         return res.status(400).json({
           error: error.message
@@ -5423,26 +5476,144 @@ app.get(
       }
 
 
-      const rewards = (data || []).map(reward => {
-
-        return {
-
-          ...reward,
-
-          reward_code:
-            reward.status === "expired"
-              ? "EXPIRED"
-              : reward.reward_code
-
-        };
-
-      });
+      console.log(
+        "🎁 MY REWARDS RAW DATA:",
+        data
+      );
 
 
+      // =====================================
+      // FORMAT REWARDS
+      // =====================================
+
+      const rewards =
+        (data || []).map(
+          (reward) => {
+
+            // ---------------------------------
+            // QUESTION
+            // ---------------------------------
+
+            const question =
+              reward.question_id;
+
+
+            // ---------------------------------
+            // PRODUCT
+            // ---------------------------------
+
+            const product =
+              question?.digital_product_id;
+
+
+            // ---------------------------------
+            // CHECK EXPIRY
+            // ---------------------------------
+
+            const isExpired =
+              reward.expires_at
+                ? new Date(
+                    reward.expires_at
+                  ).getTime() <= Date.now()
+                : false;
+
+
+            // ---------------------------------
+            // STATUS
+            // ---------------------------------
+
+            const finalStatus =
+              isExpired &&
+              reward.status === "active"
+                ? "expired"
+                : reward.status;
+
+
+            // ---------------------------------
+            // RETURN
+            // ---------------------------------
+
+            return {
+
+              id:
+                reward.id,
+
+              question_id:
+                question?.id ||
+                reward.question_id,
+
+              reward_company:
+                reward.reward_company,
+
+              reward_title:
+                reward.reward_title,
+
+              reward_type:
+                reward.reward_type,
+
+              reward_code:
+                finalStatus === "expired"
+                  ? "EXPIRED"
+                  : reward.reward_code,
+
+              expires_at:
+                reward.expires_at,
+
+              status:
+                finalStatus,
+
+              created_at:
+                reward.created_at,
+
+
+              // =================================
+              // PRODUCT
+              // =================================
+
+              product:
+                product
+                  ? {
+
+                      id:
+                        product.id,
+
+                      name:
+                        product.name,
+
+                      symbol:
+                        product.symbol,
+
+                      image_url:
+                        product.image_url,
+
+                      all_images:
+                        product.all_images || [],
+
+                      price:
+                        product.price,
+
+                      description:
+                        product.description
+
+                    }
+                  : null
+
+            };
+
+          }
+        );
+
+
+      // =====================================
+      // RESPONSE
+      // =====================================
 
       return res.json({
 
         success: true,
+
+        total:
+          rewards.length,
 
         rewards
 
@@ -5451,9 +5622,16 @@ app.get(
 
     } catch (err) {
 
+      console.error(
+        "❌ MY REWARDS SERVER ERROR:",
+        err
+      );
+
       return res.status(500).json({
 
-        error: err.message
+        error:
+          err.message ||
+          "Failed to fetch rewards"
 
       });
 
