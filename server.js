@@ -4337,8 +4337,6 @@ app.get(
   requireAuth,
   async (req, res) => {
     try {
-     
- const userId = req.user.id.id;
       // =====================================
       // Get all voting questions
       // =====================================
