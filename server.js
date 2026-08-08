@@ -4330,16 +4330,18 @@ app.post(
 // =======================================
 // GET VOTING QUESTIONS
 // =======================================
+// GET VOTING QUESTIONS
+// =======================================
 app.get(
-   "/api/voting/questions",
+  "/api/voting/questions",
   requireAuth,
   async (req, res) => {
     try {
-      
+      const userId = req.user.id;
+
       // =====================================
       // Get all voting questions
       // =====================================
-
       const { data, error } = await supabaseAdmin
         .from("voting_questions")
         .select(`
@@ -4355,7 +4357,7 @@ app.get(
           total_voters,
           total_power,
           created_at,
-          
+
           digital_product_id (
             id,
             name,
@@ -4366,70 +4368,115 @@ app.get(
             description
           )
         `)
-         .neq(
-          "status",
-          "scheduled"  
-        )
+        .neq("status", "scheduled")
         .order("created_at", {
           ascending: false
         });
+
       if (error) {
         return res.status(400).json({
           error: error.message
-         });
+        });
       }
+
       // =====================================
-      // Format response by status
+      // Format response
       // =====================================
-const { data: purchases, error: purchaseError } =
-  await supabaseAdmin
-    .from("purchases")
-    .select("quantity")
-    .eq("user_id", userId)
-    .eq("digital_product_id", q.digital_product_id)
-    .eq("status", "purchased");
+      const questions = [];
 
-if (purchaseError) {
-  throw new Error(purchaseError.message);
-}
+      for (const q of data || []) {
 
-const ownedPower = (purchases || []).reduce(
-  (sum, item) => sum + Number(item.quantity || 0),
-  0
-);
+        // =====================================
+        // Get user's purchased quantity
+        // =====================================
+        const {
+          data: purchases,
+          error: purchaseError
+        } = await supabaseAdmin
+          .from("purchases")
+          .select("quantity")
+          .eq("user_id", userId)
+          .eq("digital_product_id", q.digital_product_id)
+          .eq("status", "purchased");
 
-const { data: userVote, error: voteError } =
-  await supabaseAdmin
-    .from("voting_answers")
-    .select("used_power")
-    .eq("question_id", q.id)
-    .eq("user_id", userId)
-    .maybeSingle();
+        if (purchaseError) {
+          throw new Error(purchaseError.message);
+        }
 
-if (voteError) {
-  throw new Error(voteError.message);
-}
+        // =====================================
+        // Total voting power owned
+        // =====================================
+        const ownedPower = (purchases || []).reduce(
+          (sum, item) =>
+            sum + Number(item.quantity || 0),
+          0
+        );
 
-const usedPower = Number(userVote?.used_power || 0);
+        // =====================================
+        // Get user's vote for this question
+        // =====================================
+        const {
+          data: userVote,
+          error: voteError
+        } = await supabaseAdmin
+          .from("voting_answers")
+          .select("used_power")
+          .eq("question_id", q.id)
+          .eq("user_id", userId)
+          .maybeSingle();
 
-const remainingPower = Math.max(
-  0,
-  ownedPower - usedPower
-);
-      const questions = (data || []).map(q => {
+        if (voteError) {
+          throw new Error(voteError.message);
+        }
+
+        const usedPower = Number(
+          userVote?.used_power || 0
+        );
+
+        // =====================================
+        // Remaining voting power
+        // =====================================
+        const remainingPower = Math.max(
+          0,
+          ownedPower - usedPower
+        );
+
+        // =====================================
+        // Base response
+        // =====================================
         const base = {
           id: q.id,
+
           digital_product_id:
             q.digital_product_id,
+
           title:
             q.title,
+
           description:
             q.description,
+
           status:
             q.status,
+
           created_at:
-            q.created_at
+            q.created_at,
+
+          // User's voting power
+          owned_power:
+            ownedPower,
+
+          used_power:
+            usedPower,
+
+          remaining_power:
+            remainingPower,
+
+          // Product information
+          digital_product:
+            q.digital_product_id
         };
+
         // =====================================
         // ACTIVE / VOTE COUNT
         // =====================================
@@ -4437,59 +4484,71 @@ const remainingPower = Math.max(
           q.status === "active" ||
           q.status === "vote_count"
         ) {
-          return {
+          questions.push({
             ...base,
+
             options:
               q.options,
+
             starts_at:
               q.starts_at,
+
             ends_at:
               q.ends_at,
+
             time_limit_seconds:
               Math.max(
                 0,
                 Math.floor(
                   (
-                    new Date(q.ends_at).getTime()
-                    -
+                    new Date(q.ends_at).getTime() -
                     Date.now()
                   ) / 1000
                 )
               )
-          };
+          });
+
+          continue;
         }
+
         // =====================================
-        // COMPLETE
+        // COMPLETED
         // =====================================
         if (q.status === "completed") {
-          return {
+          questions.push({
             ...base,
+
             winning_options:
               q.winning_options,
-            
+
             total_power:
               Number(q.total_power || 0),
+
             reward_message:
               "Your reward is in reward inventory"
-          };
+          });
+
+          continue;
         }
+
         // =====================================
-        // SCHEDULED / OTHER STATUS
+        // OTHER STATUS
         // =====================================
-        return {
+        questions.push({
           ...base
-        };
-      });
+        });
+      }
+
       // =====================================
       // Response
       // =====================================
-
       return res.json({
         success: true,
         total: questions.length,
         questions
       });
- } catch (err) {
+
+    } catch (err) {
       return res.status(500).json({
         error: err.message
       });
