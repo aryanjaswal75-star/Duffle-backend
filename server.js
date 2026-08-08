@@ -4336,6 +4336,7 @@ requireAuth,
 async (req, res) => {
 try {
 
+
   // =====================================
   // Get all voting questions
   // =====================================
@@ -4378,7 +4379,11 @@ try {
       error: error.message
      });
   }
-  
+  // =====================================
+  // Format response by status
+  // =====================================
+
+
 const { data: purchases, error: purchaseError } =
 await supabaseAdmin
 .from("purchases")
@@ -4489,13 +4494,14 @@ q.winning\_options,
     questions
   });
 
+
 } catch (err) {
 return res.status(500).json({
 error: err.message
 });
 }
 }
-);
+); 
 // =======================================
 // USER VOTE
 // =======================================
