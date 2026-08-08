@@ -5404,12 +5404,6 @@ app.get(
 
       const userId = req.user.id;
 
-      console.log(
-        "🎁 MY REWARDS USER ID:",
-        userId
-      );
-
-
       // =====================================
       // GET REWARDS
       // =====================================
@@ -5464,11 +5458,7 @@ app.get(
 
       if (error) {
 
-        console.error(
-          "❌ MY REWARDS SUPABASE ERROR:",
-          error
-        );
-
+     
         return res.status(400).json({
           error: error.message
         });
@@ -5476,11 +5466,7 @@ app.get(
       }
 
 
-      console.log(
-        "🎁 MY REWARDS RAW DATA:",
-        data
-      );
-
+   
 
       // =====================================
       // FORMAT REWARDS
@@ -5622,10 +5608,7 @@ app.get(
 
     } catch (err) {
 
-      console.error(
-        "❌ MY REWARDS SERVER ERROR:",
-        err
-      );
+      
 
       return res.status(500).json({
 
